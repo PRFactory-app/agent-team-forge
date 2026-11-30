@@ -192,6 +192,8 @@ public sealed class PiBackendTests : IDisposable
     [Theory]
     [InlineData("\"npm:pi-mcp-adapter\"")]
     [InlineData("{\"source\":\"npm:pi-mcp-adapter\"}")]
+    [InlineData("\"npm:pi-mcp-adapter@7.0.1\"")]
+    [InlineData("{\"source\":\"npm:pi-mcp-adapter@7.0.1\"}")]
     public void Adapter_detection_accepts_pi_package_sources(string package)
     {
         var home = _dir.File("home");
@@ -201,6 +203,19 @@ public sealed class PiBackendTests : IDisposable
         File.WriteAllText(settings, "{\"packages\":[" + package + "]}");
 
         Assert.True(PiMcpAdapter.IsInstalled(home));
+    }
+
+    [Theory]
+    [InlineData("\"npm:pi-mcp-adapter-fork\"")]
+    [InlineData("\"npm:other-pi-mcp-adapter@1.0.0\"")]
+    public void Adapter_detection_rejects_other_packages(string package)
+    {
+        var home = _dir.File("home");
+        var settings = Path.Combine(home, ".pi", "agent", "settings.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(settings)!);
+        File.WriteAllText(settings, "{\"packages\":[" + package + "]}");
+
+        Assert.False(PiMcpAdapter.IsInstalled(home));
     }
 
     [Fact]

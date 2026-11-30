@@ -16,13 +16,17 @@ public static class PiMcpAdapter
         {
             if (!File.Exists(settingsPath)) { return false; }
             var settings = JsonNode.Parse(File.ReadAllText(settingsPath)) as JsonObject;
-            return settings?["packages"] is JsonArray packages && packages.Any(entry => PackageSource(entry) == Package);
+            return settings?["packages"] is JsonArray packages && packages.Any(entry => IsAdapterSource(PackageSource(entry)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             return false;
         }
     }
+
+    // Pi accepts a version-pinned npm source (`npm:pkg@1.2.3`), which counts as installed too.
+    public static bool IsAdapterSource(string? source) =>
+        source == Package || (source?.StartsWith(Package + "@", StringComparison.Ordinal) ?? false);
 
     // Pi accepts package entries as a source string or an object with a source string.
     public static string? PackageSource(JsonNode? node) => node switch
