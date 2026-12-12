@@ -88,15 +88,15 @@ Built-in Codex and Pi defaults (Pi adds the `openai-codex/` provider):
 | `medium` | `gpt-6.1-terra` | `high` | `gpt-6.2-sol` | `low` |
 | `medium-fast` | (Pi only) | | `gpt-6.2-sol` | `medium` |
 | `high` | `gpt-6.2-sol` | `medium` | `gpt-6.2-sol` | `medium` |
-| `xhigh` | `gpt-6.3-astra` | `low` | `gpt-6.2-sol` | `high` |
-| `max` | `gpt-6.3-astra` | `medium` | `gpt-6.2-astra` | `low` |
+| `xhigh` | `gpt-6.3-astra` | `low` | `gpt-6.3-astra` | `low` |
+| `max` | `gpt-6.3-astra` | `medium` | `gpt-6.3-astra` | `medium` |
 
 If the cached catalog does not list the preferred model, the tier uses the
 first listed fallback:
 
 - `gpt-6.2-sol`: `gpt-6.1-sol`, then `gpt-6-sol`.
 - `gpt-6.2-astra`: `gpt-6-astra`.
-- Codex without `gpt-6.3-astra` uses the Pi defaults and fallbacks for `xhigh` and `max`.
+- Without `gpt-6.3-astra`, both backends use Sol / `high` for `xhigh` and Astra 6.2 / `low` for `max`, with the fallbacks above.
 - Codex `low` without `gpt-6.1-terra`: `gpt-6-luna` / `medium`.
 - Codex `medium` without `gpt-6.1-terra`: the Sol model / `low`.
 

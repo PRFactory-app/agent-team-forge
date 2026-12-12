@@ -7,7 +7,7 @@ public static class ModelSelection
 {
     // A tier lists its built-in choices, preferred first. A known catalog gets the first choice it lists.
     static readonly string[] SolCandidates = ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol"];
-    static readonly string[] AstraCandidates = ["gpt-6.2-astra", "gpt-6-astra"];
+    static readonly string[] OlderAstraCandidates = ["gpt-6.2-astra", "gpt-6-astra"];
     const string Terra = "gpt-6.1-terra";
     const string Astra63 = "gpt-6.3-astra";
 
@@ -20,8 +20,8 @@ public static class ModelSelection
             ["low"] = [("gpt-6-luna", "medium")],
             ["medium"] = Each(SolCandidates, "low"),
             ["high"] = Each(SolCandidates, "medium"),
-            ["xhigh"] = Each(SolCandidates, "high"),
-            ["max"] = Each(AstraCandidates, "low"),
+            ["xhigh"] = [(Astra63, "low"), .. Each(SolCandidates, "high")],
+            ["max"] = [(Astra63, "medium"), .. Each(OlderAstraCandidates, "low")],
         };
 
     // Codex keeps the shared choices as fallbacks for older catalogs.
@@ -31,8 +31,6 @@ public static class ModelSelection
             ["cheapest"] = [("gpt-6-luna", "medium")],
             ["low"] = [(Terra, "medium"), .. Tiers["low"]],
             ["medium"] = [(Terra, "high"), .. Tiers["medium"]],
-            ["xhigh"] = [(Astra63, "low"), .. Tiers["xhigh"]],
-            ["max"] = [(Astra63, "medium"), .. Tiers["max"]],
         };
 
     static readonly (string Model, string Effort)[] PiMediumFast = Each(SolCandidates, "medium");
