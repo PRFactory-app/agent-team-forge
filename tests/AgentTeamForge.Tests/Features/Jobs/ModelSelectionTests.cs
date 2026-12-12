@@ -8,7 +8,7 @@ namespace AgentTeamForge.Tests.Features.Jobs;
 
 public sealed class ModelSelectionTests
 {
-    static IReadOnlyCollection<string> AllModels(string _) => ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"];
+    static IReadOnlyCollection<string> AllModels(string _) => ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.3-astra"];
 
     [Fact]
     public void Console_choices_match_resolved_tiers_and_backend_effort_rules()
@@ -34,8 +34,8 @@ public sealed class ModelSelectionTests
     [InlineData("low", "gpt-6.1-terra", "medium", "gpt-6-luna", "medium")]
     [InlineData("medium", "gpt-6.1-terra", "high", "gpt-6.2-sol", "low")]
     [InlineData("high", "gpt-6.2-sol", "medium", "gpt-6.2-sol", "medium")]
-    [InlineData("xhigh", "gpt-6.2-sol", "high", "gpt-6.2-sol", "high")]
-    [InlineData("max", "gpt-6.2-astra", "low", "gpt-6.2-astra", "low")]
+    [InlineData("xhigh", "gpt-6.3-astra", "low", "gpt-6.2-sol", "high")]
+    [InlineData("max", "gpt-6.3-astra", "medium", "gpt-6.2-astra", "low")]
     public void Shared_tiers_resolve_to_exact_backend_arguments(string tier, string codexModel, string codexEffort, string piModel, string piEffort)
     {
         foreach (var backend in new[] { "codex", "pi" })
@@ -140,7 +140,7 @@ public sealed class ModelSelectionTests
         });
 
         Assert.Equal("accepted", accepted.Outcome);
-        Assert.Equal(("gpt-6.2-astra", "low"), (accepted.Job!.Model, accepted.Job.Effort));
+        Assert.Equal(("gpt-6.3-astra", "medium"), (accepted.Job!.Model, accepted.Job.Effort));
     }
 
     [Fact]
@@ -228,8 +228,8 @@ public sealed class ModelSelectionTests
         Assert.Equal(("gpt-6-sol", "medium"), ModelSelection.Resolve("pi", "medium-fast", null, OldOnly));
         Assert.Equal(("gpt-6.2-sol", "medium"), ModelSelection.Resolve("codex", "high", null, AllModels));
         Assert.Equal(("gpt-6.2-sol", "medium"), ModelSelection.Resolve("codex", "high", null, _ => []));
-        Assert.Equal(("gpt-6.2-sol", "high"), ModelSelection.Resolve("codex", "xhigh", null, _ => []));
-        Assert.Equal(("gpt-6.2-astra", "low"), ModelSelection.Resolve("codex", "max", null, _ => []));
+        Assert.Equal(("gpt-6.3-astra", "low"), ModelSelection.Resolve("codex", "xhigh", null, _ => []));
+        Assert.Equal(("gpt-6.3-astra", "medium"), ModelSelection.Resolve("codex", "max", null, _ => []));
 
         using var state = new TempStateDir();
         File.WriteAllText(Path.Combine(state.Path, "tier-map.json"),
@@ -255,7 +255,7 @@ public sealed class ModelSelectionTests
     [InlineData("codex", "gpt-6-astra", "gpt-6-astra")]
     [InlineData("pi", "openai-codex/gpt-6.2-astra", "openai-codex/gpt-6.2-astra")]
     [InlineData("pi", "openai-codex/gpt-6-astra", "openai-codex/gpt-6-astra")]
-    public void Astra_default_prefers_6_2_and_falls_back_to_the_older_listed_slug(string backend, string listed, string expected)
+    public void Astra_falls_back_to_the_listed_older_model(string backend, string listed, string expected)
     {
         IReadOnlyCollection<string> Catalog(string _) => ["gpt-6-luna", listed];
         Assert.Equal((expected, "low"), ModelSelection.Resolve(backend, "max", null, Catalog));
@@ -351,7 +351,7 @@ public sealed class ModelSelectionTests
         Assert.Equal(("gpt-6-luna", "medium"), (inherited.Model, inherited.Effort));
         Assert.Equal("codex-named", fixture.Store.GetJob(inherited.JobId)!.TargetAgent);
         Assert.Equal(("gpt-6-luna", "low"), (effortOnly.Model, effortOnly.Effort));
-        Assert.Equal(("gpt-6.2-astra", "low"), (tier.Model, tier.Effort));
+        Assert.Equal(("gpt-6.3-astra", "medium"), (tier.Model, tier.Effort));
         Assert.Equal(("gpt-6.2-sol", "xhigh"), (changedTier.Model, changedTier.Effort));
         Assert.Contains("not available", unavailable.Error);
     }

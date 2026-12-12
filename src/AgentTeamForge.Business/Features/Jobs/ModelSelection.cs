@@ -9,6 +9,7 @@ public static class ModelSelection
     static readonly string[] SolCandidates = ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol"];
     static readonly string[] AstraCandidates = ["gpt-6.2-astra", "gpt-6-astra"];
     const string Terra = "gpt-6.1-terra";
+    const string Astra63 = "gpt-6.3-astra";
 
     static (string Model, string Effort)[] Each(string[] models, string effort) => [.. models.Select(model => (model, effort))];
 
@@ -23,13 +24,15 @@ public static class ModelSelection
             ["max"] = Each(AstraCandidates, "low"),
         };
 
-    // Codex differs from pi in the lower tiers; without Terra in the catalog it keeps the shared choices.
+    // Codex keeps the shared choices as fallbacks for older catalogs.
     static readonly Dictionary<string, (string Model, string Effort)[]> CodexTiers =
         new(StringComparer.OrdinalIgnoreCase)
         {
             ["cheapest"] = [("gpt-6-luna", "medium")],
             ["low"] = [(Terra, "medium"), .. Tiers["low"]],
             ["medium"] = [(Terra, "high"), .. Tiers["medium"]],
+            ["xhigh"] = [(Astra63, "low"), .. Tiers["xhigh"]],
+            ["max"] = [(Astra63, "medium"), .. Tiers["max"]],
         };
 
     static readonly (string Model, string Effort)[] PiMediumFast = Each(SolCandidates, "medium");
