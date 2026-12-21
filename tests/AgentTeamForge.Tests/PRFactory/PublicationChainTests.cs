@@ -1,3 +1,4 @@
+using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
 
@@ -28,6 +29,32 @@ public sealed class PublicationChainTests
         Assert.True(h.Store.Complete(run, "done"));
         await h.TickAsync();
         Assert.Single(h.Server.Completions);
+    }
+
+    [Fact]
+    public async Task A_completed_sandboxed_lead_publishes_only_after_its_dispatcher_releases_the_worktree()
+    {
+        using var h = new ChainHarness(Implementation());
+        var publish = $"prfactory/{h.Server.Item.Id}";
+        await h.TickAsync();
+        var (lead, run) = h.StartOne();
+        Assert.True(SandboxedWorktrees.RegisterFromOrigin(lead.Cwd, h.Repo));
+        // The dispatcher marks the worktree live when the agent starts and commits the result before it clears the mark.
+        var live = SandboxedWorktrees.MarkLive(lead.Cwd!)!;
+        var head = ChainHarness.Commit(lead.Cwd!, "src/feature.txt", "implemented");
+        Assert.True(h.Store.Complete(run, "done"));
+        Assert.Null(await JobWorktree.GitAsync(lead.Cwd!, TimeSpan.FromSeconds(10), CancellationToken.None, "check-ref-format", "refs/heads/" + publish));
+
+        await h.TickAsync();
+        Assert.Null(h.RemoteHead(publish));
+        Assert.Empty(h.Server.Completions);
+        Assert.Empty(h.Server.Failures);
+
+        SandboxedWorktrees.ClearLive(live);
+        await h.TickAsync();
+        Assert.Equal(head, h.RemoteHead(publish));
+        Assert.Single(h.Server.Completions);
+        Assert.Empty(h.Server.Failures);
     }
 
     static PRFactoryWorkItem Implementation() => new()

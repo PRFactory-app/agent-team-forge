@@ -735,7 +735,9 @@ public sealed partial class PRFactoryWorkItems(
         }
         var waitForManaged = managedMembers.Length > 0 || externalNames.Length == 0;
         if (allJobs.Count != managedMembers.Length + 1 || !externalRepliesDrained || !outputDrained
-            || (workspace is { ReadOnly: false } && allJobs.Any(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation))
+            // A sandboxed run commits its terminal status before its dispatcher releases the worktree; daemon git refuses there until then.
+            || (workspace is { ReadOnly: false } && allJobs.Any(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation
+                || (j.WorktreePath ?? j.Cwd) is { } directory && SandboxedWorktrees.IsLive(directory)))
             || (waitForManaged
                 ? allJobs.Any(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation)
                 : teams.ExternalMembers(server, item.Id).Any(e => !e.Closed)))
