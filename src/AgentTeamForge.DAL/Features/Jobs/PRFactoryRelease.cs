@@ -38,19 +38,7 @@ public sealed partial class PRFactoryTeamStore
                 Exec(connection, "ROLLBACK", null);
                 return blocked.Value;
             }
-            foreach (var table in new[] { "prfactory_pending_commands", "prfactory_authority", "prfactory_members", "prfactory_external", "prfactory_command_receipts",
-                "prfactory_artefact_delivery", "prfactory_human_stream", "human_waits", "prfactory_killed_members", "prfactory_teams" })
-            {
-                Exec(connection, $"DELETE FROM {table} WHERE server=$server AND work_item_id=$id", (server, id));
-            }
-            // The re-claim must prepare a fresh workspace: the kept one may hold the old run's uncommitted output,
-            // which the phase-start base refresh refuses forever. Its files stay on disk; only the identity rows go
-            // (secondary repositories are keyed "<key>|<repository>").
-            foreach (var table in new[] { "prfactory_workspace_integrations", "prfactory_base_refresh", "prfactory_wip",
-                "prfactory_wip_releases", "prfactory_multi_refresh", "prfactory_repository_sets", "prfactory_workspaces" })
-            {
-                Exec(connection, $"DELETE FROM {table} WHERE workspace_key=$server||'|'||$id OR substr(workspace_key,1,length($server||'|'||$id)+1)=$server||'|'||$id||'|'", (server, id));
-            }
+            Forget(connection, server, id);
             Exec(connection, "COMMIT", null);
             return PRFactoryReleaseResult.Released;
         }
@@ -58,6 +46,65 @@ public sealed partial class PRFactoryTeamStore
         {
             try { Exec(connection, "ROLLBACK", null); } catch (Microsoft.Data.Sqlite.SqliteException) { }
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Forgets a failed or cancelled team so a higher attempt of the same item can be claimed with a fresh team and
+    /// session. Same scope as <see cref="ReleaseFenced"/>: the old jobs, worktrees, artefacts and logs stay. A team
+    /// with a live turn or an unacknowledged stop is kept, so it still blocks the claim.
+    /// </summary>
+    public bool ReleaseFailed(string server, Guid id)
+    {
+        using var connection = database.OpenConnection();
+        Exec(connection, "BEGIN IMMEDIATE", null);
+        try
+        {
+            using (var read = connection.CreateCommand())
+            {
+                read.CommandText = """
+                    WITH RECURSIVE owned(job_id) AS (
+                        SELECT job_id FROM prfactory_members WHERE server=$server AND work_item_id=$id
+                        UNION
+                        SELECT j.job_id FROM jobs j JOIN owned o ON j.parent_job_id=o.job_id)
+                    SELECT EXISTS(SELECT 1 FROM prfactory_teams WHERE server=$server AND work_item_id=$id AND state='failed')
+                        AND NOT EXISTS(SELECT 1 FROM prfactory_authority WHERE server=$server AND work_item_id=$id AND stopping=1)
+                        AND NOT EXISTS(SELECT 1 FROM jobs j JOIN owned o ON o.job_id=j.job_id
+                            WHERE j.status IN ('queued','running','needs_reconciliation'))
+                    """;
+                read.Parameters.AddWithValue("$server", server);
+                read.Parameters.AddWithValue("$id", id.ToString("D"));
+                if (Convert.ToInt32(read.ExecuteScalar()) == 0)
+                {
+                    Exec(connection, "ROLLBACK", null);
+                    return false;
+                }
+            }
+            Forget(connection, server, id);
+            Exec(connection, "COMMIT", null);
+            return true;
+        }
+        catch
+        {
+            try { Exec(connection, "ROLLBACK", null); } catch (Microsoft.Data.Sqlite.SqliteException) { }
+            throw;
+        }
+    }
+
+    static void Forget(Microsoft.Data.Sqlite.SqliteConnection connection, string server, Guid id)
+    {
+        foreach (var table in new[] { "prfactory_pending_commands", "prfactory_authority", "prfactory_members", "prfactory_external", "prfactory_command_receipts",
+            "prfactory_artefact_delivery", "prfactory_human_stream", "human_waits", "prfactory_killed_members", "prfactory_teams" })
+        {
+            Exec(connection, $"DELETE FROM {table} WHERE server=$server AND work_item_id=$id", (server, id));
+        }
+        // The re-claim must prepare a fresh workspace: the kept one may hold the old run's uncommitted output,
+        // which the phase-start base refresh refuses forever. Its files stay on disk; only the identity rows go
+        // (secondary repositories are keyed "<key>|<repository>").
+        foreach (var table in new[] { "prfactory_workspace_integrations", "prfactory_base_refresh", "prfactory_wip",
+            "prfactory_wip_releases", "prfactory_multi_refresh", "prfactory_repository_sets", "prfactory_workspaces" })
+        {
+            Exec(connection, $"DELETE FROM {table} WHERE workspace_key=$server||'|'||$id OR substr(workspace_key,1,length($server||'|'||$id)+1)=$server||'|'||$id||'|'", (server, id));
         }
     }
 

@@ -123,8 +123,8 @@ public sealed partial class PRFactoryWorkItems(
             }
             // Team work waits while the server cap or the accepted-team backlog is full.
             if (capped || teamsFull) { continue; }
-            if (item.Id == Guid.Empty || teams.Get(server, item.Id) is not null
-                || item.RepositoryId is null && !allowRepoLess)
+            if (item.Id == Guid.Empty || item.RepositoryId is null && !allowRepoLess
+                || teams.Get(server, item.Id) is { } known && !ReleaseForRetry(known, item))
             {
                 continue;
             }
@@ -187,6 +187,19 @@ public sealed partial class PRFactoryWorkItems(
     }
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> LimitPaused = new();
+
+    // A higher attempt of a failed or cancelled item gets a fresh team and session; any other known team blocks the claim.
+    bool ReleaseForRetry(PRFactoryTeamRecord known, PRFactoryWorkItem offered)
+    {
+        if (known.State != "failed") { return false; }
+        var previous = JsonSerializer.Deserialize(known.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem);
+        if (previous is null || offered.AttemptCount <= previous.AttemptCount || !teams.ReleaseFailed(server, offered.Id))
+        {
+            return false;
+        }
+        log?.Invoke($"PRFactory work item {offered.Id:D} attempt {offered.AttemptCount} offered after failed attempt {previous.AttemptCount}; previous team released");
+        return true;
+    }
 
     string? BlockedBackend(PRFactoryWorkItem item)
     {
