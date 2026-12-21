@@ -53,7 +53,7 @@ internal static partial class LiveNativeSessions
             // An exited process runs no session. Any other failure, and any failure below for a
             // process under the shell, leaves the live set unknown.
             try { processes[pid] = Stat(pid); }
-            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { }
+            catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or IOException { HResult: 3 }) { }
         }
         return processes;
     }

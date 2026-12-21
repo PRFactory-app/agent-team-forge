@@ -69,7 +69,13 @@ public sealed class SandboxSelfTestTests
         Assert.Null(result);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(15));
         var child = File.ReadAllText(pidFile).Trim();
-        await Bounded.Until(() => !Directory.Exists("/proc/" + child) || File.ReadAllText($"/proc/{child}/stat").Contains(") Z ", StringComparison.Ordinal),
-            "descendant ended");
+        await Bounded.Until(() => Ended(child), "descendant ended");
+    }
+
+    // The process can exit between any two reads, so a missing /proc entry (ESRCH = 3) counts as ended.
+    private static bool Ended(string pid)
+    {
+        try { return File.ReadAllText($"/proc/{pid}/stat").Contains(") Z ", StringComparison.Ordinal); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or IOException { HResult: 3 }) { return true; }
     }
 }
