@@ -877,7 +877,8 @@ public sealed partial class PRFactoryWorkItems(
         }
         if (result.Error is not null)
         {
-            throw new PRFactoryJobSubmissionException($"PRFactory job submit: {result.Error}");
+            var detail = result.Error is JobErrors.InstructionTooLong or JobErrors.HerdrPromptTooLarge ? $": {result.Detail}" : "";
+            throw new PRFactoryJobSubmissionException($"PRFactory job submit: {result.Error}{detail}");
         }
 
         var jobId = result.Job!.JobId;

@@ -621,7 +621,7 @@
     }
     const input = element('textarea', 'composer-input');
     input.rows = 2;
-    input.maxLength = 65536;
+    input.maxLength = toLead ? 65536 : 122880;
     input.placeholder = toLead ? 'Message the lead (lands in read_messages)…'
       : target ? 'Message this agent…' : 'Available after an agent session starts';
     input.setAttribute('aria-label', toLead ? 'Message lead session' : 'Message ' + (target ? agentName(target) : 'agent'));
@@ -2120,6 +2120,7 @@
     $('stop-job').disabled = toLead || !['queued', 'running', 'needs_reconciliation'].includes(n.status);
     $('stop-agent').disabled = toLead || n.agent_live === false;
     const draft = $('draft');
+    draft.maxLength = toLead ? 65536 : 122880; // The lead inbox has its own, smaller limit.
     if (draft.value !== state.draft) draft.value = state.draft;
     draft.disabled = busy;
     draft.placeholder = toLead ? 'Message the lead (lands in its inbox)…'

@@ -4,13 +4,23 @@ At setup you choose how agents are launched. The choice is explicit and ATF
 never switches to another mode on its own
 ([ADR 0004](adr/0004-explicit-launch-mode.md)).
 
-Submit and follow-up instructions accept up to 65,536 UTF-16 characters by
-default; IPC accepts 2 MiB frames. In Linux Herdr mode, a real-agent prompt
-above 120 KiB UTF-8 is
-rejected before acceptance because Herdr passes it as one CLI argument. Long
-Windows Terminal prompts are handed to the agent through a private prompt
-file when they exceed the command-line limit; this path awaits Windows
-validation. Headless backends receive prompts on stdin.
+Submit and follow-up instructions accept up to 122,880 UTF-16 code units in all
+modes. A longer instruction is rejected with `instruction_too_long`. IPC
+requests are limited to 2 MiB. The web console can read an extra 720 KiB
+in job responses that include a JSON-escaped instruction alongside the result.
+
+The `herdr` and `terminal` modes pass the prompt of a real agent as one CLI
+argument. These modes also reject an instruction above 122,880 UTF-8 bytes
+(120 KiB) before acceptance. This leaves 8 KiB for routing text, the
+correlation marker and the terminating null byte on Linux with 4 KiB pages.
+Non-ASCII text can reach the byte limit first. The error code is `herdr_prompt_exceeds_120k_utf8_bytes` in
+`herdr` mode and `instruction_too_long` in `terminal` mode. The error detail
+gives the actual size, the limit and the unit.
+
+The `headless` and `wt` modes have only the character limit. Headless backends
+receive prompts on stdin. Windows Terminal hands a prompt above the
+command-line limit to the agent through a private prompt file. This path
+awaits Windows validation.
 
 | Mode | Platform | What you get |
 | --- | --- | --- |

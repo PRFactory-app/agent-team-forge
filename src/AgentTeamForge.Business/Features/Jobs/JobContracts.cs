@@ -88,6 +88,8 @@ public static class JobErrors
     public const string NoWorktree = "no_worktree";
     public const string SessionOwned = "session_owned";
 
+    public static string InstructionSizeDetail(int actual, int limit, string unit) => $"Instruction has {actual} {unit}; the limit is {limit}.";
+
     public static string FromStorage(StorageException ex) => ex.Failure == StorageFailure.Busy ? StorageBusy : StorageUnavailable;
 
     /// <summary>Names the job blocking a follow-up: the session's fencing peer if any, else the parent itself.</summary>

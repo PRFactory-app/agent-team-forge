@@ -12,7 +12,8 @@ public sealed record SpikeLimits
     // Room for a max-size result even if every char is JSON-escaped (6 bytes).
     public int MaxFrameBytes { get; init; } = 2 * 1024 * 1024;
     public int MaxIdempotencyKeyChars { get; init; } = 128;
-    public const int DefaultMaxInstructionChars = 64 * 1024;
+    // UTF-16 code units. An ASCII instruction of this size also fits the UTF-8 byte limit of the argv launch modes.
+    public const int DefaultMaxInstructionChars = 120 * 1024;
     public int MaxInstructionChars { get; init; } = DefaultMaxInstructionChars;
     public int MaxResultChars { get; init; } = 256 * 1024;
     public int MaxBackendLineBytes { get; init; } = 2 * 1024 * 1024;

@@ -115,7 +115,9 @@ public sealed class IpcClient
                 requestWriteStarted = true;
                 await Frames.WriteAsync(connection, request with { ProtocolVersion = request.ProtocolVersion == 0 ? IpcProtocol.Version : request.ProtocolVersion },
                     IpcJson.Default.IpcRequest, deadlineToken);
-                return await Frames.ReadAsync(connection, IpcJson.Default.IpcResponse, _limits.MaxFrameBytes, Timeout.InfiniteTimeSpan, deadlineToken)
+                // An included instruction adds up to 6 bytes for each JSON-escaped UTF-16 code unit.
+                var maxResponseBytes = _limits.MaxFrameBytes + (request.IncludeInstruction ? 6 * _limits.MaxInstructionChars : 0);
+                return await Frames.ReadAsync(connection, IpcJson.Default.IpcResponse, maxResponseBytes, Timeout.InfiniteTimeSpan, deadlineToken)
                     ?? new IpcResponse(false, IpcProtocol.OutcomeUnknown);
             }
         }
