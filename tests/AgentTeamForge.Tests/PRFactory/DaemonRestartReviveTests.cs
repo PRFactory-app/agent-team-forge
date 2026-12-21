@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentTeamForge.Business.Features.Jobs;
+using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
 
 namespace AgentTeamForge.Tests.PRFactory;
@@ -95,6 +96,24 @@ public sealed class DaemonRestartReviveTests
         var failure = Failure(h);
         Assert.StartsWith("daemon_restart_agent_gone", failure.GetProperty("errorMessage").GetString(), StringComparison.Ordinal);
         Assert.True(failure.GetProperty("shouldRetry").GetBoolean()); // PRFactory re-queues; the re-claim reads the current mode.
+    }
+
+    [Theory]
+    [InlineData("backend_not_started")]
+    [InlineData("launch_failed")]
+    public async Task A_lead_that_did_not_start_reports_the_reason_and_the_backend_detail(string reason)
+    {
+        using var h = Harness();
+        await Tick(h);
+        var (_, run) = h.StartOne();
+        Assert.True(h.Store.EndUnsuccessfully(run, JobStatus.Failed, reason, "codex: model not available"));
+
+        await Tick(h);
+        await Tick(h);
+
+        var message = Failure(h).GetProperty("errorMessage").GetString();
+        Assert.StartsWith(reason, message, StringComparison.Ordinal);
+        Assert.Contains("codex: model not available", message, StringComparison.Ordinal);
     }
 
     [Fact]

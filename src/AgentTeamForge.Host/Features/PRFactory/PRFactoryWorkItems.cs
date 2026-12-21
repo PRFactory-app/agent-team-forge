@@ -779,7 +779,8 @@ public sealed partial class PRFactoryWorkItems(
             return;
         }
         await FinishAsync(team, item, failed is null || !waitForManaged && lead.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation,
-            failed?.ReasonCode == "agent_rate_limited" ? "agent_rate_limited: " + failed.ResultText
+            failed is { ReasonCode: "agent_rate_limited" } || failed is { ReasonCode: "backend_not_started" or "launch_failed", ResultText.Length: > 0 }
+                ? failed.ReasonCode + ": " + failed.ResultText
                 : failed is { Status: JobStatus.Cancelled, IdempotencyKey: { } key } && key.StartsWith("prf-revive:", StringComparison.Ordinal)
                     ? "agent_gone: the agent exited again after one revive"
                 : failed?.ReasonCode ?? "job failed", repo?.Directory, ct,
