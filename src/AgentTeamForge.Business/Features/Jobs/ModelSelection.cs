@@ -31,7 +31,8 @@ public static class ModelSelection
             ["low"] = [(Terra, "medium"), (Luna, "medium")],
             ["medium"] = Prefer((Astra63, "low"), [(Terra, "high"), .. SolLow]),
             ["high"] = Prefer((Astra63, "low"), SolMedium),
-            ["xhigh"] = Prefer(SolHigh[0], [(Astra63, "low"), .. SolHigh]),
+            // PO: gpt-6.2-sol only at medium; older Sol versions keep high.
+            ["xhigh"] = [(Astra63, "medium"), (SolCandidates[0], "medium"), .. SolHigh.Skip(1)],
             ["max"] = AstraMax,
         };
 

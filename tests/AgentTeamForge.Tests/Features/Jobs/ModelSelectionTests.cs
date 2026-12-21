@@ -34,7 +34,7 @@ public sealed class ModelSelectionTests
     [InlineData("low", "gpt-6.1-terra", "medium", "gpt-6-luna", "medium")]
     [InlineData("medium", "gpt-6.3-astra", "low", "gpt-6.2-sol", "low")]
     [InlineData("high", "gpt-6.3-astra", "low", "gpt-6.2-astra", "low")]
-    [InlineData("xhigh", "gpt-6.2-sol", "high", "gpt-6.2-astra", "medium")]
+    [InlineData("xhigh", "gpt-6.3-astra", "medium", "gpt-6.2-astra", "medium")]
     [InlineData("max", "gpt-6.3-astra", "medium", "gpt-6.2-astra", "high")]
     public void Shared_tiers_resolve_to_exact_backend_arguments(string tier, string codexModel, string codexEffort, string piModel, string piEffort)
     {
@@ -229,7 +229,7 @@ public sealed class ModelSelectionTests
         Assert.Equal(("gpt-6-sol", "medium"), ModelSelection.Resolve("pi", "medium-fast", null, OldOnly));
         Assert.Equal(("gpt-6.3-astra", "low"), ModelSelection.Resolve("codex", "high", null, AllModels));
         Assert.Equal(("gpt-6.3-astra", "low"), ModelSelection.Resolve("codex", "high", null, _ => []));
-        Assert.Equal(("gpt-6.2-sol", "high"), ModelSelection.Resolve("codex", "xhigh", null, _ => []));
+        Assert.Equal(("gpt-6.3-astra", "medium"), ModelSelection.Resolve("codex", "xhigh", null, _ => []));
         Assert.Equal(("gpt-6.3-astra", "medium"), ModelSelection.Resolve("codex", "max", null, _ => []));
 
         using var state = new TempStateDir();
@@ -281,10 +281,12 @@ public sealed class ModelSelectionTests
         static IReadOnlyCollection<string> WithoutAstra63(string _) => ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"];
         Assert.Equal(("gpt-6.1-terra", "high"), ModelSelection.Resolve("codex", "medium", null, WithoutAstra63));
         Assert.Equal(("gpt-6.2-sol", "medium"), ModelSelection.Resolve("codex", "high", null, WithoutAstra63));
-        Assert.Equal(("gpt-6.2-sol", "high"), ModelSelection.Resolve("codex", "xhigh", null, WithoutAstra63));
+        Assert.Equal(("gpt-6.2-sol", "medium"), ModelSelection.Resolve("codex", "xhigh", null, WithoutAstra63));
+        static IReadOnlyCollection<string> Sol61Only(string _) => ["gpt-6-luna", "gpt-6.1-sol"];
+        Assert.Equal(("gpt-6.1-sol", "high"), ModelSelection.Resolve("codex", "xhigh", null, Sol61Only));
         Assert.Equal(("gpt-6.2-astra", "low"), ModelSelection.Resolve("codex", "max", null, WithoutAstra63));
         static IReadOnlyCollection<string> WithAstra63Only(string _) => ["gpt-6-luna", "gpt-6.3-astra"];
-        Assert.Equal(("gpt-6.3-astra", "low"), ModelSelection.Resolve("codex", "xhigh", null, WithAstra63Only));
+        Assert.Equal(("gpt-6.3-astra", "medium"), ModelSelection.Resolve("codex", "xhigh", null, WithAstra63Only));
 
         static IReadOnlyCollection<string> PiWithoutAstra62(string _) =>
             ["anthropic/claude-opus-5-6", "openai-codex/gpt-6-luna", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.3-astra"];

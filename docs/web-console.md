@@ -88,7 +88,7 @@ Built-in Codex and Pi defaults (Pi adds the `openai-codex/` provider):
 | `medium` | `gpt-6.3-astra` | `low` | `gpt-6.2-sol` | `low` |
 | `medium-fast` | (Pi only) | | `gpt-6.2-astra` | `minimal` |
 | `high` | `gpt-6.3-astra` | `low` | `gpt-6.2-astra` | `low` |
-| `xhigh` | `gpt-6.2-sol` | `high` | `gpt-6.2-astra` | `medium` |
+| `xhigh` | `gpt-6.3-astra` | `medium` | `gpt-6.2-astra` | `medium` |
 | `max` | `gpt-6.3-astra` | `medium` | `gpt-6.2-astra` | `high` |
 
 If the cached catalog does not list the preferred model, the tier uses the
@@ -97,7 +97,7 @@ first listed fallback:
 - Sol candidates are tried in order of version, from `gpt-6.2-sol` to `gpt-6.1-sol` to `gpt-6-sol`.
 - Codex `low` falls back to Luna at medium effort.
 - Without Astra 6.3, Codex `medium` tries Terra 6.1 at high effort, then Sol at low effort. Codex `high` uses Sol at medium effort and `max` tries Astra 6.2 then Astra 6 at low effort.
-- Without Sol 6.2, Codex `xhigh` tries Astra 6.3 at low effort, then older Sol models at high effort.
+- Without Astra 6.3, Codex `xhigh` tries Sol 6.2 at medium effort, then Sol 6.1 and Sol 6 at high effort.
 - Without Astra 6.2, Pi `medium-fast` and `high` use Sol at medium effort. Pi `xhigh` tries Astra 6.3 at low effort, then Sol at high effort. Pi `max` tries Astra 6.3 at medium effort, then Astra 6 at low effort.
 
 A changed tier in Settings never falls back.

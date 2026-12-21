@@ -135,7 +135,8 @@ Other `submit_job` options:
   model `pi --list-models` lists, bare (`claude-opus-5-6`) or with its
   provider (`anthropic/claude-sonnet-5-5`); the daemon launches the listed
   provider/model. Codex `medium` and `high` both use `gpt-6.3-astra` at low
-  effort by default. Pi uses `openai-codex/gpt-6.2-sol` at low effort for
+  effort by default. Codex `xhigh` uses `gpt-6.3-astra` at medium effort.
+  Pi uses `openai-codex/gpt-6.2-sol` at low effort for
   `medium` and `openai-codex/gpt-6.2-astra` for `medium-fast` through `max`
   at minimal, low, medium and high effort respectively.
 - `effort`: for Claude or a raw Codex/Pi model; a tier sets its own effort.
