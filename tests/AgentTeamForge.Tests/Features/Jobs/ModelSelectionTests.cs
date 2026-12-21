@@ -240,6 +240,19 @@ public sealed class ModelSelectionTests
         Assert.Equal("gpt-6-sol", map.Settings().Single(row => row.Backend == "pi" && row.Tier == "medium-fast").Model);
     }
 
+    [Fact]
+    public void Bare_family_resolves_to_the_listed_catalog_model_and_unknown_family_is_refused_readably()
+    {
+        Assert.Equal(("gpt-6.2-sol", "high"), ModelSelection.Resolve("codex", "sol", "high", AllModels));
+        Assert.Equal(("gpt-6.1-sol", null), ModelSelection.Resolve("codex", "Sol", null, _ => ["gpt-6.1-sol"]));
+        Assert.Equal(("gpt-6.3-astra", null), ModelSelection.Resolve("codex", "astra", null, AllModels));
+        Assert.Equal(("sol", null), ModelSelection.Resolve("codex", "sol", null, _ => ["sol"]));
+
+        var error = Assert.Throws<ArgumentException>(() => ModelSelection.Resolve("codex", "nova", null, AllModels));
+        Assert.Contains("Model 'nova' is not available for codex", error.Message);
+        Assert.Contains("gpt-6.2-sol", error.Message);
+    }
+
     [Theory]
     [InlineData("codex", "gpt-6.2-sol", "gpt-6.2-sol")]
     [InlineData("codex", "gpt-6.1-sol", "gpt-6.1-sol")]

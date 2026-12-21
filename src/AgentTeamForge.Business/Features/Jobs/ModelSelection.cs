@@ -36,6 +36,16 @@ public static class ModelSelection
     static readonly (string Model, string Effort)[] PiMediumFast = Each(SolCandidates, "medium");
 
     static readonly string[] SharedTierOrder = [.. Tiers.Keys];
+
+    // Every model the tier tables name, preferred first, so a bare family such as "sol" picks a listed version.
+    static readonly string[] TierModels =
+        [.. Tiers.Values.Concat(CodexTiers.Values).SelectMany(choices => choices).Select(choice => choice.Model).Distinct()];
+
+    /// <summary>The preferred codex catalog model of a bare family such as "sol"; null when none is listed.</summary>
+    static string? FamilyModel(string key, IReadOnlyCollection<string> available) =>
+        key.Contains('-') || available.Contains(key) ? null
+        : TierModels.FirstOrDefault(model => model.EndsWith("-" + key.ToLowerInvariant(), StringComparison.Ordinal) && available.Contains(model));
+
     static readonly string[] DroidEfforts = ["none", "low", "medium", "high", "xhigh", "max"];
     public static IReadOnlyList<string> TierNames(string backend) => backend == "pi"
         ? [.. SharedTierOrder.Take(3), "medium-fast", .. SharedTierOrder.Skip(3)]
@@ -215,7 +225,7 @@ public static class ModelSelection
         var tier = TierNames(backend).Contains(key, StringComparer.OrdinalIgnoreCase)
             ? tierMap?.Override(backend, key.ToLowerInvariant()) ?? DefaultTier(backend, key.ToLowerInvariant(), available)
             : ((string Model, string Effort)?)null;
-        var selected = tier?.Model ?? key;
+        var selected = tier?.Model ?? (backend == "codex" ? FamilyModel(key, available) : null) ?? key;
         var found = available.Count == 0 || backend == "cursor" && selected == "auto" || (backend == "pi"
             ? PiCatalogModel(selected, available) is not null
             : available.Contains(selected));
@@ -233,7 +243,7 @@ public static class ModelSelection
         }
 
         return tier is { } resolved ? (Canonical(backend, resolved.Model, available), backend == "cursor" ? null : resolved.Effort)
-            : (Canonical(backend, key, available), backend == "cursor" ? null : backend == "droid" ? effort : Checked(backend, key, effort, available));
+            : (Canonical(backend, selected, available), backend == "cursor" ? null : backend == "droid" ? effort : Checked(backend, selected, effort, available));
     }
 
 }

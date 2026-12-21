@@ -123,8 +123,8 @@ public sealed partial class PRFactoryWorkItems(
             }
             // Team work waits while the server cap or the accepted-team backlog is full.
             if (capped || teamsFull) { continue; }
-            if (item.Id == Guid.Empty || teams.Get(server, item.Id) is not null
-                || item.RepositoryId is null && !allowRepoLess)
+            if (item.Id == Guid.Empty || item.RepositoryId is null && !allowRepoLess
+                || teams.Get(server, item.Id) is { } known && !ReleaseForRetry(known, item))
             {
                 continue;
             }
@@ -187,6 +187,19 @@ public sealed partial class PRFactoryWorkItems(
     }
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> LimitPaused = new();
+
+    // A higher attempt of a failed or cancelled item gets a fresh team and session; any other known team blocks the claim.
+    bool ReleaseForRetry(PRFactoryTeamRecord known, PRFactoryWorkItem offered)
+    {
+        if (known.State != "failed") { return false; }
+        var previous = JsonSerializer.Deserialize(known.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem);
+        if (previous is null || offered.AttemptCount <= previous.AttemptCount || !teams.ReleaseFailed(server, offered.Id))
+        {
+            return false;
+        }
+        log?.Invoke($"PRFactory work item {offered.Id:D} attempt {offered.AttemptCount} offered after failed attempt {previous.AttemptCount}; previous team released");
+        return true;
+    }
 
     string? BlockedBackend(PRFactoryWorkItem item)
     {
@@ -722,7 +735,9 @@ public sealed partial class PRFactoryWorkItems(
         }
         var waitForManaged = managedMembers.Length > 0 || externalNames.Length == 0;
         if (allJobs.Count != managedMembers.Length + 1 || !externalRepliesDrained || !outputDrained
-            || (workspace is { ReadOnly: false } && allJobs.Any(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation))
+            // A sandboxed run commits its terminal status before its dispatcher releases the worktree; daemon git refuses there until then.
+            || (workspace is { ReadOnly: false } && allJobs.Any(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation
+                || (j.WorktreePath ?? j.Cwd) is { } directory && SandboxedWorktrees.IsLive(directory)))
             || (waitForManaged
                 ? allJobs.Any(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation)
                 : teams.ExternalMembers(server, item.Id).Any(e => !e.Closed)))
@@ -779,7 +794,8 @@ public sealed partial class PRFactoryWorkItems(
             return;
         }
         await FinishAsync(team, item, failed is null || !waitForManaged && lead.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation,
-            failed?.ReasonCode == "agent_rate_limited" ? "agent_rate_limited: " + failed.ResultText
+            failed is { ReasonCode: "agent_rate_limited" } || failed is { ReasonCode: "backend_not_started" or "launch_failed", ResultText.Length: > 0 }
+                ? failed.ReasonCode + ": " + failed.ResultText
                 : failed is { Status: JobStatus.Cancelled, IdempotencyKey: { } key } && key.StartsWith("prf-revive:", StringComparison.Ordinal)
                     ? "agent_gone: the agent exited again after one revive"
                 : failed?.ReasonCode ?? "job failed", repo?.Directory, ct,

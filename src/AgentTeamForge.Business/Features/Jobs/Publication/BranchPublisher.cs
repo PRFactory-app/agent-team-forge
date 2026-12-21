@@ -134,11 +134,17 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
 
     static async Task ValidateRemote(PublicationRequest request, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.Remote) || request.Remote.StartsWith('-') ||
-            await Git(request.LeadPath, ct, "remote", "get-url", "--all", "origin") != request.Remote ||
-            await Git(request.LeadPath, ct, "remote", "get-url", "--push", "--all", "origin") != request.Remote)
+        if (string.IsNullOrWhiteSpace(request.Remote) || request.Remote.StartsWith('-'))
         {
             throw new InvalidOperationException("Publication remote identity mismatch.");
+        }
+        var fetch = await Git(request.LeadPath, ct, "remote", "get-url", "--all", "origin");
+        var push = await Git(request.LeadPath, ct, "remote", "get-url", "--push", "--all", "origin");
+        if (fetch != request.Remote || push != request.Remote)
+        {
+            var (kind, actual) = fetch != request.Remote ? ("fetch", fetch) : ("push", push);
+            throw new InvalidOperationException($"Publication remote identity mismatch: expected {Redact(request.Remote)}, origin {kind} URL is {Redact(actual)}."
+                + (kind == "push" ? " Push is disabled or redirected for origin." : ""));
         }
         // Match worker's invariant: local destinations must be bare, never another working checkout.
         var local = request.Remote.StartsWith("file://", StringComparison.Ordinal) ? new Uri(request.Remote).LocalPath : request.Remote;
@@ -151,6 +157,19 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
             }
         }
     }
+
+    /// <summary>Removes the user-info part (user name, password or token), the query and the fragment of each URL line, so an error text never holds credentials.</summary>
+    internal static string Redact(string urls) => string.Join('\n', urls.Split('\n').Select(url =>
+    {
+        var scheme = url.IndexOf("://", StringComparison.Ordinal);
+        var start = scheme < 0 ? 0 : scheme + 3;
+        var end = url.IndexOf('/', start);
+        if (end < 0) { end = url.Length; }
+        var at = end > start ? url.LastIndexOf('@', end - 1, end - start) : -1;
+        var bare = at < 0 ? url : url[..start] + url[(at + 1)..];
+        var cut = bare.IndexOfAny(['?', '#']);
+        return cut < 0 ? bare : bare[..cut];
+    }));
 
     static async Task<string?> RemoteHead(PublicationRequest request, CancellationToken ct)
     {
