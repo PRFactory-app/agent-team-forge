@@ -32,10 +32,10 @@ public sealed class ModelSelectionTests
     [Theory]
     [InlineData("cheapest", "gpt-6-luna", "medium", "gpt-6-luna", "low")]
     [InlineData("low", "gpt-6.1-terra", "medium", "gpt-6-luna", "medium")]
-    [InlineData("medium", "gpt-6.1-terra", "high", "gpt-6.2-sol", "low")]
-    [InlineData("high", "gpt-6.2-sol", "medium", "gpt-6.2-sol", "medium")]
-    [InlineData("xhigh", "gpt-6.3-astra", "low", "gpt-6.3-astra", "low")]
-    [InlineData("max", "gpt-6.3-astra", "medium", "gpt-6.3-astra", "medium")]
+    [InlineData("medium", "gpt-6.3-astra", "low", "gpt-6.2-sol", "low")]
+    [InlineData("high", "gpt-6.3-astra", "low", "gpt-6.2-astra", "low")]
+    [InlineData("xhigh", "gpt-6.2-sol", "high", "gpt-6.2-astra", "medium")]
+    [InlineData("max", "gpt-6.3-astra", "medium", "gpt-6.2-astra", "high")]
     public void Shared_tiers_resolve_to_exact_backend_arguments(string tier, string codexModel, string codexEffort, string piModel, string piEffort)
     {
         foreach (var backend in new[] { "codex", "pi" })
@@ -61,7 +61,7 @@ public sealed class ModelSelectionTests
     [Fact]
     public void Pi_medium_fast_and_raw_slug()
     {
-        Assert.Equal(("gpt-6.2-sol", "medium"), ModelSelection.Resolve("pi", "medium-fast", "low", AllModels));
+        Assert.Equal(("gpt-6.2-astra", "minimal"), ModelSelection.Resolve("pi", "medium-fast", "low", AllModels));
         Assert.Equal(("vendor/custom", "high"), ModelSelection.Resolve("pi", "vendor/custom", "high", _ => []));
         Assert.Equal(("vendor/custom", "high"), ModelSelection.Resolve("codex", "vendor/custom", "high", _ => []));
     }
@@ -70,24 +70,24 @@ public sealed class ModelSelectionTests
     public void Pi_launches_claude_and_gpt_models_with_their_listed_provider()
     {
         static IReadOnlyCollection<string> Listed(string _) =>
-            ["anthropic/claude-opus-5-5", "anthropic/claude-haiku-5-5", "openai-codex/gpt-6-luna", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.2-astra", "openai-codex/gpt-6.3-astra"];
+            ["anthropic/claude-opus-5-6", "anthropic/claude-haiku-5-5", "openai-codex/gpt-6-luna", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.2-astra", "openai-codex/gpt-6.3-astra"];
         static string ModelFlag(string? model) =>
             PiBackend.BuildArguments(new BackendRequest("job", "corr", "task", $"model={model}")).SkipWhile(arg => arg != "--model").Skip(1).First();
 
-        Assert.Equal(("anthropic/claude-opus-5-5", "high"), ModelSelection.Resolve("pi", "claude-opus-5-5", "high", Listed));
+        Assert.Equal(("anthropic/claude-opus-5-6", "high"), ModelSelection.Resolve("pi", "claude-opus-5-6", "high", Listed));
         Assert.Equal(("anthropic/claude-haiku-5-5", null), ModelSelection.Resolve("pi", "anthropic/claude-haiku-5-5", null, Listed));
-        Assert.Equal(("openai-codex/gpt-6.2-sol", "medium"), ModelSelection.Resolve("pi", "high", null, Listed));
-        Assert.Equal(("openai-codex/gpt-6.3-astra", "medium"), ModelSelection.Resolve("pi", "max", null, Listed));
-        Assert.Equal((null, null), ModelSelection.Resolve("pi", "openai-codex/claude-opus-5-5", null, Listed));
+        Assert.Equal(("openai-codex/gpt-6.2-astra", "low"), ModelSelection.Resolve("pi", "high", null, Listed));
+        Assert.Equal(("openai-codex/gpt-6.2-astra", "high"), ModelSelection.Resolve("pi", "max", null, Listed));
+        Assert.Equal((null, null), ModelSelection.Resolve("pi", "openai-codex/claude-opus-5-6", null, Listed));
 
         using var state = new TempStateDir();
         var map = new TierMap(state.Path, Listed);
-        map.Change("pi", "max", "claude-opus-5-5", "xhigh");
+        map.Change("pi", "max", "claude-opus-5-6", "xhigh");
         var row = map.Settings().Single(item => item.Backend == "pi" && item.Tier == "max");
-        Assert.Equal(("anthropic/claude-opus-5-5", true), (row.Model, row.Custom));
+        Assert.Equal(("anthropic/claude-opus-5-6", true), (row.Model, row.Custom));
         var selected = ModelSelection.Resolve("pi", "max", null, Listed, map);
-        Assert.Equal(("anthropic/claude-opus-5-5", "xhigh"), selected);
-        Assert.Equal("anthropic/claude-opus-5-5", ModelFlag(selected.Model));
+        Assert.Equal(("anthropic/claude-opus-5-6", "xhigh"), selected);
+        Assert.Equal("anthropic/claude-opus-5-6", ModelFlag(selected.Model));
         Assert.Throws<TierSettingException>(() => map.Change("pi", "low", "openai-codex/claude-haiku-5-5", "low"));
 
         // An unknown catalog keeps a bare name: Claude models still launch on anthropic.
@@ -227,9 +227,9 @@ public sealed class ModelSelectionTests
         Assert.Equal(("gpt-6-sol", "high"), ModelSelection.Resolve("codex", "xhigh", null, OldOnly));
         Assert.Equal(("gpt-6-sol", "high"), ModelSelection.Resolve("pi", "xhigh", null, OldOnly));
         Assert.Equal(("gpt-6-sol", "medium"), ModelSelection.Resolve("pi", "medium-fast", null, OldOnly));
-        Assert.Equal(("gpt-6.2-sol", "medium"), ModelSelection.Resolve("codex", "high", null, AllModels));
-        Assert.Equal(("gpt-6.2-sol", "medium"), ModelSelection.Resolve("codex", "high", null, _ => []));
-        Assert.Equal(("gpt-6.3-astra", "low"), ModelSelection.Resolve("codex", "xhigh", null, _ => []));
+        Assert.Equal(("gpt-6.3-astra", "low"), ModelSelection.Resolve("codex", "high", null, AllModels));
+        Assert.Equal(("gpt-6.3-astra", "low"), ModelSelection.Resolve("codex", "high", null, _ => []));
+        Assert.Equal(("gpt-6.2-sol", "high"), ModelSelection.Resolve("codex", "xhigh", null, _ => []));
         Assert.Equal(("gpt-6.3-astra", "medium"), ModelSelection.Resolve("codex", "max", null, _ => []));
 
         using var state = new TempStateDir();
@@ -265,14 +265,48 @@ public sealed class ModelSelectionTests
     }
 
     [Theory]
-    [InlineData("codex", "gpt-6.2-astra", "gpt-6.2-astra")]
-    [InlineData("codex", "gpt-6-astra", "gpt-6-astra")]
-    [InlineData("pi", "openai-codex/gpt-6.2-astra", "openai-codex/gpt-6.2-astra")]
-    [InlineData("pi", "openai-codex/gpt-6-astra", "openai-codex/gpt-6-astra")]
-    public void Astra_falls_back_to_the_listed_older_model(string backend, string listed, string expected)
+    [InlineData("codex", "gpt-6.2-astra", "gpt-6.2-astra", "low")]
+    [InlineData("codex", "gpt-6-astra", "gpt-6-astra", "low")]
+    [InlineData("pi", "openai-codex/gpt-6.2-astra", "openai-codex/gpt-6.2-astra", "high")]
+    [InlineData("pi", "openai-codex/gpt-6-astra", "openai-codex/gpt-6-astra", "low")]
+    public void Astra_falls_back_to_the_listed_older_model(string backend, string listed, string expected, string effort)
     {
         IReadOnlyCollection<string> Catalog(string _) => ["gpt-6-luna", listed];
-        Assert.Equal((expected, "low"), ModelSelection.Resolve(backend, "max", null, Catalog));
+        Assert.Equal((expected, effort), ModelSelection.Resolve(backend, "max", null, Catalog));
+    }
+
+    [Fact]
+    public void Tiers_fall_back_to_the_previous_defaults_without_the_new_astra_in_the_catalog()
+    {
+        static IReadOnlyCollection<string> WithoutAstra63(string _) => ["gpt-6-luna", "gpt-6.1-terra", "gpt-6.2-sol", "gpt-6.2-astra"];
+        Assert.Equal(("gpt-6.1-terra", "high"), ModelSelection.Resolve("codex", "medium", null, WithoutAstra63));
+        Assert.Equal(("gpt-6.2-sol", "medium"), ModelSelection.Resolve("codex", "high", null, WithoutAstra63));
+        Assert.Equal(("gpt-6.2-sol", "high"), ModelSelection.Resolve("codex", "xhigh", null, WithoutAstra63));
+        Assert.Equal(("gpt-6.2-astra", "low"), ModelSelection.Resolve("codex", "max", null, WithoutAstra63));
+        static IReadOnlyCollection<string> WithAstra63Only(string _) => ["gpt-6-luna", "gpt-6.3-astra"];
+        Assert.Equal(("gpt-6.3-astra", "low"), ModelSelection.Resolve("codex", "xhigh", null, WithAstra63Only));
+
+        static IReadOnlyCollection<string> PiWithoutAstra62(string _) =>
+            ["anthropic/claude-opus-5-6", "openai-codex/gpt-6-luna", "openai-codex/gpt-6.2-sol", "openai-codex/gpt-6.3-astra"];
+        Assert.Equal(("openai-codex/gpt-6.2-sol", "low"), ModelSelection.Resolve("pi", "medium", null, PiWithoutAstra62));
+        Assert.Equal(("openai-codex/gpt-6.2-sol", "medium"), ModelSelection.Resolve("pi", "medium-fast", null, PiWithoutAstra62));
+        Assert.Equal(("openai-codex/gpt-6.2-sol", "medium"), ModelSelection.Resolve("pi", "high", null, PiWithoutAstra62));
+        Assert.Equal(("openai-codex/gpt-6.3-astra", "low"), ModelSelection.Resolve("pi", "xhigh", null, PiWithoutAstra62));
+        Assert.Equal(("openai-codex/gpt-6.3-astra", "medium"), ModelSelection.Resolve("pi", "max", null, PiWithoutAstra62));
+
+        // A catalog that lists the model under another provider launches it there.
+        static IReadOnlyCollection<string> OtherProvider(string _) => ["azure/gpt-6.2-astra"];
+        Assert.Equal(("azure/gpt-6.2-astra", "low"), ModelSelection.Resolve("pi", "high", null, OtherProvider));
+
+        // An unknown catalog keeps the preferred bare name and its effort.
+        foreach (var (tier, model, effort) in new[]
+        {
+            ("medium", "gpt-6.2-sol", "low"), ("medium-fast", "gpt-6.2-astra", "minimal"), ("high", "gpt-6.2-astra", "low"),
+            ("xhigh", "gpt-6.2-astra", "medium"), ("max", "gpt-6.2-astra", "high"),
+        })
+        {
+            Assert.Equal((model, effort), ModelSelection.Resolve("pi", tier, null, _ => []));
+        }
     }
 
     [Fact]
@@ -284,7 +318,7 @@ public sealed class ModelSelectionTests
         Assert.Equal(("gpt-6.1-terra", "high"), ModelSelection.Resolve("codex", "medium", null, WithTerra));
         Assert.Equal(("gpt-6-luna", "medium"), ModelSelection.Resolve("codex", "low", null, WithoutTerra));
         Assert.Equal(("gpt-6.1-sol", "low"), ModelSelection.Resolve("codex", "medium", null, WithoutTerra));
-        Assert.Equal(("gpt-6.1-terra", "high"), ModelSelection.Resolve("codex", "medium", null, _ => []));
+        Assert.Equal(("gpt-6.3-astra", "low"), ModelSelection.Resolve("codex", "medium", null, _ => []));
         Assert.Equal(("gpt-6.1-sol", "low"), ModelSelection.Resolve("pi", "medium", null, WithTerra));
     }
 
@@ -294,18 +328,18 @@ public sealed class ModelSelectionTests
         using var state = new TempStateDir();
         var map = new TierMap(state.Path, _ => []); // unknown catalog: the row shows the current default
         TierSetting row() => map.Settings().Single(item => item.Backend == "codex" && item.Tier == "high");
-        Assert.Equal("gpt-6.2-sol", row().Model);
+        Assert.Equal("gpt-6.3-astra", row().Model);
 
         map.Change("codex", "high", "gpt-6-sol", "medium");
         Assert.True(row().Custom);
 
-        map.Change("codex", "high", "gpt-6.2-sol", "medium");
+        map.Change("codex", "high", "gpt-6.3-astra", "low");
         Assert.False(row().Custom);
-        Assert.Equal("gpt-6.2-sol", row().Model);
+        Assert.Equal("gpt-6.3-astra", row().Model);
 
-        map.Change("codex", "high", "gpt-6.2-sol", "medium");
+        map.Change("codex", "high", "gpt-6.3-astra", "low");
         Assert.False(row().Custom);
-        Assert.Equal("gpt-6.2-sol", row().Model);
+        Assert.Equal("gpt-6.3-astra", row().Model);
 
         map.Change("codex", "high", "gpt-6-sol", "medium");
         Assert.True(row().Custom);
@@ -326,10 +360,10 @@ public sealed class ModelSelectionTests
         });
 
         Assert.Equal("accepted", result.Outcome);
-        Assert.Equal(("gpt-6.2-sol", "medium"), (result.Job!.Model, result.Job.Effort));
-        Assert.Equal(("gpt-6.2-sol", "medium"), (fixture.Get().Execute(result.Job.JobId).Job!.Model,
+        Assert.Equal(("gpt-6.3-astra", "low"), (result.Job!.Model, result.Job.Effort));
+        Assert.Equal(("gpt-6.3-astra", "low"), (fixture.Get().Execute(result.Job.JobId).Job!.Model,
             fixture.Get().Execute(result.Job.JobId).Job!.Effort));
-        Assert.Equal(("gpt-6.2-sol", "medium"), (fixture.List().Execute(new ListJobsRequest()).Page!.Jobs.Single().Model,
+        Assert.Equal(("gpt-6.3-astra", "low"), (fixture.List().Execute(new ListJobsRequest()).Page!.Jobs.Single().Model,
             fixture.List().Execute(new ListJobsRequest()).Page!.Jobs.Single().Effort));
     }
 

@@ -132,9 +132,12 @@ Other `submit_job` options:
   [model tiers](web-console.md#model-tiers); for Claude `haiku`, `sonnet`,
   `opus` (default) or `fable`, or the aliases `fast` (haiku), `balanced`
   (sonnet) and `powerful` (opus). Raw model slugs pass through. Pi takes any
-  model `pi --list-models` lists, bare (`claude-opus-5-5`) or with its
+  model `pi --list-models` lists, bare (`claude-opus-5-6`) or with its
   provider (`anthropic/claude-sonnet-5-5`); the daemon launches the listed
-  provider/model.
+  provider/model. Codex `medium` and `high` both use `gpt-6.3-astra` at low
+  effort by default. Pi uses `openai-codex/gpt-6.2-sol` at low effort for
+  `medium` and `openai-codex/gpt-6.2-astra` for `medium-fast` through `max`
+  at minimal, low, medium and high effort respectively.
 - `effort`: for Claude or a raw Codex/Pi model; a tier sets its own effort.
   Claude takes `low` to `max`, Pi `off` to `max`. Codex takes the levels its
   model catalog (`codex debug models`) reports for that model, or its full

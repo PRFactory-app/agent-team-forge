@@ -85,20 +85,20 @@ Built-in Codex and Pi defaults (Pi adds the `openai-codex/` provider):
 | --- | --- | --- | --- | --- |
 | `cheapest` | `gpt-6-luna` | `medium` | `gpt-6-luna` | `low` |
 | `low` | `gpt-6.1-terra` | `medium` | `gpt-6-luna` | `medium` |
-| `medium` | `gpt-6.1-terra` | `high` | `gpt-6.2-sol` | `low` |
-| `medium-fast` | (Pi only) | | `gpt-6.2-sol` | `medium` |
-| `high` | `gpt-6.2-sol` | `medium` | `gpt-6.2-sol` | `medium` |
-| `xhigh` | `gpt-6.3-astra` | `low` | `gpt-6.3-astra` | `low` |
-| `max` | `gpt-6.3-astra` | `medium` | `gpt-6.3-astra` | `medium` |
+| `medium` | `gpt-6.3-astra` | `low` | `gpt-6.2-sol` | `low` |
+| `medium-fast` | (Pi only) | | `gpt-6.2-astra` | `minimal` |
+| `high` | `gpt-6.3-astra` | `low` | `gpt-6.2-astra` | `low` |
+| `xhigh` | `gpt-6.2-sol` | `high` | `gpt-6.2-astra` | `medium` |
+| `max` | `gpt-6.3-astra` | `medium` | `gpt-6.2-astra` | `high` |
 
 If the cached catalog does not list the preferred model, the tier uses the
 first listed fallback:
 
-- `gpt-6.2-sol`: `gpt-6.1-sol`, then `gpt-6-sol`.
-- `gpt-6.2-astra`: `gpt-6-astra`.
-- Without `gpt-6.3-astra`, both backends use Sol / `high` for `xhigh` and Astra 6.2 / `low` for `max`, with the fallbacks above.
-- Codex `low` without `gpt-6.1-terra`: `gpt-6-luna` / `medium`.
-- Codex `medium` without `gpt-6.1-terra`: the Sol model / `low`.
+- Sol candidates are tried in order of version, from `gpt-6.2-sol` to `gpt-6.1-sol` to `gpt-6-sol`.
+- Codex `low` falls back to Luna at medium effort.
+- Without Astra 6.3, Codex `medium` tries Terra 6.1 at high effort, then Sol at low effort. Codex `high` uses Sol at medium effort and `max` tries Astra 6.2 then Astra 6 at low effort.
+- Without Sol 6.2, Codex `xhigh` tries Astra 6.3 at low effort, then older Sol models at high effort.
+- Without Astra 6.2, Pi `medium-fast` and `high` use Sol at medium effort. Pi `xhigh` tries Astra 6.3 at low effort, then Sol at high effort. Pi `max` tries Astra 6.3 at medium effort, then Astra 6 at low effort.
 
 A changed tier in Settings never falls back.
 
@@ -109,7 +109,7 @@ A changed tier in Settings never falls back.
   offers a dropdown and rejects unavailable models with a CLI upgrade hint.
   Otherwise enter a model slug; admission checks it once a catalog is known.
   The Pi dropdown lists every provider/model `pi --list-models` reports, so a
-  Pi tier can map to a Claude model such as `anthropic/claude-opus-5-5`.
+  Pi tier can map to a Claude model such as `anthropic/claude-opus-5-6`.
 - The effort list is the one the daemon validates against. For Codex it is
   the reasoning levels the catalog reports for the row's model (so `ultra`
   is offered only where the model supports it); a rejected save marks the

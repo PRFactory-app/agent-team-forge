@@ -8,38 +8,49 @@ public static class ModelSelection
     // A tier lists its built-in choices, preferred first. A known catalog gets the first choice it lists.
     static readonly string[] SolCandidates = ["gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol"];
     static readonly string[] OlderAstraCandidates = ["gpt-6.2-astra", "gpt-6-astra"];
+    const string Luna = "gpt-6-luna";
     const string Terra = "gpt-6.1-terra";
+    const string Astra62 = "gpt-6.2-astra";
     const string Astra63 = "gpt-6.3-astra";
 
     static (string Model, string Effort)[] Each(string[] models, string effort) => [.. models.Select(model => (model, effort))];
 
-    static readonly Dictionary<string, (string Model, string Effort)[]> Tiers =
-        new(StringComparer.OrdinalIgnoreCase)
-        {
-            ["cheapest"] = [("gpt-6-luna", "low")],
-            ["low"] = [("gpt-6-luna", "medium")],
-            ["medium"] = Each(SolCandidates, "low"),
-            ["high"] = Each(SolCandidates, "medium"),
-            ["xhigh"] = [(Astra63, "low"), .. Each(SolCandidates, "high")],
-            ["max"] = [(Astra63, "medium"), .. Each(OlderAstraCandidates, "low")],
-        };
+    /// <summary>A new preferred choice before the earlier ones, which stay as fallbacks for older catalogs.</summary>
+    static (string Model, string Effort)[] Prefer((string Model, string Effort) choice, params (string Model, string Effort)[] fallbacks) =>
+        [choice, .. fallbacks.Where(fallback => fallback.Model != choice.Model)];
 
-    // Codex keeps the shared choices as fallbacks for older catalogs.
+    static readonly (string Model, string Effort)[] SolLow = Each(SolCandidates, "low");
+    static readonly (string Model, string Effort)[] SolMedium = Each(SolCandidates, "medium");
+    static readonly (string Model, string Effort)[] SolHigh = Each(SolCandidates, "high");
+    static readonly (string Model, string Effort)[] AstraMax = [(Astra63, "medium"), .. Each(OlderAstraCandidates, "low")];
+
     static readonly Dictionary<string, (string Model, string Effort)[]> CodexTiers =
         new(StringComparer.OrdinalIgnoreCase)
         {
-            ["cheapest"] = [("gpt-6-luna", "medium")],
-            ["low"] = [(Terra, "medium"), .. Tiers["low"]],
-            ["medium"] = [(Terra, "high"), .. Tiers["medium"]],
+            ["cheapest"] = [(Luna, "medium")],
+            ["low"] = [(Terra, "medium"), (Luna, "medium")],
+            ["medium"] = Prefer((Astra63, "low"), [(Terra, "high"), .. SolLow]),
+            ["high"] = Prefer((Astra63, "low"), SolMedium),
+            ["xhigh"] = Prefer(SolHigh[0], [(Astra63, "low"), .. SolHigh]),
+            ["max"] = AstraMax,
         };
 
-    static readonly (string Model, string Effort)[] PiMediumFast = Each(SolCandidates, "medium");
+    static readonly Dictionary<string, (string Model, string Effort)[]> PiTiers =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["cheapest"] = [(Luna, "low")],
+            ["low"] = [(Luna, "medium")],
+            ["medium"] = SolLow,
+            ["medium-fast"] = Prefer((Astra62, "minimal"), SolMedium),
+            ["high"] = Prefer((Astra62, "low"), SolMedium),
+            ["xhigh"] = Prefer((Astra62, "medium"), [(Astra63, "low"), .. SolHigh]),
+            ["max"] = Prefer((Astra62, "high"), AstraMax),
+        };
 
-    static readonly string[] SharedTierOrder = [.. Tiers.Keys];
+    static readonly string[] SharedTierOrder = ["cheapest", "low", "medium", "high", "xhigh", "max"];
 
     // Every model the tier tables name, preferred first, so a bare family such as "sol" picks a listed version.
-    static readonly string[] TierModels =
-        [.. Tiers.Values.Concat(CodexTiers.Values).SelectMany(choices => choices).Select(choice => choice.Model).Distinct()];
+    static readonly string[] TierModels = [Luna, .. SolCandidates, Astra63, .. OlderAstraCandidates, Terra];
 
     /// <summary>The preferred codex catalog model of a bare family such as "sol"; null when none is listed.</summary>
     static string? FamilyModel(string key, IReadOnlyCollection<string> available) =>
@@ -53,8 +64,8 @@ public static class ModelSelection
 
     static (string Model, string Effort)[]? Candidates(string backend, string tier) => backend switch
     {
-        "codex" => CodexTiers.GetValueOrDefault(tier) ?? Tiers.GetValueOrDefault(tier),
-        "pi" => tier == "medium-fast" ? PiMediumFast : Tiers.GetValueOrDefault(tier),
+        "codex" => CodexTiers.GetValueOrDefault(tier),
+        "pi" => PiTiers.GetValueOrDefault(tier),
         _ => null,
     };
 
