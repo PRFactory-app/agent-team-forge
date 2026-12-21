@@ -401,32 +401,44 @@ public sealed class HerdrInteractiveBackendTests
         var job = f.Submit("herdr-blocked");
         var claim = f.Store.BeginNextAttempt()!;
         var reader = new MutableReader(new InteractiveTranscript("claude-native", "working", ["working"]));
-        var control = new FakeControl { Status = InteractiveAgentStatus.Blocked };
+        var polls = 0;
+        (JobRecord Job, IReadOnlyList<RunRecord> Runs, bool Stopped)? whileBlocked = null;
+        JobRecord? whileWorking = null;
+        FakeControl control = null!;
+        // The dispatcher stores the evidence of one poll before the next poll, so each poll sees the previous state.
+        control = new FakeControl
+        {
+            OnStatus = () =>
+            {
+                switch (++polls)
+                {
+                    case 1 or 2: return InteractiveAgentStatus.Blocked; // 250 ms apart: longer than the settle timeout.
+                    case 3:
+                        whileBlocked = (f.Store.GetJob(job.JobId)!, f.Store.GetRuns(job.JobId), control.Stopped);
+                        return InteractiveAgentStatus.Working;
+                    case 4:
+                        whileWorking = f.Store.GetJob(job.JobId);
+                        reader.Output = new InteractiveTranscript("claude-native", "DONE", ["working", "DONE"], Completed: true);
+                        return InteractiveAgentStatus.Idle;
+                    default: return InteractiveAgentStatus.Idle;
+                }
+            },
+        };
         var backend = new HerdrInteractiveBackend(control, reader, InteractiveAgentKind.Claude, Path.GetTempPath(),
             settleTimeout: TimeSpan.FromMilliseconds(20));
         using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
 
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-        var attempt = dispatcher.RunAttemptAsync(claim, deadline.Token);
-        while (f.Store.GetJob(job.JobId)?.ReasonCode != "interactive_agent_blocked")
-        {
-            await Task.Delay(10, deadline.Token);
-        }
-        await Task.Delay(100, deadline.Token); // Longer than the ordinary idle settle timeout.
-        Assert.Equal(JobStatus.Running, f.Store.GetJob(job.JobId)!.Status);
-        Assert.Equal("started", Assert.Single(f.Store.GetRuns(job.JobId)).State);
-        Assert.False(control.Stopped);
+        await dispatcher.RunAttemptAsync(claim, deadline.Token).WaitAsync(deadline.Token);
 
-        control.Status = InteractiveAgentStatus.Working;
-        while (f.Store.GetJob(job.JobId)?.ReasonCode is not null)
-        {
-            await Task.Delay(10, deadline.Token);
-        }
-        Assert.Equal(JobStatus.Running, f.Store.GetJob(job.JobId)!.Status);
+        Assert.NotNull(whileBlocked);
+        Assert.Equal((JobStatus.Running, "interactive_agent_blocked"), (whileBlocked.Value.Job.Status, whileBlocked.Value.Job.ReasonCode));
+        Assert.Equal("started", Assert.Single(whileBlocked.Value.Runs).State);
+        Assert.False(whileBlocked.Value.Stopped);
+        Assert.NotNull(whileWorking);
+        Assert.Equal(JobStatus.Running, whileWorking.Status);
+        Assert.Null(whileWorking.ReasonCode);
 
-        reader.Output = new InteractiveTranscript("claude-native", "DONE", ["working", "DONE"], Completed: true);
-        control.Status = InteractiveAgentStatus.Idle;
-        await attempt.WaitAsync(deadline.Token);
         var record = f.Store.GetJob(job.JobId)!;
         Assert.Equal(JobStatus.Completed, record.Status);
         Assert.Equal("DONE", record.ResultText);
@@ -1414,6 +1426,7 @@ public sealed class HerdrInteractiveBackendTests
         public bool FailStatus { get; set; }
         public InteractiveAgentStatus Status { get; set; } = InteractiveAgentStatus.Done;
         public Queue<InteractiveAgentStatus>? Statuses { get; set; }
+        public Func<InteractiveAgentStatus>? OnStatus { get; init; }
         public bool Stopped { get; private set; }
         public bool PaneGone { get; init; } = true;
         public bool PaneIsGone(InteractiveLaunch launch) => PaneGone;
@@ -1437,7 +1450,7 @@ public sealed class HerdrInteractiveBackendTests
         }
 
         public Task<InteractiveAgentStatus> StatusAsync(InteractiveLaunch launch, CancellationToken cancellationToken) =>
-            FailStatus ? throw new HerdrLaunchException("herdr agent get exited 1: io") : Task.FromResult(Statuses?.Count > 0 ? Statuses.Dequeue() : Status);
+            FailStatus ? throw new HerdrLaunchException("herdr agent get exited 1: io") : Task.FromResult(OnStatus?.Invoke() ?? (Statuses?.Count > 0 ? Statuses.Dequeue() : Status));
 
         public void StopOwned(InteractiveLaunch launch) => Stopped = true;
         public async Task InterruptAsync(InteractiveLaunch launch, CancellationToken cancellationToken)
