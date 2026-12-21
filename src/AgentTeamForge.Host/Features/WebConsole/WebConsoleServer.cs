@@ -58,9 +58,9 @@ public sealed partial class WebConsoleJson : JsonSerializerContext;
 /// </remarks>
 public sealed class WebConsoleServer : IAsyncDisposable
 {
-    // Room for MaxInstructionChars even when every UTF-16 char is JSON-escaped (6 bytes).
     public const int MaxInstructionChars = SpikeLimits.DefaultMaxInstructionChars;
-    public const int MaxBodyBytes = 512 * 1024;
+    // Room for MaxInstructionChars even when every UTF-16 code unit is JSON-escaped (6 bytes, 720 KiB).
+    public const int MaxBodyBytes = 1024 * 1024;
     public const int MaxKeyChars = 128;
     public const int MaxConcurrentCalls = 4;
 
@@ -297,11 +297,14 @@ public sealed class WebConsoleServer : IAsyncDisposable
     }
 
     /// <summary>Writes a 400 naming the request field at fault; the reader then returns null.</summary>
-    static async Task<IpcRequest?> Invalid(HttpContext ctx, string? field, string detail)
+    static async Task<IpcRequest?> Invalid(HttpContext ctx, string? field, string detail, string error = BadRequest)
     {
-        await WriteAsync(ctx, StatusCodes.Status400BadRequest, new IpcResponse(false, BadRequest, ErrorDetail: detail), field);
+        await WriteAsync(ctx, StatusCodes.Status400BadRequest, new IpcResponse(false, error, ErrorDetail: detail), field);
         return null;
     }
+
+    static Task<IpcRequest?> InstructionTooLong(HttpContext ctx, string instruction) => Invalid(ctx, "instruction",
+        JobErrors.InstructionSizeDetail(instruction.Length, MaxInstructionChars, "UTF-16 code units"), JobErrors.InstructionTooLong);
 
     static async Task ListDirectoriesAsync(HttpContext ctx)
     {
@@ -346,7 +349,8 @@ public sealed class WebConsoleServer : IAsyncDisposable
         {
             return null;
         }
-        if (body.Instruction is not { Length: > 0 and <= MaxInstructionChars } instruction || string.IsNullOrWhiteSpace(instruction))
+        if (body.Instruction is { Length: > MaxInstructionChars } tooLong) { return await InstructionTooLong(ctx, tooLong); }
+        if (body.Instruction is not { } instruction || string.IsNullOrWhiteSpace(instruction))
         {
             return await Invalid(ctx, "instruction", $"Write a message of 1 to {MaxInstructionChars} characters.");
         }
@@ -441,7 +445,8 @@ public sealed class WebConsoleServer : IAsyncDisposable
         {
             return await Invalid(ctx, selection.Field, selection.Message);
         }
-        if (body.Instruction is not { Length: > 0 and <= MaxInstructionChars } instruction || string.IsNullOrWhiteSpace(instruction))
+        if (body.Instruction is { Length: > MaxInstructionChars } tooLong) { return await InstructionTooLong(ctx, tooLong); }
+        if (body.Instruction is not { } instruction || string.IsNullOrWhiteSpace(instruction))
         {
             return await Invalid(ctx, "instruction", $"Write a prompt of 1 to {MaxInstructionChars} characters.");
         }

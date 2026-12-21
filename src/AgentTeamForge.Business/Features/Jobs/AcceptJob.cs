@@ -30,7 +30,7 @@ public sealed class AcceptJob(JobStore store, BoundPrincipal principal, SpikeLim
         var backend = request.Backend ?? BackendCatalog.Fake;
         if (request.Instruction is { } instruction && InstructionError(instruction, backend) is { } instructionError)
         {
-            return JobResult.Fail(instructionError);
+            return instructionError;
         }
         var invalid = KeyOrInstructionError(request.IdempotencyKey, request.Instruction)
             ?? (!FakeBehavior.All.Contains(behavior) || ((request.Hold || behavior != FakeBehavior.Complete) && !testProfile)
@@ -156,17 +156,27 @@ public sealed class AcceptJob(JobStore store, BoundPrincipal principal, SpikeLim
         : string.IsNullOrEmpty(instruction) ? "Invalid instruction: must not be empty."
         : null;
 
-    internal string? InstructionError(string instruction, string? backend)
+    const int MaxArgumentPromptBytes = 120 * 1024;
+
+    /// <summary>The size rejection for this instruction, or null; a null backend checks only the character limit.</summary>
+    internal JobResult? InstructionError(string instruction, string? backend)
     {
-        if (instruction.Length > limits.MaxInstructionChars) { return JobErrors.InstructionTooLong; }
-        if (backend is not (BackendCatalog.Claude or BackendCatalog.Codex or BackendCatalog.Pi)) { return null; }
-        // Linux limits one execve argument to 128 KiB; Herdr accepts only a positional TEXT argument.
-        // Leave room for the correlation marker appended by the interactive backend.
-        if (herdrPlacement is not null && Encoding.UTF8.GetByteCount(instruction) > 120 * 1024)
+        if (instruction.Length > limits.MaxInstructionChars)
         {
-            return JobErrors.HerdrPromptTooLarge;
+            return JobResult.Fail(JobErrors.InstructionTooLong,
+                JobErrors.InstructionSizeDetail(instruction.Length, limits.MaxInstructionChars, "UTF-16 code units"));
         }
-        // Windows tabs hand an over-long prompt over as a private file; macOS has no per-argument limit.
+        // Herdr and the macOS tabs pass the prompt as one CLI argument. Linux limits one argument to 128 KiB;
+        // macOS limits only the total of arguments and environment, but gets the same conservative limit.
+        // Leave room for the correlation marker appended by the interactive backend.
+        // Headless backends read stdin, and Windows tabs hand an over-long prompt over as a private file.
+        if (backend is BackendCatalog.Claude or BackendCatalog.Codex or BackendCatalog.Pi
+            && (herdrPlacement is not null || launchMode == "terminal")
+            && Encoding.UTF8.GetByteCount(instruction) is > MaxArgumentPromptBytes and var bytes)
+        {
+            return JobResult.Fail(herdrPlacement is not null ? JobErrors.HerdrPromptTooLarge : JobErrors.InstructionTooLong,
+                JobErrors.InstructionSizeDetail(bytes, MaxArgumentPromptBytes, "UTF-8 bytes"));
+        }
         return null;
     }
 

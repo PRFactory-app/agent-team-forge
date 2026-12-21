@@ -602,8 +602,10 @@ public sealed class WebConsoleServerTests : IAsyncLifetime
         Assert.All(_forwarded, request => Assert.Equal(instruction, request.Instruction));
 
         var tooLong = new string('z', WebConsoleServer.MaxInstructionChars + 1);
-        Assert.Equal(HttpStatusCode.BadRequest, (await Send(Submit(new WebSubmitBody("codex", tooLong, "too-long", Environment.CurrentDirectory, "high")))).Status);
-        Assert.Equal(HttpStatusCode.BadRequest, (await Send(FollowUp(JsonSerializer.Serialize(new WebFollowUpBody(tooLong, "too-long-follow"), WebConsoleJson.Default.WebFollowUpBody)))).Status);
+        var submit = await Send(Submit(new WebSubmitBody("codex", tooLong, "too-long", Environment.CurrentDirectory, "high")));
+        var follow = await Send(FollowUp(JsonSerializer.Serialize(new WebFollowUpBody(tooLong, "too-long-follow"), WebConsoleJson.Default.WebFollowUpBody)));
+        Assert.Equal((HttpStatusCode.BadRequest, "instruction_too_long"), (submit.Status, submit.Body.Error));
+        Assert.Equal((HttpStatusCode.BadRequest, "instruction_too_long"), (follow.Status, follow.Body.Error));
         Assert.Equal(2, _forwarded.Count);
     }
 

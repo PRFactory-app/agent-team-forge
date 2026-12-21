@@ -1865,7 +1865,7 @@ public sealed class DispatchJob : IDisposable
     {
         try
         {
-            store.RecordWaiting(run, reason, waiting);
+            RetryBusy(() => store.RecordWaiting(run, reason, waiting));
         }
         catch (StorageException ex)
         {

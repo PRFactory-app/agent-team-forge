@@ -137,7 +137,7 @@ daemon refusals, such as an unavailable model on submit, keep HTTP 200 with
 - The exact `Host` header is required on every request (421 otherwise) and the
   exact `Origin` on writes (403 otherwise). No cookies, CORS or query-string
   credentials.
-- Request bodies (512 KiB), instructions (64 KiB characters) and concurrent
+- Request bodies (1 MiB), instructions (122,880 UTF-16 code units) and concurrent
   calls (4) are bounded. The daemon uses the same instruction limit.
 - The console forwards every operation to the daemon over IPC. It never opens
   the database, never mints idempotency keys and never retries a mutation; an

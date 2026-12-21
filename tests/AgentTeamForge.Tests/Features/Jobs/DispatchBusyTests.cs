@@ -66,6 +66,48 @@ public sealed class DispatchBusyTests
     }
 
     [Fact]
+    public async Task Blocked_marker_clear_succeeds_after_a_real_lock_is_released()
+    {
+        using var f = new JobFixture(new SpikeLimits { MaxConcurrentJobs = 1, BusyTimeout = TimeSpan.FromMilliseconds(100) });
+        var job = f.Submit("k1");
+        using var holder = new SqliteConnection($"Data Source={f.DatabasePath};Pooling=False");
+        holder.Open();
+        SqliteTransaction? lockTx = null;
+        var retried = false;
+        string? blockedReason = null;
+        JobRecord? afterClear = null;
+
+        // The dispatcher handles each evidence item before it asks for the next one.
+        IEnumerable<BackendEvidence> Script(BackendRequest request)
+        {
+            yield return new BackendEvidence.AgentBlocked(true);
+            blockedReason = f.Store.GetJob(job.JobId)!.ReasonCode;
+            lockTx = holder.BeginTransaction(deferred: false);
+            yield return new BackendEvidence.AgentBlocked(false);
+            afterClear = f.Store.GetJob(job.JobId);
+            yield return new BackendEvidence.Result(request.Correlation, "done");
+        }
+
+        using var dispatcher = new DispatchJob(f.Store, new ScriptedBackend(Script), f.Limits, DurabilityCheckpoints.None, f.Admission, line =>
+        {
+            if (lockTx is null || !line.Contains("database busy; retry")) { return; }
+            retried = true;
+            lockTx.Rollback();
+            lockTx = null;
+        })
+        { BusyBackoff = [TimeSpan.Zero] };
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(Bounded.ScenarioDeadline);
+        await dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, deadline.Token);
+
+        Assert.Equal("interactive_agent_blocked", blockedReason);
+        Assert.True(retried);
+        Assert.Equal(JobStatus.Running, afterClear!.Status);
+        Assert.Null(afterClear.ReasonCode);
+        Assert.Equal(JobStatus.Completed, f.Store.GetJob(job.JobId)!.Status);
+    }
+
+    [Fact]
     public async Task Busy_completion_write_retries_then_commits()
     {
         using var f = new JobFixture(new SpikeLimits { MaxConcurrentJobs = 1 });

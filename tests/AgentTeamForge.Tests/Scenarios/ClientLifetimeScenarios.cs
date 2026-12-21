@@ -1,3 +1,4 @@
+using AgentTeamForge.Business;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Tests.Support;
 
@@ -66,9 +67,12 @@ public sealed class ClientLifetimeScenarios
         await rig.StartDaemonAsync();
         var (_, client) = await rig.StartBridgeAsync();
 
+        // Maximum size, and each character is JSON-escaped to six bytes on every hop.
+        var instruction = new string('å', SpikeLimits.DefaultMaxInstructionChars);
         var first = await SpikeRig.CallAsync(client, "submit_job",
-            new() { ["backend"] = "fake", ["idempotency_key"] = "turn-1", ["instruction"] = "first", ["cwd"] = rig.StateDir });
+            new() { ["backend"] = "fake", ["idempotency_key"] = "turn-1", ["instruction"] = instruction, ["cwd"] = rig.StateDir });
         var parent = await rig.WaitForStatusAsync(first.Job!.JobId, JobStatus.Completed);
+        Assert.Equal("fake-result: " + instruction, parent.Job!.Result);
         Assert.Equal("fake-session-" + parent.Job!.JobId, parent.Job.SessionId);
 
         var next = await SpikeRig.CallAsync(client, "follow_up",

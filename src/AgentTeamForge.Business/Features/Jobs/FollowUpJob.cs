@@ -20,7 +20,7 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
     {
         if (request.Instruction is { } instruction && accept.InstructionError(instruction, null) is { } instructionError)
         {
-            return JobResult.Fail(instructionError);
+            return instructionError;
         }
         var invalid = (string.IsNullOrWhiteSpace(request.ParentJobId) || request.ParentJobId.Length > 64
                 ? "Invalid job_id: must be 1 to 64 characters." : null)
@@ -49,7 +49,7 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
 
         if (accept.InstructionError(request.Instruction, parent.Backend) is { } deliveryError)
         {
-            return JobResult.Fail(deliveryError);
+            return deliveryError;
         }
 
         // Queued descendants have no own session yet; inherit native delivery

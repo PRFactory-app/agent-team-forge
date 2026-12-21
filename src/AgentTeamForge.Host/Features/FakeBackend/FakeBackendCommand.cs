@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using AgentTeamForge.Business;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
 
@@ -29,7 +30,8 @@ public static class FakeBackendCommand
             return 4;
         }
 
-        var line = ReadBoundedLine(Console.OpenStandardInput(), 64 * 1024);
+        // Buffered: the line is read one byte at a time.
+        var line = ReadBoundedLine(new BufferedStream(Console.OpenStandardInput()), new SpikeLimits().MaxBackendLineBytes);
         if (line is null)
         {
             return 3;
