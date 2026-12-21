@@ -256,6 +256,18 @@ public sealed class BranchPublisherTests
         Assert.DoesNotContain("user:", error.Message, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Mismatch_message_removes_query_and_fragment_from_urls()
+    {
+        using var rig = await Rig.Create();
+        using var publisher = rig.Publisher();
+        await Git(rig.Request.LeadPath, "remote", "set-url", "origin", "https://host.invalid/r.git?token=secret#frag");
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => publisher.PublishAsync(rig.Request, TestContext.Current.CancellationToken));
+        Assert.Contains("fetch URL is https://host.invalid/r.git.", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("frag", error.Message, StringComparison.Ordinal);
+    }
+
     static async Task<string> Git(string cwd, params string[] args) =>
         await JobWorktree.GitAsync(cwd, TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken, args)
         ?? throw new InvalidOperationException("Test git failed: " + args[0]);

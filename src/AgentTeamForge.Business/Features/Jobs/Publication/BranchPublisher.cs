@@ -158,7 +158,7 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
         }
     }
 
-    /// <summary>Removes the user-info part (user name, password or token) of each URL line, so an error text never holds credentials.</summary>
+    /// <summary>Removes the user-info part (user name, password or token), the query and the fragment of each URL line, so an error text never holds credentials.</summary>
     internal static string Redact(string urls) => string.Join('\n', urls.Split('\n').Select(url =>
     {
         var scheme = url.IndexOf("://", StringComparison.Ordinal);
@@ -166,7 +166,9 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
         var end = url.IndexOf('/', start);
         if (end < 0) { end = url.Length; }
         var at = end > start ? url.LastIndexOf('@', end - 1, end - start) : -1;
-        return at < 0 ? url : url[..start] + url[(at + 1)..];
+        var bare = at < 0 ? url : url[..start] + url[(at + 1)..];
+        var cut = bare.IndexOfAny(['?', '#']);
+        return cut < 0 ? bare : bare[..cut];
     }));
 
     static async Task<string?> RemoteHead(PublicationRequest request, CancellationToken ct)
