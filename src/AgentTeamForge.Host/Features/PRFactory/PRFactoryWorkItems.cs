@@ -218,6 +218,9 @@ public sealed partial class PRFactoryWorkItems(
     // Daemon-lived: the adapter is rebuilt every tick, and an unavailable server must not be retried every two seconds.
     static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, Guid), (int Failures, DateTimeOffset NextAt)> transportRetry = new();
 
+    /// <summary>For tests that simulate a daemon restart, which forgets the backoff.</summary>
+    internal static void ForgetTransportFailures(string server, Guid id) => transportRetry.TryRemove((server, id), out _);
+
     /// <summary>The first failure retries on the next tick (a server restart is short); later ones wait 4, 8, 16 and then 30 seconds.</summary>
     internal static TimeSpan TransportDelay(int failures) =>
         failures <= 1 ? TimeSpan.Zero : TimeSpan.FromSeconds(Math.Min(30, 1 << Math.Min(failures, 5)));

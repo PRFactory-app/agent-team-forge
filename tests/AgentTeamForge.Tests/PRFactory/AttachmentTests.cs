@@ -80,6 +80,7 @@ public sealed class AttachmentTests
         await h.TickAsync();
         Assert.Empty(h.Server.Completions);
         Assert.Single(h.Server.Blobs);
+        PRFactoryWorkItems.ForgetTransportFailures(ChainServer.Url, h.Server.Item.Id); // A daemon restart forgets the backoff.
         h.Server.BlobsSupported = true;
         File.WriteAllText(path, "changed after response loss");
         File.WriteAllText(Path.Combine(Path.GetDirectoryName(path)!, "new.txt"), "must not extend frozen batch");
