@@ -32,13 +32,13 @@ public sealed class AntigravityConnectorTests : IDisposable
     };
 
     /// <summary>Accepts the item, runs its job on a fake agy when one was admitted, and reports the end.</summary>
-    async Task RunItem(ChainHarness h, string agy)
+    async Task RunItem(ChainHarness h, string agy, string? lookupError = null)
     {
         var script = _state.File("agy");
         File.WriteAllText(script, "#!/bin/sh\n" + agy + "\n");
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var accept = new AcceptJob(h.Store, new BoundPrincipal("prfactory", "connector", "connector-lead"), new SpikeLimits(), true,
-            new AdmissionGate(), [BackendCatalog.Antigravity], _ => ["gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"]);
+            new AdmissionGate(), [BackendCatalog.Antigravity], _ => lookupError is null ? ["gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"] : throw new ArgumentException(lookupError));
         var adapter = h.Adapter(submit: accept.Execute);
         await adapter.TickAsync(ChainHarness.Machine, CancellationToken.None);
         if (h.Store.BeginNextAttempt() is { } claim)
@@ -87,6 +87,26 @@ public sealed class AntigravityConnectorTests : IDisposable
         Assert.Contains(code, failure, StringComparison.Ordinal);
         Assert.Contains(text, failure, StringComparison.Ordinal);
         Assert.Empty(h.Server.Completions);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Known_tokens_and_url_queries_are_masked_in_the_text_for_the_step(bool lookup)
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        using var h = new ChainHarness(Item());
+        var lease = h.Server.Item.LeaseToken!.Value.ToString("D");
+        var text = $"quota used, see https://example.test/help?sig=SENTINEL with fake-token and {lease}";
+
+        await RunItem(h, $"echo '{text}' >&2; exit 1", lookup ? text : null);
+
+        var error = System.Text.Json.JsonElement.Parse(Assert.Single(h.Server.Failures)).GetProperty("errorMessage").GetString()!;
+        foreach (var shown in new[] { error, h.Teams.ArtefactDelivery(ChainServer.Url, h.Server.Item.Id)!.Failure! })
+        {
+            Assert.Contains("quota used, see https://example.test/help", shown, StringComparison.Ordinal);
+            Assert.All(new[] { "SENTINEL", "fake-token", lease }, secret => Assert.DoesNotContain(secret, shown, StringComparison.Ordinal));
+        }
     }
 
     [Fact]

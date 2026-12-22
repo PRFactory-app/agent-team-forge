@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using AgentTeamForge.Business.Features.Jobs;
@@ -11,6 +12,7 @@ public sealed class AntigravityBackend(string executable = "agy") : IJobBackend
 {
     const int MaxLineBytes = 4 * 1024 * 1024;
     const int MaxResultChars = 1024 * 1024;
+    const int MaxStderrChars = 4096;
 
     public IBackendRun Start(BackendRequest request) =>
         new Run(JsonCliBackend.StartProcess(executable, "agy", request, BuildArguments(request)), request);
@@ -26,7 +28,7 @@ public sealed class AntigravityBackend(string executable = "agy") : IJobBackend
     sealed class Run(Process process, BackendRequest request) : IBackendRun
     {
         readonly Stream _stdout = new CapturingReadStream(process.StandardOutput.BaseStream, "stdout", request.Output);
-        readonly Task<string> _stderr = BackendSessionErrors.ReadStderrAsync(
+        readonly Task<string> _stderr = ReadStderrAsync(
             new CapturingReadStream(process.StandardError.BaseStream, "stderr", request.Output));
         bool _deliveryFailed;
 
@@ -106,6 +108,40 @@ public sealed class AntigravityBackend(string executable = "agy") : IJobBackend
             catch (TimeoutException) { TerminateOwnedChild(); }
             process.Dispose();
         }
+    }
+
+    /// <summary>The start of stderr, plus the first sign-in line when it comes later. The rest is drained, not kept.</summary>
+    static async Task<string> ReadStderrAsync(Stream stream)
+    {
+        var head = new StringBuilder();
+        var line = new StringBuilder();
+        string? login = null;
+        void Inspect() => login ??= BackendLoginErrors.Inspect("agy", line.ToString()) is null ? null : line.ToString();
+        try
+        {
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            var chunk = new char[4096];
+            int read;
+            while ((read = await reader.ReadAsync(chunk)) > 0)
+            {
+                head.Append(chunk, 0, Math.Min(read, MaxStderrChars - head.Length));
+                foreach (var c in chunk.AsSpan(0, read))
+                {
+                    if (c == '\n') { Inspect(); line.Clear(); continue; }
+                    if (line.Length == 2 * MaxStderrChars)
+                    {
+                        // A line without an end is inspected in overlapping parts.
+                        Inspect();
+                        line.Remove(0, MaxStderrChars);
+                    }
+                    line.Append(c);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+        Inspect();
+        var text = head.ToString();
+        return login is null || BackendLoginErrors.Inspect("agy", text) is not null ? text : text + "\n" + login;
     }
 
     sealed record TurnResult(string? Status, string? Response, string? Error);

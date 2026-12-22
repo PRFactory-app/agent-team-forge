@@ -822,7 +822,7 @@ public sealed partial class PRFactoryWorkItems(
         }
         await FinishAsync(team, item, failed is null || !waitForManaged && lead.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation,
             failed is { ReasonCode: "agent_rate_limited" } || failed is { ReasonCode: "backend_not_started" or "launch_failed" or "agent_login_required" or "antigravity_error", ResultText.Length: > 0 }
-                ? failed.ReasonCode + ": " + failed.ResultText
+                ? failed.ReasonCode + ": " + client.Mask(failed.ResultText!)
                 : failed is { Status: JobStatus.Cancelled, IdempotencyKey: { } key } && key.StartsWith("prf-revive:", StringComparison.Ordinal)
                     ? "agent_gone: the agent exited again after one revive"
                 : failed?.ReasonCode ?? "job failed", repo?.Directory, ct,
@@ -909,7 +909,7 @@ public sealed partial class PRFactoryWorkItems(
         if (result.Error is not null)
         {
             var detail = result.Error is JobErrors.InstructionTooLong or JobErrors.HerdrPromptTooLarge ? $": {result.Detail}" : "";
-            throw new PRFactoryJobSubmissionException($"PRFactory job submit: {result.Error}{detail}");
+            throw new PRFactoryJobSubmissionException($"PRFactory job submit: {client.Mask(result.Error)}{detail}");
         }
 
         var jobId = result.Job!.JobId;

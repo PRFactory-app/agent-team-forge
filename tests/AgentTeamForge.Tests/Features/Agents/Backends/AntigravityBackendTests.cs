@@ -72,6 +72,31 @@ public sealed class AntigravityBackendTests : IDisposable
     }
 
     [Fact]
+    public async Task Success_after_a_failed_stdin_write_is_not_a_result()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        // The instruction is larger than the pipe, so the write is still open when the CLI closes stdin.
+        var agent = FakeAgy($"exec 0<&-\necho '{Success}'\nexit 0");
+
+        var error = Assert.IsType<BackendEvidence.AgentError>(Assert.Single(await Run(agent, MaxInstruction)));
+
+        Assert.Equal("antigravity_error", error.Code);
+    }
+
+    [Theory]
+    [InlineData("head -c 20000 /dev/zero | tr '\\0' w >&2; printf '\\nError: authentication required here\\n' >&2; exit 1")]
+    [InlineData("""echo '{"event":"result","result":{"status":"ERROR","error":"Error: authentication required here"}}'""")]
+    public async Task Sign_in_text_is_found_late_in_stderr_and_in_the_result_error(string body)
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+
+        var error = Assert.IsType<BackendEvidence.AgentError>(Assert.Single(await Run(FakeAgy("cat > /dev/null\n" + body), "task")));
+
+        Assert.Equal("agent_login_required", error.Code);
+        Assert.Contains("Error: authentication required here", error.Details, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_turn_past_the_time_limit_fails_the_job()
     {
         if (OperatingSystem.IsWindows()) { return; }

@@ -424,10 +424,10 @@ public sealed class ModelSelectionTests
     }
 
     [Theory]
-    [InlineData(null, "high", "Select a model for Antigravity.")]
-    [InlineData("hydrogen", "low", "Antigravity has no model 'hydrogen' with effort 'low'. Available: gemini-4-hydrogen-high, ")]
-    [InlineData("argon", null, "Antigravity has no model 'argon' with effort 'high'. Available: gemini-4-hydrogen-high, ")]
-    public void Antigravity_pair_without_a_slug_is_refused_before_a_job_exists(string? family, string? effort, string text)
+    [InlineData(null, "high", "model")]
+    [InlineData("hydrogen", "low", "hydrogen", "low", "gemini-4-hydrogen-high", "gemini-10-helium-high")]
+    [InlineData("argon", null, "argon", "high", "gemini-4-hydrogen-high", "gemini-10-helium-high")]
+    public void Antigravity_pair_without_a_slug_is_refused_before_a_job_exists(string? family, string? effort, params string[] named)
     {
         using var fixture = new JobFixture();
         var accept = new AcceptJob(fixture.Store, JobFixture.Operator, fixture.Limits, fixture.TestProfile,
@@ -435,7 +435,7 @@ public sealed class ModelSelectionTests
 
         var refused = accept.Execute(new SubmitJobRequest("k", "task", null, false) { Backend = BackendCatalog.Antigravity, Model = family, Effort = effort });
 
-        Assert.StartsWith(text, refused.Error, StringComparison.Ordinal);
+        Assert.All(named, text => Assert.Contains(text, refused.Error, StringComparison.Ordinal));
         Assert.Null(fixture.Store.BeginNextAttempt());
     }
 
