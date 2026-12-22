@@ -13,6 +13,12 @@ internal static partial class PRFactoryArtefacts
         IReadOnlyList<(Guid Id, string Name, string Path, string? BaseSha, string? BaseBranch)>? planRepositories = null,
         string? baseSha = null, string? baseBranch = null)
     {
+        if (IsEpicMockup(item))
+        {
+            // PRFactory reads this HTML from the completion; an upload would replace the Discovery mockup.
+            _ = MockupHtml(resultText) ?? throw new InvalidDataException(NoHtml);
+            return [];
+        }
         var files = new List<PRFactoryArtefactFile>();
         long total = 0;
         if (item.Type == "CustomStep" && string.IsNullOrWhiteSpace(item.ExpectedOutput))
@@ -58,6 +64,14 @@ internal static partial class PRFactoryArtefacts
             }
         }
         var required = RequiredKinds(item);
+        // The Discovery prompts ask for the document in the final message, not for a file.
+        if (DiscoveryFile(item) is { } discoveryFile && !string.IsNullOrWhiteSpace(resultText)
+            && !files.Any(f => required.Contains(f.Kind, StringComparer.OrdinalIgnoreCase)))
+        {
+            var content = discoveryFile == "mockup.html" ? MockupHtml(resultText) : resultText;
+            if (content is null) { resultError = NoHtml; }
+            else { files.Add(new(discoveryFile, content, Kind(discoveryFile, item.Type))); }
+        }
         if (required.Length > 0 && !files.Any(f => required.Contains(f.Kind, StringComparer.OrdinalIgnoreCase)))
         {
             throw new InvalidDataException($"{item.Type} requires {string.Join(" or ", required)} output in {item.TicketArtefactFolder}; found: {string.Join(", ", files.Select(f => f.FileName))}"
@@ -95,15 +109,28 @@ internal static partial class PRFactoryArtefacts
         return files;
     }
 
-    static bool IsPrdDraft(PRFactoryWorkItem item)
+    const string NoHtml = "no HTML in the final message";
+
+    static bool IsPrdDraft(PRFactoryWorkItem item) => ContextValue(item, "phase") == "prd";
+
+    internal static bool IsEpicMockup(PRFactoryWorkItem item) => item.Type == "Discovery" && ContextValue(item, "phase") == "epic-mockup";
+
+    /// <summary>The HTML of a mockup reply: the fenced html block that the prompt asks for, or else a bare HTML document.</summary>
+    internal static string? MockupHtml(string? resultText)
+    {
+        var text = resultText ?? "";
+        var html = HtmlFence().Match(text) is { Success: true } fence ? fence.Groups[1].Value : HtmlDocument().Match(text).Value;
+        return html.Contains('<') ? html : null;
+    }
+
+    static string? ContextValue(PRFactoryWorkItem item, string name)
     {
         try
         {
             using var context = JsonDocument.Parse(item.ContextJson ?? "{}");
-            return context.RootElement.TryGetProperty("phase", out var phase)
-                && phase.GetString() == "prd";
+            return context.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
         }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return false; }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
     }
 
     static bool TryPrdResult(string? resultText, out string prd, out List<(string Text, string Category)> questions, out string? error)
@@ -158,6 +185,12 @@ internal static partial class PRFactoryArtefacts
     [GeneratedRegex(@"^```[^\n]*\n(.*?)^```", RegexOptions.Multiline | RegexOptions.Singleline)]
     private static partial Regex Fence();
 
+    [GeneratedRegex(@"^[ \t]*```+[ \t]*html\b[^\n]*\n(.*?)^[ \t]*```", RegexOptions.Multiline | RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlFence();
+
+    [GeneratedRegex(@"(<!doctype html|<html\b).*</html>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
+    private static partial Regex HtmlDocument();
+
     [GeneratedRegex(@"^\s*(##\s*Q|\*\*Answer:\*\*\s*$)", RegexOptions.IgnoreCase)]
     private static partial Regex QaControlLine();
 
@@ -192,6 +225,7 @@ internal static partial class PRFactoryArtefacts
     internal static string Kind(string file, string? type)
     {
         if (type == "CustomStep") { return "custom-step"; }
+        if (type == "Discovery" && file == "mockup.html") { return "discovery-mockup"; }
         var name = Path.GetFileNameWithoutExtension(file).ToLowerInvariant();
         if (name is "qa" or "questions") { return type == "TicketRefinement" ? "qa-po" : "qa-dev"; }
         if (name.StartsWith("plan-review", StringComparison.Ordinal)) { return "plan-review"; }
@@ -200,16 +234,21 @@ internal static partial class PRFactoryArtefacts
         return name;
     }
 
+    /// <summary>The file of a Discovery step; the names are PRFactory's DiscoveryStepCatalog.</summary>
+    static string? DiscoveryFile(PRFactoryWorkItem item) => item.Type != "Discovery" ? null : ContextValue(item, "step") switch
+    {
+        "Intake" => "idea.md",
+        "Research" => "research.md",
+        "BusinessCase" => "business-case.md",
+        "RequirementDefinition" => "ticket.md",
+        "Mockup" => "mockup.html",
+        "TechnicalRefinement" => "tech-refinement.md",
+        _ => null
+    };
+
     static string[] RequiredKinds(PRFactoryWorkItem item)
     {
-        string? step = null, phase = null;
-        try
-        {
-            using var context = JsonDocument.Parse(item.ContextJson ?? "{}");
-            if (context.RootElement.TryGetProperty("step", out var s) && s.ValueKind == JsonValueKind.String) { step = s.GetString(); }
-            if (context.RootElement.TryGetProperty("phase", out var p) && p.ValueKind == JsonValueKind.String) { phase = p.GetString(); }
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException) { }
+        var (step, phase) = (ContextValue(item, "step"), ContextValue(item, "phase"));
         return item.Type switch
         {
             "TicketRefinement" when step == "classify" => ["classification"],
@@ -224,15 +263,8 @@ internal static partial class PRFactoryArtefacts
             "VisualQa" => ["visual-qa"],
             "Decomposition" => ["decomposition-proposal"],
             "CustomStep" => ["custom-step"],
-            "Discovery" => step switch
-            {
-                "Intake" => ["idea"],
-                "Research" => ["research"],
-                "BusinessCase" => ["business-case"],
-                "RequirementDefinition" => ["ticket"],
-                "TechnicalRefinement" => ["tech-refinement"],
-                _ => ["idea", "research", "business-case", "ticket", "tech-refinement", "compliance-review"]
-            },
+            "Discovery" => DiscoveryFile(item) is { } file ? [Kind(file, item.Type)]
+                : ["idea", "research", "business-case", "ticket", "tech-refinement", "compliance-review"],
             _ => []
         };
     }

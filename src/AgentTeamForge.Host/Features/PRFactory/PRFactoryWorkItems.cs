@@ -1592,7 +1592,7 @@ public sealed partial class PRFactoryWorkItems(
                             workspaces!.Get(entry.WorkspaceKey)!.LeadPath,
                             workspaces.Get(entry.WorkspaceKey)!.BaseSha, workspaces.Get(entry.WorkspaceKey)!.BaseBranch)).ToArray() : null;
                     var artefacts = await PRFactoryArtefacts.CollectAsync(item,
-                        cwd ?? throw new InvalidDataException("Missing lead worktree"), result, ct, planRepositories,
+                        cwd ?? throw new InvalidDataException("Missing lead worktree"), job?.ResultText, ct, planRepositories,
                         workspace?.BaseSha, workspace?.BaseBranch);
                     payload = JsonSerializer.Serialize(new PRFactoryArtefactRequest(artefacts, item.LeaseToken), PRFactoryWorkItemJson.Default.PRFactoryArtefactRequest);
                 }
@@ -1663,6 +1663,7 @@ public sealed partial class PRFactoryWorkItems(
                 result = JsonSerializer.Deserialize(delivery.Payload!, PRFactoryWorkItemJson.Default.PRFactoryArtefactRequest)!
                     .Artefacts.Single().Content;
             }
+            else if (PRFactoryArtefacts.IsEpicMockup(item)) { result = PRFactoryArtefacts.MockupHtml(job?.ResultText); }
             else if (item.Type is not (null or "Implementation" or "HostingNeedsDerivation" or "HostingResearch"))
             {
                 result = null;

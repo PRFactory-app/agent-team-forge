@@ -19,7 +19,7 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
     readonly string _codexHome = CodexPaths.Home(environment, Environment.CurrentDirectory);
 
     const int MaxTranscriptBytes = 32 * 1024 * 1024;
-    const int MaxResultChars = 32 * 1024;
+    const int MaxResultChars = 1024 * 1024; // As the headless backends: the reply can be a whole document.
 
     internal static string? LocateSession(string home, string sessionId, InteractiveAgentKind kind, bool usage = true)
     {
