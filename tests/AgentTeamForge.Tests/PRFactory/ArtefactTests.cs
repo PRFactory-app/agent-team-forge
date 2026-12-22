@@ -86,7 +86,7 @@ public sealed class ArtefactTests
     [InlineData("Discovery", "{\"step\":\"Research\"}")]
     public async Task Missing_phase_output_fails_without_an_upload(string type, string context)
     {
-        using var run = new Run(Claim(type, type == "CustomStep" ? "expected.md" : null, context));
+        using var run = new Run(Claim(type, type == "CustomStep" ? "expected.md" : null, context)) { ResultText = type == "Discovery" ? "" : "Done" };
         run.Write("idea.md", "Old intake output");
         await run.Tick();
         Assert.Empty(run.Payloads);
@@ -247,6 +247,65 @@ public sealed class ArtefactTests
         await run.Tick();
         Assert.Empty(run.Payloads);
         Assert.Contains("agent result:", Assert.Single(run.Failures), StringComparison.Ordinal);
+    }
+
+    const string MockupHtml = "<!-- PRF-42, kit v1 -->\n<!DOCTYPE html>\n<html><body><section data-region=\"main\">Portal</section></body></html>\n";
+    const string MockupReply = "```html\n" + MockupHtml + "```\n\n## Regions\n| main | Portal | AC-1 |\n";
+
+    // PRFactory: DiscoveryStepCatalog.Get (kind and file per step). WorkItemService.ExpectedArtefactKinds requires that kind,
+    // and WorkflowLiveLifecycle opens the review only for that kind under that exact file name.
+    [Theory]
+    [InlineData("Intake", "idea.md", "idea", "{ \"problem\": \"p\" }\n", "{ \"problem\": \"p\" }\n")]
+    [InlineData("Research", "research.md", "research", "# Research\n", "# Research\n")]
+    [InlineData("BusinessCase", "business-case.md", "business-case", "# Case\n", "# Case\n")]
+    [InlineData("RequirementDefinition", "ticket.md", "ticket", "# Requirements\n", "# Requirements\n")]
+    [InlineData("Mockup", "mockup.html", "discovery-mockup", MockupReply, MockupHtml)]
+    [InlineData("TechnicalRefinement", "tech-refinement.md", "tech-refinement", "# Technical\n", "# Technical\n")]
+    public async Task Discovery_reply_becomes_the_file_of_the_step_unless_the_agent_wrote_it(
+        string step, string file, string kind, string reply, string content)
+    {
+        var claim = Claim("Discovery", context: $$"""{"phase":"discovery","step":"{{step}}"}""");
+        using var run = new Run(claim) { ResultText = reply };
+        run.Write("plan.md", "Leftover of another step");
+        await run.Tick();
+        Assert.Empty(run.Failures);
+        Assert.Equal(1, run.Completed);
+        var made = Assert.Single(Artefacts(run), a => a.GetProperty("kind").GetString() == kind);
+        Assert.Equal((file, content), (made.GetProperty("fileName").GetString(), made.GetProperty("content").GetString()));
+
+        using var fileRun = new Run(claim) { ResultText = reply };
+        fileRun.Write(file, "Agent file");
+        await fileRun.Tick();
+        Assert.Equal("Agent file", Content(Artefacts(fileRun), kind));
+
+        using var empty = new Run(claim) { ResultText = " \n" };
+        await empty.Tick();
+        Assert.Empty(empty.Payloads);
+        Assert.Contains($"Discovery requires {kind} output in docs/tickets/PRF-42; found: . Lead job", Assert.Single(empty.Failures), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("discovery")]
+    [InlineData("epic-mockup")]
+    public async Task Mockup_reply_without_html_fails_and_says_so_despite_an_old_idea(string phase)
+    {
+        using var run = new Run(Claim("Discovery", context: $$"""{"phase":"{{phase}}","step":"Mockup"}""")) { ResultText = "I drew the mockup." };
+        run.Write("idea.md", "Old intake output");
+        await run.Tick();
+        Assert.Empty(run.Payloads);
+        Assert.Equal(0, run.Completed);
+        Assert.Contains("no HTML", Assert.Single(run.Failures), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Epic_mockup_html_goes_inline_in_the_completion_with_an_empty_upload()
+    {
+        using var run = new Run(Claim("Discovery", context: """{"phase":"epic-mockup","step":"Mockup","round":1}""")) { ResultText = MockupReply };
+        run.Write("idea.md", "Old intake output");
+        await run.Tick();
+        Assert.Empty(run.Failures);
+        Assert.Empty(Artefacts(run));
+        Assert.Equal(MockupHtml, run.ResultMarkdown);
     }
 
     sealed class Run : IDisposable

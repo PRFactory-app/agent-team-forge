@@ -382,6 +382,17 @@ public sealed class InteractiveTranscriptReaderTests
     }
 
     [Fact]
+    public void Long_final_message_is_read_whole()
+    {
+        using var state = new TempStateDir();
+        var dir = Directory.CreateDirectory(Path.Combine(state.Path, "claude", "projects", "scratch"));
+        var document = "# Research " + new string('x', 200_000);
+        File.WriteAllLines(Path.Combine(dir.FullName, "claude-native.jsonl"), [ClaudeUser("work " + Marker), ClaudeAssistant(document, "end_turn")]);
+        var turn = InteractiveTranscriptReader.ReadClaudeSession(Path.Combine(state.Path, "claude"), "claude-native", "turn-1");
+        Assert.Equal(document, turn?.Message);
+    }
+
+    [Fact]
     public void Unreadable_line_after_a_turn_keeps_its_result_but_marks_the_tail_incomplete()
     {
         using var state = new TempStateDir();

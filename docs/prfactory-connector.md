@@ -336,6 +336,13 @@ upload only their named `ExpectedOutput` as `custom-step`, matching the worker's
 custom-step result contract. Child documents are staged for the lead's
 finalization turn; the lead chooses the canonical copies in its ticket folder.
 
+The Discovery prompts ask for the document in the final message. If the ticket
+folder has no file of the kind that the step requires, the connector uploads the
+message under the file name that PRFactory expects, for example `research.md`.
+For the mockup step it uploads only the HTML, as `mockup.html` with the kind
+`discovery-mockup`. An epic mockup uploads no file: its HTML goes in the
+completion. A mockup reply without HTML fails the step.
+
 Planning adds `plan-basis.json` with the repository ID, actual branch/HEAD and
 tracked paths when Git can report them. As with the worker, an unreadable basis
 does not discard the plan; PRFactory retains its approval checks. Built-in

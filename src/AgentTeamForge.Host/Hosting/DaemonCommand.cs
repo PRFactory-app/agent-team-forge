@@ -240,12 +240,12 @@ public static class DaemonCommand
         var accept = new AcceptJob(store, profile.Bound, limits, profile.TestProfile, admission, backends.Names, modelDiscovery.GetModels, tierMap,
             herdrPlacement, checkHerdrSession, launchMode, profile.SafetyMode, sandboxProbe, stateRoot: state.Path);
         // Remote claims have their own lead identity and cannot borrow the local MCP lead.
-        var connectorAccept = new AcceptJob(store, new BoundPrincipal("prfactory", "connector", "connector-lead"),
+        var connectorAccept = new AcceptJob(store, new BoundPrincipal(BoundPrincipal.Connector, "connector", "connector-lead"),
             limits, profile.TestProfile, admission, backends.Names, modelDiscovery.GetModels, tierMap, herdrPlacement, checkHerdrSession, launchMode,
             sandboxProbe: sandboxProbe, stateRoot: state.Path);
         var connectorTeams = new PRFactoryTeamStore(database);
         var connectorSessions = new AgentTeamForge.DAL.Features.Sessions.LeadSessionStore(database);
-        var connectorPrincipal = new BoundPrincipal("prfactory", "connector", "connector-lead");
+        var connectorPrincipal = new BoundPrincipal(BoundPrincipal.Connector, "connector", "connector-lead");
         var authorityRows = new PRFactoryAuthorityStore(database);
         var humanWaits = new HumanWaitStore(database);
         var claudeMailbox = new ClaudeWakeMailbox();

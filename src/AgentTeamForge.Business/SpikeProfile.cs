@@ -4,7 +4,11 @@ namespace AgentTeamForge.Business;
 /// The one configured operator principal/team/agent this spike daemon serves.
 /// Identity is bound by configuration, never taken from request payloads.
 /// </summary>
-public sealed record BoundPrincipal(string Principal, string Team, string Agent);
+public sealed record BoundPrincipal(string Principal, string Team, string Agent)
+{
+    /// <summary>The principal that owns the jobs of the PRFactory connector.</summary>
+    public const string Connector = "prfactory";
+}
 
 /// <summary>All spike bounds in one place; recorded in evidence manifests.</summary>
 public sealed record SpikeLimits

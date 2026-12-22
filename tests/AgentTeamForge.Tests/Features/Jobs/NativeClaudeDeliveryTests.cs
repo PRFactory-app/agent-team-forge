@@ -1,3 +1,4 @@
+using AgentTeamForge.Business;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
@@ -114,6 +115,37 @@ public sealed class NativeClaudeDeliveryTests
         Assert.Equal("background_wait_expired", record.ReasonCode);
         var next = follow.Execute(new FollowUpRequest(parent.JobId, "after", "after")).Job!;
         Assert.Equal(next.JobId, fixture.Store.BeginNativeClaudeAttempt(parent.JobId, claudeHome, _ => true)!.Job.JobId);
+    }
+
+    [Theory]
+    [InlineData("prfactory", 200_000)]
+    [InlineData("local-operator", 32 * 1024)]
+    public async Task Only_a_connector_follow_up_keeps_a_long_reply_whole(string principal, int kept)
+    {
+        using var fixture = new JobFixture();
+        using var state = new TempStateDir();
+        var owner = new BoundPrincipal(principal, "team", "lead");
+        var catalog = Catalog(new ScriptedBackend(request =>
+        [
+            new BackendEvidence.Session(request.Correlation, "claude-long"),
+            new BackendEvidence.Result(request.Correlation, "ready")
+        ]));
+        var accept = new AcceptJob(fixture.Store, owner, fixture.Limits, fixture.TestProfile, fixture.Admission, catalog.Names);
+        var parent = accept.Execute(new SubmitJobRequest("parent", "work", null, false) { Backend = BackendCatalog.Claude }).Job!;
+        using var dispatcher = new DispatchJob(fixture.Store, catalog, fixture.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+        var child = new FollowUpJob(fixture.Store, owner, accept).Execute(new FollowUpRequest(parent.JobId, "next", "next")).Job!;
+        var claim = fixture.Store.BeginNativeClaudeAttempt(parent.JobId, state.Path, _ => true)!;
+        fixture.Store.RecordNativeClaudePost(child.JobId, claim.Correlation);
+        var document = "# Research" + new string('x', 199_987) + "end";
+        var dir = Directory.CreateDirectory(Path.Combine(state.Path, "projects", "scratch"));
+        File.WriteAllLines(Path.Combine(dir.FullName, "claude-long.jsonl"),
+        [
+            $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-long","message":{"role":"user","content":"next atf-corr:{{{claim.Correlation}}}"}}""",
+            $$$"""{"type":"assistant","isSidechain":false,"sessionId":"claude-long","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"{{{document}}}"}]}}""",
+        ]);
+        dispatcher.ReconcileNativeClaude();
+        Assert.Equal(document[^kept..], fixture.Store.GetJob(child.JobId)!.ResultText);
     }
 
     [Fact]

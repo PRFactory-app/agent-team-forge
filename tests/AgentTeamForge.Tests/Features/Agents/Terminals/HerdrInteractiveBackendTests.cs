@@ -1,3 +1,4 @@
+using AgentTeamForge.Business;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Agents.Terminals;
 using AgentTeamForge.Business.Features.Jobs;
@@ -1394,6 +1395,24 @@ public sealed class HerdrInteractiveBackendTests
             Assert.Equal(JobStatus.Failed, f.Store.GetJob(id)!.Status);
             Assert.Equal(SafetyDowngrade.Unavailable, f.Store.GetJob(id)!.ReasonCode);
         }
+    }
+
+    // PRFactory uploads the reply of a connector job as a document; a lead and the console read the others.
+    [Theory]
+    [InlineData("prfactory", 200_000)]
+    [InlineData("local-operator", 32 * 1024)]
+    public async Task Only_a_connector_job_keeps_a_long_interactive_reply_whole(string principal, int kept)
+    {
+        using var f = new JobFixture();
+        using var state = new TempStateDir();
+        var document = "# Research" + new string('x', 199_987) + "end";
+        var job = f.Accept(principal: new BoundPrincipal(principal, "team", "lead"))
+            .Execute(new SubmitJobRequest("long", "work", null, false)).Job!;
+        var backend = new HerdrInteractiveBackend(new FakeControl(), new FakeReader(new InteractiveTranscript("native-1", document, Completed: true)),
+            InteractiveAgentKind.Claude, state.Path);
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        await dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+        Assert.Equal(document[^kept..], f.Store.GetJob(job.JobId)!.ResultText);
     }
 
     sealed class FakeControl : IHerdrAgentControl

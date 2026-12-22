@@ -27,7 +27,7 @@ public sealed class DispatchJob : IDisposable
     readonly ConcurrentDictionary<string, ActiveRun> _running = new();
     readonly ConcurrentDictionary<string, IBackendRun> _reconciledWindows = new();
     readonly ConcurrentDictionary<string, InteractiveBackgroundWait> _nativeBackgroundWaits = new();
-    readonly ConcurrentDictionary<string, byte> _nativeInterruptDrivers = new();
+    readonly ConcurrentDictionary<string, Task> _nativeInterruptDrivers = new();
 
     /// <summary>How long a native Claude turn may wait idle on its own background task (ATF_BACKGROUND_WAIT_MINUTES).</summary>
     internal TimeSpan NativeBackgroundWaitLimit { get; init; } = InteractiveBackgroundWait.DefaultLimit;
@@ -402,8 +402,13 @@ public sealed class DispatchJob : IDisposable
         return new ClaimPause(_claimGate);
     }
 
+    /// <summary>
+    /// Waits for native interrupts in progress: each writes the outcome of its key to the store.
+    /// The limit keeps the daemon exit below the stop limit of a service manager (2 s), which kills the process.
+    /// </summary>
     public void Dispose()
     {
+        Task.WhenAll(_nativeInterruptDrivers.Values).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
         _signal.Dispose();
         _halted.Dispose();
         _claimGate.Dispose();
@@ -1067,7 +1072,7 @@ public sealed class DispatchJob : IDisposable
                                 End(run, JobStatus.Failed, SandboxedWorktrees.TamperedReason);
                                 return;
                             }
-                            Complete(run, result.Output);
+                            Complete(run, Interactive(backends.Resolve(claim.Job.Backend)) ? InteractiveResult(claim.Job, result.Output) : result.Output);
                             return;
                         case BackendEvidence.Ack or BackendEvidence.Result or BackendEvidence.Session:
                             log($"ignored stale/mismatched backend evidence for {run.RunId}");
@@ -1274,7 +1279,7 @@ public sealed class DispatchJob : IDisposable
             ObserveNativeTurn(attempt.JobId, attempt.Correlation, attempt.ThreadId, receipt);
             return false;
         }
-        var (status, reason, result) = NativeTurnOutcome(receipt);
+        var (status, reason, result) = NativeTurnOutcome(store.GetJob(attempt.JobId), receipt);
         checkpoints.Hit(DurabilityCheckpoints.NativeReconcileBeforeSettlement);
         var settled = store.SettleNativeAttempt(attempt.JobId, attempt.Correlation, result, status, reason);
         if (settled) { RememberNativeTurn(BackendCatalog.Codex, attempt.ThreadId); Signal(); }
@@ -1312,7 +1317,7 @@ public sealed class DispatchJob : IDisposable
             return false;
         }
         _nativeBackgroundWaits.TryRemove(attempt.Correlation, out _);
-        var (status, reason, result) = NativeTurnOutcome(receipt);
+        var (status, reason, result) = NativeTurnOutcome(store.GetJob(attempt.JobId), receipt);
         checkpoints.Hit(DurabilityCheckpoints.NativeReconcileBeforeSettlement);
         if (!store.SettleNativeClaudeAttempt(attempt.JobId, attempt.Correlation, result, status, reason)) { return false; }
         RememberNativeTurn(BackendCatalog.Claude, attempt.SessionId);
@@ -1322,8 +1327,7 @@ public sealed class DispatchJob : IDisposable
 
     void QueueNativeInterrupt(string jobId, string session, NativeInterruptIntent intent, Func<InteractiveTranscript?> read)
     {
-        if (!_nativeInterruptDrivers.TryAdd(intent.RunId, 0)) { return; }
-        _ = Task.Run(async () =>
+        var driver = new Task<Task>(async () =>
         {
             try { await DriveNativeInterruptAsync(jobId, session, intent, read); }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -1336,6 +1340,7 @@ public sealed class DispatchJob : IDisposable
             }
             finally { _nativeInterruptDrivers.TryRemove(intent.RunId, out _); }
         });
+        if (_nativeInterruptDrivers.TryAdd(intent.RunId, driver.Unwrap())) { driver.Start(TaskScheduler.Default); }
     }
 
     async Task DriveNativeInterruptAsync(string jobId, string session, NativeInterruptIntent intent, Func<InteractiveTranscript?> read)
@@ -1357,8 +1362,8 @@ public sealed class DispatchJob : IDisposable
                 receipt = receipt with { Message = receipt.NativeEndMessage, ApiError = receipt.NativeEndError };
             }
             var (status, reason, result) = !naturalEnd && receipt.Interrupted
-                ? (JobStatus.Cancelled, intent.Interrupt ? "interrupted" : "stopped", receipt.Message ?? "")
-                : NativeTurnOutcome(receipt);
+                ? (JobStatus.Cancelled, intent.Interrupt ? "interrupted" : "stopped", InteractiveResult(job, receipt.Message))
+                : NativeTurnOutcome(job, receipt);
             var settled = job.Backend == BackendCatalog.Claude
                 ? store.SettleNativeClaudeAttempt(jobId, intent.Correlation, result, status, reason, intent.RunId, newerInput)
                 : store.SettleNativeAttempt(jobId, intent.Correlation, result, status, reason, intent.RunId, newerInput);
@@ -1437,11 +1442,18 @@ public sealed class DispatchJob : IDisposable
         }
     }
 
-    static (string Status, string? Reason, string Result) NativeTurnOutcome(InteractiveTranscript receipt) =>
+    const int MaxInteractiveResultChars = 32 * 1024;
+
+    /// <summary>PRFactory uploads the reply of a connector job as a document; a lead and the console read the others.</summary>
+    static string InteractiveResult(JobRecord? job, string? message) =>
+        message is { Length: > MaxInteractiveResultChars } && job?.Principal != BoundPrincipal.Connector
+            ? message[^MaxInteractiveResultChars..] : message ?? "";
+
+    static (string Status, string? Reason, string Result) NativeTurnOutcome(JobRecord? job, InteractiveTranscript receipt) =>
         receipt.ApiError is { } error ? (JobStatus.Failed, error.Code, error.Message)
         : !receipt.Completed && (receipt.Interrupted || receipt.Superseded)
-            ? (JobStatus.Cancelled, "interactive_turn_interrupted", receipt.Message ?? "")
-            : (JobStatus.Completed, null, receipt.Message ?? "");
+            ? (JobStatus.Cancelled, "interactive_turn_interrupted", InteractiveResult(job, receipt.Message))
+            : (JobStatus.Completed, null, InteractiveResult(job, receipt.Message));
 
     void ObserveNativeTurn(string jobId, string correlation, string sessionId, InteractiveTranscript? receipt)
     {
