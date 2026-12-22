@@ -573,10 +573,18 @@ public sealed class WebConsoleServerTests : IAsyncLifetime
     [Fact]
     public async Task Oversized_body_has_no_effect()
     {
-        var big = new string('a', WebConsoleServer.MaxBodyBytes + 1);
-        var (status, _) = await Send(FollowUp($$"""{"instruction":"{{big}}","idempotency_key":"k1"}"""));
+        // Headers only: the server refuses on the declared length and closes. A client that is still sending the body then
+        // gets a broken pipe before it can read the answer.
+        using var client = new System.Net.Sockets.TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, _server.Port, TestContext.Current.CancellationToken);
+        var stream = client.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes($"POST /api/jobs/j1/follow-up HTTP/1.1\r\nHost: 127.0.0.1:{_server.Port}\r\n"
+            + $"Origin: {Origin}\r\nAuthorization: Bearer {_token}\r\nContent-Type: application/json\r\n"
+            + $"Content-Length: {WebConsoleServer.MaxBodyBytes + 1}\r\n\r\n"), TestContext.Current.CancellationToken);
+        using var reader = new StreamReader(stream, Encoding.ASCII);
+        var status = await reader.ReadLineAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal(HttpStatusCode.BadRequest, status);
+        Assert.StartsWith("HTTP/1.1 400 ", status, StringComparison.Ordinal);
         Assert.Empty(_forwarded);
     }
 

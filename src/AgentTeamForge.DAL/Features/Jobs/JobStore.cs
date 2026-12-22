@@ -1652,7 +1652,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         }
         catch (SqliteException ex)
         {
-            throw StorageException.From(ex);
+            throw StorageException.From(ex, database.Path);
         }
     }
 }

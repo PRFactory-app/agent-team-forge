@@ -123,7 +123,7 @@ public static class PRFactoryHeartbeat
                     }
                     await delay(remaining, ct);
                 }
-                catch (WorkerTokenRejectedException)
+                catch (WorkerTokenRejectedException ex)
                 {
                     rejected = true;
                     // A reconnect may have replaced the token while this request was in flight;
@@ -132,15 +132,15 @@ public static class PRFactoryHeartbeat
                     {
                         PRFactoryConnection.MarkRejected(state);
                     }
-                    log("PRFactory worker token rejected; remote connector stopped (run atf login again, or reconnect with a valid token)");
+                    log($"PRFactory worker token rejected; remote connector stopped (run atf login again, or reconnect with a valid token); server answered {ex.Refusal}");
                     try
                     {
                         // Quiesce owned work without erasing acceptance identity.
                         if (onTokenRejected is not null) { await onTokenRejected(ct); }
                     }
-                    catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+                    catch (Exception fencing) when (fencing is not OutOfMemoryException && !(fencing is OperationCanceledException && ct.IsCancellationRequested))
                     {
-                        log($"PRFactory token-rejection fencing deferred ({StorageException.Describe(ex)})");
+                        log($"PRFactory token-rejection fencing deferred ({StorageException.Describe(fencing)})");
                     }
                     try { await delay(TimeSpan.FromSeconds(5), ct); }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -148,10 +148,18 @@ public static class PRFactoryHeartbeat
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
-                    if (onUnavailable is not null) { await onUnavailable(ct); }
+                    try
+                    {
+                        if (onUnavailable is not null) { await onUnavailable(ct); }
+                    }
+                    catch (Exception suspend) when (suspend is not OutOfMemoryException && !(suspend is OperationCanceledException && ct.IsCancellationRequested))
+                    {
+                        // The same database outage can fail this too; it must not end the connector loop.
+                        log($"PRFactory suspend deferred ({StorageException.Describe(suspend)})");
+                    }
                     failures = Math.Min(failures + 1, 6);
                     var wait = TimeSpan.FromSeconds(Math.Min(60, 1 << (failures - 1)));
-                    log($"PRFactory heartbeat failed ({ex.GetType().Name}); retry in {wait.TotalSeconds}s");
+                    log($"PRFactory heartbeat failed ({ex.GetType().Name}{(ex is HttpRequestException or StorageException ? ": " + ex.Message : "")}); retry in {wait.TotalSeconds}s");
                     try { await delay(wait, ct); }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 }

@@ -13,13 +13,13 @@ public sealed partial class PRFactoryClient
     {
         if (blobCapability is { } known) { return known; }
         using var response = await httpClient.GetAsync("api/work-item-blobs/capabilities", ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.NotImplemented)
         {
             blobCapability = false;
             return false;
         }
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
         // A non-JSON 200 (e.g. an HTML fallback page) is an older server, not a transient failure.
         try
         {
@@ -40,7 +40,7 @@ public sealed partial class PRFactoryClient
         request.Content = new ByteArrayContent(upload.Payload);
         request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(upload.ContentType);
         using var response = await httpClient.SendAsync(request, ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         // Unlike the worker endpoints, blob 409 also means an idempotency conflict. Fail visibly;
         // do not reinterpret it as a lost lease and silently abandon the pending attachment.
         if ((int)response.StatusCode is >= 400 and < 500 and not (408 or 429))
@@ -48,6 +48,6 @@ public sealed partial class PRFactoryClient
             var details = await response.Content.ReadAsStringAsync(ct);
             throw new InvalidDataException($"PRFactory rejected attachment {upload.ClientKey} (HTTP {(int)response.StatusCode}): {details[..Math.Min(details.Length, 2000)]}");
         }
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
     }
 }

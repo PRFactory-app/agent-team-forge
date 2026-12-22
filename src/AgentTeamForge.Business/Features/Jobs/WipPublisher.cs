@@ -12,11 +12,12 @@ public sealed class WipPushException(string branch, string headSha, string messa
 }
 
 /// <summary>The server refused the WIP report for this head (a 4xx other than lease/token); retrying cannot help.</summary>
-public sealed class PRFactoryWipRejectedException(int status, string? error)
+public sealed class PRFactoryWipRejectedException(int status, string? error, string? endpoint = null)
     : InvalidOperationException($"WIP publication rejected ({status}: {error})")
 {
     public int Status { get; } = status;
     public string? Error { get; } = error;
+    public string? Endpoint { get; } = endpoint;
 }
 
 public sealed class WipPublisher(PRFactoryHandoverStore store, PublicationAuthority authority)

@@ -3,7 +3,7 @@ using AgentTeamForge.DAL.Sqlite;
 namespace AgentTeamForge.DAL.Features.Jobs;
 
 public sealed record PRFactoryTeamRecord(string Server, Guid WorkItemId, string ClaimedJson, string State, bool Uploaded,
-    Guid? MachineId, string? AtfJobId, string AcceptanceState);
+    Guid? MachineId, string? AtfJobId, string AcceptanceState, string? FenceReason = null);
 public sealed record PRFactoryExternalRecord(string Member, string ActualName, string TeamId, string TicketToken,
     DateTimeOffset TicketExpires, bool TicketUploaded, long ReplySeq, bool Closed);
 public sealed record PRFactoryCommandReceipt(bool Accepted, string? Reason);
@@ -102,20 +102,29 @@ public sealed partial class PRFactoryTeamStore(JobDatabase database)
             reader.IsDBNull(offset + 3) ? null : Guid.Parse(reader.GetString(offset + 3)),
             reader.IsDBNull(offset + 4) ? null : reader.GetString(offset + 4), reader.GetString(offset + 5));
 
+    /// <summary>Fenced teams with the reason their fence stored, if any.</summary>
     public IReadOnlyList<PRFactoryTeamRecord> ReconciliationNeeded(string server)
     {
         var rows = new List<PRFactoryTeamRecord>();
         using var connection = database.OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT work_item_id, claimed_json, state, uploaded, machine_id, atf_job_id, acceptance_state FROM prfactory_teams WHERE server=$server AND state='claimed' AND acceptance_state='reconciliation_needed' ORDER BY created_at";
+        command.CommandText = """
+            SELECT t.work_item_id, t.claimed_json, t.state, t.uploaded, t.machine_id, t.atf_job_id, t.acceptance_state, a.reason
+            FROM prfactory_teams t LEFT JOIN prfactory_authority a
+                ON a.server=t.server AND a.work_item_id=t.work_item_id AND a.disposition='reconciliation-needed'
+            WHERE t.server=$server AND t.state='claimed' AND t.acceptance_state='reconciliation_needed' ORDER BY t.created_at
+            """;
         command.Parameters.AddWithValue("$server", server);
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            rows.Add(ReadTeam(server, Guid.Parse(reader.GetString(0)), reader, 1));
+            rows.Add(ReadTeam(server, Guid.Parse(reader.GetString(0)), reader, 1) with { FenceReason = reader.IsDBNull(7) ? null : reader.GetString(7) });
         }
         return rows;
     }
+
+    /// <summary>For logs of a storage failure.</summary>
+    public string DatabasePath => database.Path;
 
     public void SetAcceptance(string server, Guid id, string acceptanceState)
     {

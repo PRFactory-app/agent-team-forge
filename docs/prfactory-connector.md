@@ -184,6 +184,14 @@ definitive disposition; fencing is sticky. Local files are never deleted. A
 push that was already admitted cannot be undone; its receipt is kept and the
 completion is still refused. A rejected token fences all owned work.
 
+A fence or deferral caused by a server answer names the HTTP method, path,
+status and server error text in the daemon log. `atf prfactory status` shows the
+same reason for a fenced item. A 5xx, connection or TLS error never fences: the
+item is retried on the next tick, then after 4, 8, 16 and at most 30 seconds.
+Items without a first acceptance and work on a legacy lease are retried on
+every tick. URL queries, lease tokens and
+the worker token are removed from server text.
+
 ## Workspaces and publication
 
 Every claim gets an owned checkout set under `<state>/prfactory-workspaces`,

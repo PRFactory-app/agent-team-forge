@@ -225,7 +225,7 @@ public sealed class HumanWaitStore(JobDatabase database)
             tx.Commit();
             return result;
         }
-        catch (SqliteException ex) { throw StorageException.From(ex); }
+        catch (SqliteException ex) { throw StorageException.From(ex, database.Path); }
     }
 
     static List<HumanWaitRecord> Read(SqliteConnection c, SqliteTransaction? tx, string where, params (string, object?)[] args)

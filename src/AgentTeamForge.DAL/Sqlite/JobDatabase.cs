@@ -139,7 +139,7 @@ public sealed class JobDatabase
         catch (SqliteException ex)
         {
             connection.Dispose();
-            throw StorageException.From(ex);
+            throw StorageException.From(ex, Path);
         }
     }
 

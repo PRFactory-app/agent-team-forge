@@ -27,16 +27,29 @@ public sealed class MachineHeartbeatResponse
 internal sealed partial class PRFactoryWireJson : JsonSerializerContext;
 
 /// <summary>The server no longer leases this work item to us (cancelled, reaped or reclaimed).</summary>
-public sealed class PRFactoryLeaseLostException(Guid id) : Exception($"PRFactory work item {id:D} is no longer leased to this worker");
-
-public sealed class WorkerTokenRejectedException : Exception
+public sealed class PRFactoryLeaseLostException(Guid id, string refusal)
+    : Exception($"PRFactory work item {id:D} is no longer leased to this worker; server answered {refusal}")
 {
-    public WorkerTokenRejectedException() : base("PRFactory rejected the worker token") { }
+    /// <summary>The refused call, the HTTP status and the server's error text.</summary>
+    public string Refusal { get; } = refusal;
 }
 
-public sealed class PRFactoryStreamRejectedException(HttpStatusCode statusCode)
+public sealed class WorkerTokenRejectedException(string refusal) : Exception($"PRFactory rejected the worker token; server answered {refusal}")
+{
+    public string Refusal { get; } = refusal;
+}
+
+/// <summary>The server refused the WIP release; the message stays constant so a held handover is reported once.</summary>
+public sealed class PRFactoryReleaseRefusedException(string refusal)
+    : InvalidOperationException("Server refused WIP release; workspace retained for reconciliation.")
+{
+    public string Refusal { get; } = refusal;
+}
+
+public sealed class PRFactoryStreamRejectedException(HttpStatusCode statusCode, string refusal)
     : Exception($"PRFactory agent-stream rejected with HTTP {(int)statusCode}")
 {
+    public string Refusal { get; } = refusal;
     public HttpStatusCode StatusCode { get; } = statusCode;
 }
 
@@ -52,10 +65,11 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     public const string SandboxV1 = "sandbox-v1";
     bool legacyLogged;
     public enum AcceptanceResult { Confirmed, NotFound, Conflict }
-    /// <summary>Server disposition: accepted, completed, cancelled, revoked or reconciliation-needed.</summary>
+    /// <summary>Server disposition: accepted, completed, cancelled, revoked or reconciliation-needed. Answer names the call and its status.</summary>
     public sealed record Acceptance(AcceptanceResult Result, string Disposition, string? Reason = null,
         string? HandoverReleaseId = null, Guid? HandoverRepositoryId = null,
-        string? HandoverBaseCommitSha = null, string? StartFromBranch = null, string? StartCommitSha = null);
+        string? HandoverBaseCommitSha = null, string? StartFromBranch = null, string? StartCommitSha = null,
+        string? Answer = null);
 
     public void LogLegacyOnce(Action<string>? log)
     {
@@ -68,7 +82,7 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     }
     public static HttpClient CreateHttpClient(string url, string token, HttpMessageHandler? handler = null)
     {
-        var client = handler is null ? new HttpClient() : new HttpClient(handler, disposeHandler: true);
+        var client = new HttpClient(new EndpointHandler(handler ?? new HttpClientHandler()), disposeHandler: true);
         client.BaseAddress = new Uri(url.TrimEnd('/') + "/");
         client.Timeout = TimeSpan.FromMinutes(2); // PRFactory's cold-start allowance.
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -86,8 +100,8 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
             workerVersion, advertised);
         using var response = await httpClient.PostAsJsonAsync("api/worker/machines/register", request,
             PRFactoryWireJson.Default.RegisterMachineRequest, ct);
-        RejectToken(response.StatusCode);
-        response.EnsureSuccessStatusCode();
+        await RejectTokenAsync(response, ct);
+        await EnsureSuccessAsync(response, ct);
         var registration = await response.Content.ReadFromJsonAsync(PRFactoryWireJson.Default.RegisterMachineResponse, ct);
         if (registration is null || registration.MachineId == Guid.Empty)
         {
@@ -99,12 +113,12 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     public async Task<bool> HeartbeatMachineAsync(Guid machineId, CancellationToken ct)
     {
         using var response = await httpClient.PostAsync($"api/worker/machines/{machineId:D}/heartbeat", null, ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
             return false;
         }
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
         // The worker contract's heartbeat endpoint may return 204 or a response DTO.
         return true;
     }
@@ -122,14 +136,14 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
             + (supported.Contains("pull-request-v1", StringComparer.Ordinal) ? "&capabilities=pull-request-v1" : "")
             + (SandboxContract ? "&capabilities=" + SandboxV1 : "");
         using var response = await httpClient.GetAsync("api/worker/poll?" + query, ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.NoContent)
         {
             Limit = null;
             return [];
         }
 
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
         var poll = await response.Content.ReadFromJsonAsync(PRFactoryWorkItemJson.Default.PRFactoryPollResponse, ct);
         Limit = poll is { MaxConcurrentWorkItems: { } max, ActiveWorkItems: { } active }
             ? new PRFactoryServerLimit(max, active, DateTimeOffset.UtcNow) : null;
@@ -142,37 +156,27 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     /// </summary>
     public bool SandboxContract => serverCapabilities?.Contains(SandboxV1, StringComparer.Ordinal) == true;
 
-    /// <summary>A claim; Conflict is a 409, and SandboxRefused a 409 that refuses only this item (<c>sandbox_v1_required</c>).</summary>
-    public async Task<(PRFactoryWorkItem? Item, bool Conflict, bool SandboxRefused)> ClaimAsync(Guid id, Guid? machineId, CancellationToken ct)
+    /// <summary>A claim; Conflict describes a 409, and SandboxRefused a 409 that refuses only this item (<c>sandbox_v1_required</c>).</summary>
+    public async Task<(PRFactoryWorkItem? Item, string? Conflict, bool SandboxRefused)> ClaimAsync(Guid id, Guid? machineId, CancellationToken ct)
     {
         var sandbox = SandboxContract;
         using var response = await httpClient.PostAsJsonAsync($"api/worker/claim/{id:D}",
             new PRFactoryClaimRequest(Environment.MachineName, workerVersion, machineId, sandbox ? [SandboxV1] : null),
             PRFactoryWorkItemJson.Default.PRFactoryClaimRequest, ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound)
         {
-            var refused = response.StatusCode == HttpStatusCode.Conflict && await ErrorCodeAsync(response, ct) == "sandbox_v1_required";
-            return (null, response.StatusCode == HttpStatusCode.Conflict, refused);
+            if (response.StatusCode == HttpStatusCode.NotFound) { return (null, null, false); }
+            var (code, detail) = await ReadErrorAsync(response, ct);
+            return (null, Describe(response, detail), code == "sandbox_v1_required");
         }
 
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
         var item = (await response.Content.ReadFromJsonAsync(PRFactoryWorkItemJson.Default.PRFactoryClaimResponse, ct))?.WorkItem;
         // The acceptance report is required exactly when this claim carried sandbox-v1, so the claim record keeps that fact.
         if (item is not null) { item.AtfClaimedWithSandboxV1 = sandbox; }
-        return (item, false, false);
-    }
-
-    static async Task<string?> ErrorCodeAsync(HttpResponseMessage response, CancellationToken ct)
-    {
-        try
-        {
-            var body = await response.Content.ReadAsStringAsync(ct);
-            using var json = JsonDocument.Parse(body);
-            return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("code", out var code)
-                && code.ValueKind == JsonValueKind.String ? code.GetString() : null;
-        }
-        catch (JsonException) { return null; }
+        Protect(item?.LeaseToken);
+        return (item, null, false);
     }
 
     /// <summary>A claim made with <c>sandbox-v1</c> proves the capability on every acceptance read too.</summary>
@@ -194,31 +198,32 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
         return await ReadAcceptanceAsync(response, jobId, ct);
     }
 
-    public async Task<bool> ConfirmLegacyLeaseAsync(Guid id, Guid leaseToken, CancellationToken ct)
+    /// <summary>Null when the lease is confirmed; otherwise the refused call and the server's answer.</summary>
+    public async Task<string?> ConfirmLegacyLeaseAsync(Guid id, Guid leaseToken, CancellationToken ct)
     {
         using var response = await httpClient.PostAsJsonAsync($"api/worker/work-items/{id:D}/heartbeat",
             new PRFactoryLeaseHeartbeatRequest(leaseToken), PRFactoryWorkItemJson.Default.PRFactoryLeaseHeartbeatRequest, ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Conflict)
         {
-            return false;
+            return await DescribeAsync(response, ct);
         }
-        response.EnsureSuccessStatusCode();
-        return true;
+        await EnsureSuccessAsync(response, ct);
+        return null;
     }
 
-    static async Task<Acceptance> ReadAcceptanceAsync(HttpResponseMessage response, string jobId, CancellationToken ct)
+    async Task<Acceptance> ReadAcceptanceAsync(HttpResponseMessage response, string jobId, CancellationToken ct)
     {
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
         {
-            return new(AcceptanceResult.NotFound, "reconciliation-needed", "acceptance_not_found");
+            return new(AcceptanceResult.NotFound, "reconciliation-needed", "acceptance_not_found", Answer: await DescribeAsync(response, ct));
         }
         if (response.StatusCode == HttpStatusCode.Conflict)
         {
-            return new(AcceptanceResult.Conflict, "reconciliation-needed", "acceptance_conflict");
+            return new(AcceptanceResult.Conflict, "reconciliation-needed", "acceptance_conflict", Answer: await DescribeAsync(response, ct));
         }
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
         var item = await response.Content.ReadFromJsonAsync(PRFactoryWorkItemJson.Default.PRFactoryAtfAcceptanceResponse, ct);
         if (item is null || !string.Equals(item.AtfJobId, jobId, StringComparison.Ordinal))
         {
@@ -226,9 +231,9 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
         }
         var disposition = Disposition(item);
         return new(disposition == "accepted" ? AcceptanceResult.Confirmed : AcceptanceResult.Conflict,
-            disposition, item.DispositionReason ?? (disposition == "accepted" ? null : "server_" + disposition),
+            disposition, item.DispositionReason is { } reason ? SafeText(reason) : disposition == "accepted" ? null : "server_" + disposition,
             item.HandoverReleaseId, item.HandoverRepositoryId, item.HandoverBaseCommitSha,
-            item.StartFromBranch, item.StartCommitSha);
+            item.StartFromBranch, item.StartCommitSha, Describe(response, null));
     }
 
     // An explicit authority-disposition-v1 value wins; older servers only expose work-item status.
@@ -271,9 +276,9 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     public async Task<IReadOnlyList<PRFactoryCommand>> DrainCommandsAsync(Guid id, Guid lease, CancellationToken ct)
     {
         using var response = await httpClient.GetAsync($"api/worker/work-items/{id:D}/agent-commands?leaseToken={lease:D}", ct);
-        RejectToken(response.StatusCode);
-        RejectLostLease(response.StatusCode, id);
-        response.EnsureSuccessStatusCode();
+        await RejectTokenAsync(response, ct);
+        await RejectLostLeaseAsync(response, id, ct);
+        await EnsureSuccessAsync(response, ct);
         return (await response.Content.ReadFromJsonAsync(PRFactoryWorkItemJson.Default.PRFactoryCommandDrainResponse, ct))?.Commands ?? [];
     }
 
@@ -281,22 +286,22 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     {
         using var response = await httpClient.PostAsJsonAsync($"api/worker/work-items/{id:D}/agent-commands/ack",
             new PRFactoryCommandAckRequest(lease, acks), PRFactoryWorkItemJson.Default.PRFactoryCommandAckRequest, ct);
-        RejectToken(response.StatusCode);
-        RejectLostLease(response.StatusCode, id);
-        response.EnsureSuccessStatusCode();
+        await RejectTokenAsync(response, ct);
+        await RejectLostLeaseAsync(response, id, ct);
+        await EnsureSuccessAsync(response, ct);
     }
 
     public async Task<PRFactoryStreamResponse> UploadStreamAsync(Guid id, PRFactoryStreamBatch batch, CancellationToken ct)
     {
         using var response = await httpClient.PostAsJsonAsync($"api/worker/work-items/{id:D}/agent-stream",
             batch, PRFactoryWorkItemJson.Default.PRFactoryStreamBatch, ct);
-        RejectToken(response.StatusCode);
-        RejectLostLease(response.StatusCode, id);
+        await RejectTokenAsync(response, ct);
+        await RejectLostLeaseAsync(response, id, ct);
         if ((int)response.StatusCode is >= 400 and < 500 and not (408 or 429))
         {
-            throw new PRFactoryStreamRejectedException(response.StatusCode);
+            throw new PRFactoryStreamRejectedException(response.StatusCode, await DescribeAsync(response, ct));
         }
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
         var receipt = await response.Content.ReadFromJsonAsync(PRFactoryWorkItemJson.Default.PRFactoryStreamResponse, ct);
         if (receipt?.Accepted != true)
         {
@@ -316,14 +321,14 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     {
         using var content = new StringContent(payload, System.Text.Encoding.UTF8, "application/json");
         using var response = await httpClient.PostAsync($"api/worker/artefacts/{id:D}", content, ct);
-        RejectToken(response.StatusCode);
-        RejectLostLease(response.StatusCode, id);
+        await RejectTokenAsync(response, ct);
+        await RejectLostLeaseAsync(response, id, ct);
         if ((int)response.StatusCode is >= 400 and < 500 and not (408 or 429))
         {
             var details = await response.Content.ReadAsStringAsync(ct);
             throw new InvalidDataException($"PRFactory rejected artefacts (HTTP {(int)response.StatusCode}): {details[..Math.Min(details.Length, 2000)]}");
         }
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
     }
 
     /// <summary>Returns the remote WIP branch the server asks this machine to delete once the ticket completed.</summary>
@@ -333,9 +338,9 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     {
         using var response = await httpClient.PostAsJsonAsync($"api/worker/complete/{id:D}",
             new PRFactoryCompletionRequest(true, markdown, branch, commit, string.Empty, lease, publication, repositoryResults, usage), PRFactoryWorkItemJson.Default.PRFactoryCompletionRequest, ct);
-        RejectToken(response.StatusCode);
-        RejectLostLease(response.StatusCode, id);
-        response.EnsureSuccessStatusCode();
+        await RejectTokenAsync(response, ct);
+        await RejectLostLeaseAsync(response, id, ct);
+        await EnsureSuccessAsync(response, ct);
         var receipt = await response.Content.ReadFromJsonAsync(PRFactoryWorkItemJson.Default.PRFactoryCompletionResponse, ct);
         if (receipt?.Accepted != true)
         {
@@ -348,29 +353,13 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     {
         using var response = await httpClient.PostAsJsonAsync($"api/worker/fail/{id:D}",
             new PRFactoryFailureRequest(error, details, shouldRetry, string.Empty, lease), PRFactoryWorkItemJson.Default.PRFactoryFailureRequest, ct);
-        RejectToken(response.StatusCode);
-        RejectLostLease(response.StatusCode, id);
-        response.EnsureSuccessStatusCode();
+        await RejectTokenAsync(response, ct);
+        await RejectLostLeaseAsync(response, id, ct);
+        await EnsureSuccessAsync(response, ct);
         var receipt = await response.Content.ReadFromJsonAsync(PRFactoryWorkItemJson.Default.PRFactoryFailureResponse, ct);
         if (receipt?.Acknowledged != true)
         {
             throw new HttpRequestException("PRFactory did not acknowledge failure");
-        }
-    }
-
-    static void RejectToken(HttpStatusCode status)
-    {
-        if (status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
-        {
-            throw new WorkerTokenRejectedException();
-        }
-    }
-
-    static void RejectLostLease(HttpStatusCode status, Guid id)
-    {
-        if (status is HttpStatusCode.Conflict or HttpStatusCode.NotFound)
-        {
-            throw new PRFactoryLeaseLostException(id);
         }
     }
 }
