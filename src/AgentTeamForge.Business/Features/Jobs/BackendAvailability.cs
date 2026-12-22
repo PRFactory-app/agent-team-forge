@@ -11,7 +11,7 @@ public static class BackendAvailability
     static (DateTimeOffset Until, string Value) _cursorStatus;
 
     public static IReadOnlyDictionary<string, bool> ReadInstalled(IEnumerable<string> configured) =>
-        configured.ToDictionary(name => name, name => name == "fake" || Find(name == "cursor" ? "cursor-agent" : name));
+        configured.ToDictionary(name => name, name => name == "fake" || Find(name switch { "cursor" => "cursor-agent", "antigravity" => "agy", _ => name }));
 
     public static IReadOnlyDictionary<string, bool> Read(IEnumerable<string> configured, string? launchMode = null) =>
         ReadInstalled(configured).ToDictionary(entry => entry.Key, entry => entry.Value

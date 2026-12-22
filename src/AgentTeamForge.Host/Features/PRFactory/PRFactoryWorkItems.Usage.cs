@@ -38,6 +38,7 @@ public sealed partial class PRFactoryWorkItems
         "pi" => PRFactoryAgentType.PiAgent,
         "cursor" => PRFactoryAgentType.CursorCli,
         "droid" => PRFactoryAgentType.Droid,
+        "antigravity" => PRFactoryAgentType.Antigravity,
         _ => null,
     };
 }

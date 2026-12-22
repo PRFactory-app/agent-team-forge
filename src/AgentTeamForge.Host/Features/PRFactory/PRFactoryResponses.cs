@@ -49,9 +49,12 @@ public sealed partial class PRFactoryClient
     /// <summary>Server text for a log, a stored reason or the status: masked and at most 300 characters.</summary>
     string SafeText(string text)
     {
-        text = Mask(text, leases.Keys, Bearer);
+        text = Mask(text);
         return text.Length > MaxErrorDetail ? text[..MaxErrorDetail] + "..." : text;
     }
+
+    /// <summary>One line without URL queries and the tokens that this client knows.</summary>
+    internal string Mask(string text) => Mask(text, leases.Keys, Bearer);
 
     /// <summary>One line without URL queries, the given lease tokens and the bearer token.</summary>
     internal static string Mask(string text, IEnumerable<Guid> leases, string? bearer = null)

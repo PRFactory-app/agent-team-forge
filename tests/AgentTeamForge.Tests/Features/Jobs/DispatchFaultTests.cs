@@ -93,19 +93,22 @@ public sealed class DispatchFaultTests
         Assert.Equal(JobErrors.DaemonUnhealthy, f.Accept().Execute(new SubmitJobRequest("k2", "x", null, false)).Error);
     }
 
-    [Fact]
-    public async Task Stalled_backend_start_is_bounded_by_the_runtime_deadline_and_never_retried()
+    [Theory]
+    [InlineData(BackendCatalog.Fake, JobStatus.NeedsReconciliation)]
+    [InlineData(BackendCatalog.Antigravity, JobStatus.Failed)] // No session to reconcile: the PRFactory step must not wait.
+    public async Task Stalled_backend_start_is_bounded_by_the_runtime_deadline_and_never_retried(string name, string status)
     {
         using var f = new JobFixture(Short);
         using var backend = new StallingBackend { StartStalls = true };
-        var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
-        var job = f.Submit("k");
+        var dispatcher = new DispatchJob(f.Store, new BackendCatalog().Register(name, () => backend), f.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        var job = new AcceptJob(f.Store, JobFixture.Operator, f.Limits, f.TestProfile, f.Admission, [name], _ => ["gemini-4-hydrogen-high"])
+            .Execute(new SubmitJobRequest("k", "hello", null, false) { Backend = name, Model = name == BackendCatalog.Fake ? null : "hydrogen" }).Job!;
         var claim = f.Store.BeginNextAttempt()!;
 
         await dispatcher.RunAttemptAsync(claim, CancellationToken.None).WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
 
         var record = f.Store.GetJob(job.JobId)!;
-        Assert.Equal(JobStatus.NeedsReconciliation, record.Status);
+        Assert.Equal(status, record.Status);
         Assert.Equal("backend_start_timeout", record.ReasonCode);
         Assert.Null(f.Store.BeginNextAttempt());
 

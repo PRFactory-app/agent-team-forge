@@ -1028,7 +1028,7 @@ public sealed class DispatchJob : IDisposable
                         && Interactive(backend));
                     if (!daemonLifetime.IsCancellationRequested && !stopRequested.IsCancellationRequested)
                     {
-                        End(run, JobStatus.NeedsReconciliation, "backend_start_timeout");
+                        End(run, PastDeadline(claim.Job), "backend_start_timeout");
                     }
                     return;
                 }
@@ -1155,7 +1155,7 @@ public sealed class DispatchJob : IDisposable
             // A possible surviving child or failed kill stays uncertain, never retried.
             // Once-only, so a concurrent interrupt keeps its live interactive tab.
             active.TerminateOnce(backend => TryTerminate(backend, run.JobId));
-            End(run, JobStatus.NeedsReconciliation, "backend_timeout");
+            End(run, PastDeadline(claim.Job), "backend_timeout");
         }
         catch (BackendCallException ex)
         {
@@ -1587,6 +1587,10 @@ public sealed class DispatchJob : IDisposable
         notStarted = "parent_session_missing";
         return resumeSessionId is not null;
     }
+
+    /// <summary>Antigravity has no session to reconcile, so a start or a run past the deadline is a failed turn.</summary>
+    static string PastDeadline(JobRecord job) =>
+        job.Backend == BackendCatalog.Antigravity ? JobStatus.Failed : JobStatus.NeedsReconciliation;
 
     void TerminateLateStart(Task<IBackendRun> starting, RunRef run, bool preserve) =>
         _ = starting.ContinueWith(async late =>

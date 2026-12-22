@@ -405,4 +405,75 @@ public sealed class ModelSelectionTests
         Assert.Equal(("gpt-6.2-sol", "xhigh"), (changedTier.Model, changedTier.Effort));
         Assert.Contains("not available", unavailable.Error);
     }
+
+    static IReadOnlyCollection<string> Antigravity(string _) =>
+        ["gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh", "gemini-10-helium-high", "gemini-9.5-helium-high", "gemini-helium-high"];
+
+    [Theory]
+    [InlineData("hydrogen", "high", "gemini-4-hydrogen-high", "high")]
+    [InlineData("hydrogen", "xhigh", "gemini-4-hydrogen-xhigh", "xhigh")]
+    [InlineData("hydrogen", null, "gemini-4-hydrogen-high", "high")]
+    [InlineData("helium", "high", "gemini-10-helium-high", "high")] // The highest version, by number.
+    public void Antigravity_family_and_effort_start_one_slug(string family, string? effort, string slug, string resolved)
+    {
+        Assert.Equal((slug, resolved), ModelSelection.Resolve("antigravity", family, effort, Antigravity));
+
+        var args = AntigravityBackend.BuildArguments(new BackendRequest("job", "corr", "task", $"model={slug};effort={resolved}"));
+        Assert.Equal(slug, args[args.IndexOf("--model") + 1]);
+        Assert.DoesNotContain("--effort", args);
+    }
+
+    [Theory]
+    [InlineData(null, "high", "model")]
+    [InlineData("hydrogen", "low", "hydrogen", "low", "gemini-4-hydrogen-high", "gemini-10-helium-high")]
+    [InlineData("argon", null, "argon", "high", "gemini-4-hydrogen-high", "gemini-10-helium-high")]
+    public void Antigravity_pair_without_a_slug_is_refused_before_a_job_exists(string? family, string? effort, params string[] named)
+    {
+        using var fixture = new JobFixture();
+        var accept = new AcceptJob(fixture.Store, JobFixture.Operator, fixture.Limits, fixture.TestProfile,
+            fixture.Admission, [BackendCatalog.Antigravity], Antigravity);
+
+        var refused = accept.Execute(new SubmitJobRequest("k", "task", null, false) { Backend = BackendCatalog.Antigravity, Model = family, Effort = effort });
+
+        Assert.All(named, text => Assert.Contains(text, refused.Error, StringComparison.Ordinal));
+        Assert.Null(fixture.Store.BeginNextAttempt());
+    }
+
+    [Fact]
+    public void Antigravity_lookup_lists_slugs_and_names_its_failure_each_time()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        using var dir = new TempStateDir();
+        var script = dir.File("agy");
+        void Agy(string body)
+        {
+            File.WriteAllText(script, "#!/bin/sh\n[ \"$*\" = models ] || exit 9\n" + body + "\n");
+            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        var discovery = new BackendModelDiscovery(TimeSpan.FromSeconds(5), _ => script);
+        string Refusal() => Assert.Throws<ArgumentException>(() => ModelSelection.Resolve("antigravity", "hydrogen", "high", discovery.GetModels)).Message;
+
+        Agy("echo 'authentication required' >&2; exit 1");
+        Assert.Contains("authentication required", Refusal(), StringComparison.Ordinal);
+        Agy("echo 'Available models:'");
+        Assert.Contains("`agy models` returned no models", Refusal(), StringComparison.Ordinal);
+        // A failure is never cached.
+        Agy("echo 'Available models:'; echo 'gemini-4-hydrogen-high  Gemini 4 Hydrogen (High)'");
+        Assert.Equal(["gemini-4-hydrogen-high"], discovery.GetModels("antigravity"));
+        File.Delete(script);
+        Assert.Contains("agy", Refusal(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Antigravity_is_accepted_in_herdr_mode()
+    {
+        using var fixture = new JobFixture();
+        var accept = new AcceptJob(fixture.Store, JobFixture.Operator, fixture.Limits, fixture.TestProfile,
+            fixture.Admission, [BackendCatalog.Antigravity], Antigravity, launchMode: "herdr");
+
+        var result = accept.Execute(new SubmitJobRequest("k", "task", null, false) { Backend = BackendCatalog.Antigravity, Model = "hydrogen" });
+
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Equal("gemini-4-hydrogen-high", result.Job!.Model);
+    }
 }

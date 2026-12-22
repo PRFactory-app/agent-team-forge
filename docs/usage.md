@@ -158,7 +158,7 @@ Other `submit_job` options:
   git data, the package caches below and a private temp directory, `~/.ssh` is
   unreadable, and the agent gets an allow-listed environment (no cloud or token
   variables). Reads elsewhere are not confined. See "Sandbox settings" below for
-  the network and cache rules. Where ATF cannot enforce it (Pi, Cursor and Droid,
+  the network and cache rules. Where ATF cannot enforce it (Pi, Cursor, Droid and Antigravity,
   other platforms, any interactive launch) the job runs with full access and
   `get_job` reports `requested_safety_mode`, `effective_safety_mode` and
   `safety_downgrade_reason` (`sandbox_unsupported_backend` or `sandbox_unavailable`).
@@ -378,7 +378,7 @@ accepts `--worktree`; follow-ups reuse the parent's worktree.
 | `needs_reconciliation` | ATF cannot prove whether the prompt ran or how it ended |
 
 A headless agent whose CLI reports that it is signed out (Claude, Codex, Pi,
-Droid or Cursor) fails with `agent_login_required`; the job's details and
+Droid, Cursor or Antigravity) fails with `agent_login_required`; the job's details and
 latest activity name the command that logs it in. Interactive agents report it
 too: Claude's login screen or signed-out transcript, Codex's sign-in screen or
 a turn its transcript ends on a 401, and Pi's own signed-out message. Pi
@@ -386,6 +386,11 @@ records nothing for a prompt it refuses, so ATF reads that message from the
 Herdr pane, or (in macOS terminal mode) from Pi's `--list-models` check run
 beside the tab; there a Pi that has some credential but none for the selected
 model still waits out the startup limit.
+
+Antigravity (`agy`) runs one headless turn for a PRFactory step, in every launch
+mode. Follow-ups are not supported. A failed turn has the reason
+`antigravity_error` and the CLI's own text. Run `agy login` once as the user of
+the daemon. The daemon must find `agy` on its `PATH`.
 
 An interactive turn that waits on the agent's own background task shows
 `waiting: background_task`. In Herdr, if the agent stays idle on that wait for

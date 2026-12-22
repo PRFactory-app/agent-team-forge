@@ -134,7 +134,9 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
         var query = $"maxItems={maxItems}" + string.Concat(repositories.Select(id => $"&repositoryIds={id:D}"))
             + $"&workerVersion={workerVersion}" + (machineId is Guid mid ? $"&machineId={mid:D}" : "")
             + (supported.Contains("pull-request-v1", StringComparer.Ordinal) ? "&capabilities=pull-request-v1" : "")
-            + (SandboxContract ? "&capabilities=" + SandboxV1 : "");
+            + (SandboxContract ? "&capabilities=" + SandboxV1 : "")
+            // Always sent: without it the server withholds items that name Antigravity, which older workers cannot read.
+            + "&capabilities=antigravity-v1";
         using var response = await httpClient.GetAsync("api/worker/poll?" + query, ct);
         await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.NoContent)

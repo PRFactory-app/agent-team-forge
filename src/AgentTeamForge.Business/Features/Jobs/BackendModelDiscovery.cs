@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AgentTeamForge.Business.Features.Agents.Backends;
+using AgentTeamForge.Business.Features.Processes;
 using System.Text.Json;
 
 namespace AgentTeamForge.Business.Features.Jobs;
@@ -33,6 +34,8 @@ public sealed class BackendModelDiscovery
 
     public IReadOnlyCollection<string> GetModels(string backend)
     {
+        // Not cached: a cached exception would not expire.
+        if (backend == "antigravity") { return AntigravityModels(); }
         Lazy<IReadOnlyCollection<string>> lookup;
         lock (_cache)
         {
@@ -76,33 +79,11 @@ public sealed class BackendModelDiscovery
             return [];
         }
 
-        using var process = new Process();
-        var started = false;
         try
         {
-            process.StartInfo = new ProcessStartInfo(_binary(backend == "cursor" ? "cursor-agent" : backend))
-            {
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            foreach (var arg in backend == "codex" ? new[] { "debug", "models" } : ["--list-models"])
-            {
-                process.StartInfo.ArgumentList.Add(arg);
-            }
-
-            process.Start();
-            started = true;
-            process.StandardInput.Close();
-            var outputTask = process.StandardOutput.ReadToEndAsync();
-            var errorTask = process.StandardError.ReadToEndAsync();
-            using var deadline = new CancellationTokenSource(_timeout);
-            process.WaitForExitAsync(deadline.Token).GetAwaiter().GetResult();
-            var output = outputTask.WaitAsync(deadline.Token).GetAwaiter().GetResult();
-            errorTask.WaitAsync(deadline.Token).GetAwaiter().GetResult();
-            if (process.ExitCode != 0)
+            var (exitCode, output, _) = RunCli(_binary(backend == "cursor" ? "cursor-agent" : backend),
+                backend == "codex" ? ["debug", "models"] : ["--list-models"]);
+            if (exitCode != 0)
             {
                 return [];
             }
@@ -126,12 +107,64 @@ public sealed class BackendModelDiscovery
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             // Missing binary, changed output, or deadline: the catalog is unknown.
-            if (started && !process.HasExited)
-            {
-                try { OwnedProcessTermination.Kill(process); }
-                catch (Exception killError) when (killError is not OutOfMemoryException) { }
-            }
             return [];
+        }
+    }
+
+    /// <summary>The slugs of <c>agy models</c>. A failed or empty lookup throws with the CLI's own text, which the caller shows.</summary>
+    string[] AntigravityModels()
+    {
+        (int ExitCode, string Output, string Error) lookup;
+        try { lookup = RunCli(ToolExecutable.Resolve(_binary("agy")), ["models"]); }
+        catch (OperationCanceledException) { throw new ArgumentException($"`agy models` did not answer within {_timeout.TotalSeconds:0} s"); }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
+        {
+            throw new ArgumentException($"`agy models` could not be started: {ex.Message}");
+        }
+        string[] slugs = [.. lookup.Output.Split('\n')
+            .Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault())
+            .OfType<string>().Where(word => word.StartsWith("gemini-", StringComparison.Ordinal))];
+        if (lookup.ExitCode == 0 && slugs.Length > 0) { return slugs; }
+        var error = lookup.Error.Trim();
+        throw new ArgumentException(error.Length == 0 ? "`agy models` returned no models"
+            : "`agy models` failed: " + (error.Length > MaxErrorChars ? error[..MaxErrorChars] + "…" : error));
+    }
+
+    const int MaxErrorChars = 2_000;
+
+    /// <summary>Runs one lookup to its end; past the deadline the process is killed and the cancellation is thrown.</summary>
+    (int ExitCode, string Output, string Error) RunCli(string binary, IEnumerable<string> args)
+    {
+        using var process = new Process();
+        var started = false;
+        try
+        {
+            process.StartInfo = new ProcessStartInfo(binary)
+            {
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            foreach (var arg in args) { process.StartInfo.ArgumentList.Add(arg); }
+
+            process.Start();
+            started = true;
+            process.StandardInput.Close();
+            var outputTask = process.StandardOutput.ReadToEndAsync();
+            var errorTask = process.StandardError.ReadToEndAsync();
+            using var deadline = new CancellationTokenSource(_timeout);
+            process.WaitForExitAsync(deadline.Token).GetAwaiter().GetResult();
+            var output = outputTask.WaitAsync(deadline.Token).GetAwaiter().GetResult();
+            var error = errorTask.WaitAsync(deadline.Token).GetAwaiter().GetResult();
+            return (process.ExitCode, output, error);
+        }
+        catch when (started && !process.HasExited)
+        {
+            try { OwnedProcessTermination.Kill(process); }
+            catch (Exception killError) when (killError is not OutOfMemoryException) { }
+            throw;
         }
     }
 

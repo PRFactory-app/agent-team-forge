@@ -34,6 +34,7 @@ internal static class BackendLoginErrors
                 ("Droid is not logged in; run `droid` and /login, or set FACTORY_API_KEY.", "Authentication failed"),
             "cursor-agent" when Has("Authentication required") && (Has("agent login") || Has("CURSOR_API_KEY")) =>
                 ("Cursor Agent is not logged in; run `cursor-agent login`, or set CURSOR_API_KEY.", "Authentication required"),
+            "agy" when Has("authentication required") => ("Antigravity is not logged in; run `agy login`.", "authentication required"),
             _ => ((string?)null, ""),
         };
         if (hint is null)
@@ -54,6 +55,7 @@ internal static class BackendLoginErrors
         "pi" => "run `pi` and /login, or set the API key of the selected model's provider",
         "droid" => "run `droid` and /login, or set FACTORY_API_KEY",
         "cursor-agent" => "run `cursor-agent login`, or set CURSOR_API_KEY",
+        "agy" => "run `agy login`",
         _ => null,
     };
 
