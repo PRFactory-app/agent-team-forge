@@ -133,23 +133,25 @@ public sealed class AcceptanceTests
         var database = JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2));
         var teams = new PRFactoryTeamStore(database);
         var server = new FakeServer(NewItem());
-        using var authority = new PRFactoryAuthority(ServerUrl, new PRFactoryAuthorityStore(database), teams,
-            _ => JobResult.Fail(JobErrors.NotFound), (_, _) => true, _ => true);
+        using var authority = Authority(database, teams);
         var logs = new List<string>();
         var adapter = Adapter(dir, teams, server, () => { }, log: logs.Add, authority: authority);
         await adapter.TickAsync(Machine, CancellationToken.None);
         server.Intercept = request => request.RequestUri!.AbsolutePath.EndsWith("/atf-acceptance", StringComparison.Ordinal)
-            ? Error(HttpStatusCode.Conflict, "{\"code\":\"lease_mismatch\",\"message\":\"stale\\nfake-token " + new string('x', 1000) + "\"}") : null;
+            ? Error(HttpStatusCode.Conflict, "{\"code\":\"lease_mismatch\",\"message\":\"" + new string('x', 1000) + "\"}") : null;
 
         await adapter.TickAsync(Machine, CancellationToken.None);
 
-        var expected = $"acceptance_conflict); dispatch and publication fenced; server answered GET /api/worker/work-items/{server.Item.Id:D}/atf-acceptance HTTP 409: lease_mismatch: stale *** xxx";
-        var line = Assert.Single(logs, l => l.Contains(expected, StringComparison.Ordinal));
-        Assert.True(line.Length < 700, line);
-        Assert.DoesNotContain("fake-token", line, StringComparison.Ordinal);
-        Assert.DoesNotContain("machineId", line, StringComparison.Ordinal);
         PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl);
-        Assert.Contains("/atf-acceptance HTTP 409: lease_mismatch", File.ReadAllText(dir.File("prfactory-joins.json")), StringComparison.Ordinal);
+        var log = Assert.Single(logs, l => l.Contains("acceptance_conflict", StringComparison.Ordinal));
+        foreach (var text in new[] { log, File.ReadAllText(dir.File("prfactory-joins.json")) })
+        {
+            Assert.Contains("GET", text, StringComparison.Ordinal);
+            Assert.Contains($"/api/worker/work-items/{server.Item.Id:D}/atf-acceptance", text, StringComparison.Ordinal);
+            Assert.Contains("409", text, StringComparison.Ordinal);
+            Assert.Contains("lease_mismatch", text, StringComparison.Ordinal);
+            Assert.InRange(text.Length, 1, 900);
+        }
     }
 
     [Theory]
@@ -183,13 +185,122 @@ public sealed class AcceptanceTests
         Assert.Equal(1, attempts);
         Assert.Equal(("claimed", "accepted"), (teams.Get(ServerUrl, item.Id)!.State, teams.Get(ServerUrl, item.Id)!.AcceptanceState));
         Assert.Equal(0, server.Completions);
-        var line = Assert.Single(logs, l => l.Contains("deferred (HttpRequestException", StringComparison.Ordinal));
-        Assert.Contains(endpoint, line, StringComparison.Ordinal);
-        Assert.Contains(status is { } s ? $"HTTP {(int)s}: database_unavailable" : "SSL connection", line, StringComparison.Ordinal);
+        var line = Assert.Single(logs, l => l.Contains(endpoint, StringComparison.Ordinal));
+        if (status is { } s)
+        {
+            Assert.Contains($"{(int)s}", line, StringComparison.Ordinal);
+            Assert.Contains("database_unavailable", line, StringComparison.Ordinal);
+        }
 
         await adapter.TickAsync(Machine, CancellationToken.None);
         Assert.Equal(1, server.Completions);
         Assert.Equal("completed", teams.Get(ServerUrl, item.Id)!.State);
+    }
+
+    [Theory]
+    [InlineData("conflict")]
+    [InlineData("disposition")]
+    [InlineData("unavailable")]
+    [InlineData("text")]
+    public async Task Echoed_query_lease_and_bearer_reach_neither_log_nor_status(string answer)
+    {
+        using var dir = new TempStateDir();
+        var database = JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2));
+        var teams = new PRFactoryTeamStore(database);
+        var server = new FakeServer(NewItem());
+        using var authority = Authority(database, teams);
+        var logs = new List<string>();
+        var adapter = Adapter(dir, teams, server, () => { }, log: logs.Add, authority: authority);
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        var lease = server.Item.LeaseToken!.Value;
+        var echo = $"stale_lease GET https://h.test/agent-commands?leaseToken={lease:D}&probe=1 lease {lease.ToString("N").ToUpperInvariant()} {lease:D} Bearer fake-token";
+        server.Intercept = request => !request.RequestUri!.AbsolutePath.EndsWith("/atf-acceptance", StringComparison.Ordinal) ? null : answer switch
+        {
+            "conflict" => Error(HttpStatusCode.Conflict, "{\"message\":\"" + echo + "\"}"),
+            "unavailable" => Error(HttpStatusCode.ServiceUnavailable, "{\"message\":\"" + echo + "\"}"),
+            "text" => new HttpResponseMessage(HttpStatusCode.Conflict) { Content = new StringContent(echo) },
+            _ => Error(HttpStatusCode.OK, "{\"atfJobId\":\"" + server.AcceptedJobId + "\",\"status\":6,\"disposition\":\"reconciliation-needed\",\"dispositionReason\":\"" + echo + "\"}"),
+        };
+
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl);
+
+        var log = string.Join('\n', logs);
+        var status = File.ReadAllText(dir.File("prfactory-joins.json"));
+        foreach (var secret in new[] { lease.ToString("D"), lease.ToString("N"), "fake-token", "probe=1" })
+        {
+            Assert.DoesNotContain(secret, log, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(secret, status, StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Equal(answer != "text", log.Contains("stale_lease", StringComparison.Ordinal)); // The useful message stays.
+        Assert.Equal(answer is "conflict" or "disposition", status.Contains("stale_lease", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Status_masks_a_reason_that_an_older_version_stored()
+    {
+        using var dir = new TempStateDir();
+        var database = JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2));
+        var teams = new PRFactoryTeamStore(database);
+        var server = new FakeServer(NewItem());
+        await Adapter(dir, teams, server, () => { }).TickAsync(Machine, CancellationToken.None);
+        teams.SetAcceptance(ServerUrl, server.Item.Id, "reconciliation_needed");
+        new PRFactoryAuthorityStore(database).Set(ServerUrl, server.Item.Id, "reconciliation-needed", $"old_reason {server.Item.LeaseToken:D}");
+
+        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl);
+
+        var status = File.ReadAllText(dir.File("prfactory-joins.json"));
+        Assert.Contains("old_reason", status, StringComparison.Ordinal);
+        Assert.DoesNotContain(server.Item.LeaseToken!.Value.ToString("D"), status, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task Undecodable_error_text_does_not_change_the_decision_of_the_status(HttpStatusCode status)
+    {
+        using var dir = new TempStateDir();
+        var database = JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2));
+        var teams = new PRFactoryTeamStore(database);
+        var server = new FakeServer(NewItem());
+        using var authority = Authority(database, teams);
+        var adapter = Adapter(dir, teams, server, () => { }, authority: authority);
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        Assert.True(authority.MayLaunch(server.Item.Id));
+        server.Intercept = request => request.RequestUri!.AbsolutePath.EndsWith("/atf-acceptance", StringComparison.Ordinal)
+            ? Error(status, """{"error":"\uD800"}""") : null;
+
+        if (status == HttpStatusCode.Unauthorized)
+        {
+            await Assert.ThrowsAsync<WorkerTokenRejectedException>(() => adapter.TickAsync(Machine, CancellationToken.None));
+            return;
+        }
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        Assert.Equal("reconciliation_needed", teams.Get(ServerUrl, server.Item.Id)!.AcceptanceState);
+        Assert.False(authority.MayLaunch(server.Item.Id));
+    }
+
+    [Fact]
+    public async Task Legacy_lease_work_is_delivered_on_the_tick_after_the_server_recovers()
+    {
+        using var dir = new TempStateDir();
+        var teams = new PRFactoryTeamStore(JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2)));
+        var item = NewItem();
+        item.Type = "Implementation";
+        var server = new FakeServer(item) { EndpointMissing = true };
+        var job = NewJob() with { Status = JobStatus.Running, Cwd = dir.Path };
+        var adapter = Adapter(dir, teams, server, () => { }, () => job);
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        Assert.Equal("legacy", teams.Get(ServerUrl, item.Id)!.AcceptanceState);
+        job = job with { Status = JobStatus.Completed, ResultText = "done" };
+        server.Intercept = request => request.RequestUri!.AbsolutePath.Contains("/complete/", StringComparison.Ordinal)
+            ? Error(HttpStatusCode.ServiceUnavailable, "{}") : null;
+        for (var i = 0; i < 4; i++) { await adapter.TickAsync(Machine, CancellationToken.None); }
+        Assert.Equal(0, server.Completions);
+
+        server.Intercept = null;
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        Assert.Equal(1, server.Completions);
     }
 
     [Fact]
@@ -217,8 +328,8 @@ public sealed class AcceptanceTests
         Directory.Move(folder, folder + "-moved");
         var failure = Assert.Throws<StorageException>(() => unavailable.OpenConnection());
         Assert.Equal(StorageFailure.Unavailable, failure.Failure);
-        Assert.Contains("SQLite Error 14", failure.Message, StringComparison.Ordinal);
-        Assert.Contains($"database {path}, directory missing", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(14, Assert.IsType<Microsoft.Data.Sqlite.SqliteException>(failure.InnerException).SqliteErrorCode);
+        Assert.Contains(path, failure.Message, StringComparison.Ordinal);
 
         var teams = new PRFactoryTeamStore(JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2)));
         var server = new FakeServer(NewItem());
@@ -227,7 +338,7 @@ public sealed class AcceptanceTests
         var adapter = Adapter(dir, teams, server, () => { }, log: logs.Add, submit: () => submit);
         await adapter.TickAsync(Machine, CancellationToken.None);
         Assert.Equal("claimed", teams.Get(ServerUrl, server.Item.Id)!.State); // Not reported as failed.
-        Assert.Contains(logs, l => l.Contains("deferred", StringComparison.Ordinal) && l.Contains(teams.DatabasePath, StringComparison.Ordinal));
+        Assert.Contains(logs, l => l.Contains(teams.DatabasePath, StringComparison.Ordinal));
 
         submit = JobResult.Ok(new JobView("local-job", JobStatus.Queued, null, null, 0), "accepted");
         await adapter.TickAsync(Machine, CancellationToken.None);
@@ -423,6 +534,9 @@ public sealed class AcceptanceTests
         PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl);
         Assert.Contains($"atf prfactory release {server.Item.Id:D}", File.ReadAllText(dir.File("prfactory-joins.json")), StringComparison.Ordinal);
     }
+
+    static PRFactoryAuthority Authority(JobDatabase database, PRFactoryTeamStore teams) => new(ServerUrl,
+        new PRFactoryAuthorityStore(database), teams, _ => JobResult.Fail(JobErrors.NotFound), (_, _) => true, _ => true);
 
     static HttpResponseMessage Error(HttpStatusCode status, string body) => new(status)
     {

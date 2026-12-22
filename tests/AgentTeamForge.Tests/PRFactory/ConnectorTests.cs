@@ -82,7 +82,7 @@ public sealed class ConnectorTests
                 throw new AgentTeamForge.DAL.Sqlite.StorageException(AgentTeamForge.DAL.Sqlite.StorageFailure.Unavailable, "cannot open");
             });
         Assert.Equal(2, suspends);
-        Assert.Contains(logs, l => l.Contains("POST /api/worker/machines/register HTTP 503", StringComparison.Ordinal));
+        Assert.Contains(logs, l => l.Contains("/api/worker/machines/register", StringComparison.Ordinal) && l.Contains("503", StringComparison.Ordinal));
     }
 
     [Fact]

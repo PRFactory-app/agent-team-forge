@@ -167,26 +167,16 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
         if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound)
         {
             if (response.StatusCode == HttpStatusCode.NotFound) { return (null, null, false); }
-            return (null, await DescribeAsync(response, ct), await ErrorCodeAsync(response, ct) == "sandbox_v1_required");
+            var (code, detail) = await ReadErrorAsync(response, ct);
+            return (null, Describe(response, detail), code == "sandbox_v1_required");
         }
 
         await EnsureSuccessAsync(response, ct);
         var item = (await response.Content.ReadFromJsonAsync(PRFactoryWorkItemJson.Default.PRFactoryClaimResponse, ct))?.WorkItem;
         // The acceptance report is required exactly when this claim carried sandbox-v1, so the claim record keeps that fact.
         if (item is not null) { item.AtfClaimedWithSandboxV1 = sandbox; }
+        Protect(item?.LeaseToken);
         return (item, null, false);
-    }
-
-    static async Task<string?> ErrorCodeAsync(HttpResponseMessage response, CancellationToken ct)
-    {
-        try
-        {
-            var body = await response.Content.ReadAsStringAsync(ct);
-            using var json = JsonDocument.Parse(body);
-            return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("code", out var code)
-                && code.ValueKind == JsonValueKind.String ? code.GetString() : null;
-        }
-        catch (JsonException) { return null; }
     }
 
     /// <summary>A claim made with <c>sandbox-v1</c> proves the capability on every acceptance read too.</summary>
@@ -222,7 +212,7 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
         return null;
     }
 
-    static async Task<Acceptance> ReadAcceptanceAsync(HttpResponseMessage response, string jobId, CancellationToken ct)
+    async Task<Acceptance> ReadAcceptanceAsync(HttpResponseMessage response, string jobId, CancellationToken ct)
     {
         await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.NotFound)
@@ -241,9 +231,9 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
         }
         var disposition = Disposition(item);
         return new(disposition == "accepted" ? AcceptanceResult.Confirmed : AcceptanceResult.Conflict,
-            disposition, item.DispositionReason ?? (disposition == "accepted" ? null : "server_" + disposition),
+            disposition, item.DispositionReason is { } reason ? SafeText(reason) : disposition == "accepted" ? null : "server_" + disposition,
             item.HandoverReleaseId, item.HandoverRepositoryId, item.HandoverBaseCommitSha,
-            item.StartFromBranch, item.StartCommitSha, $"{Endpoint(response.RequestMessage)} HTTP {(int)response.StatusCode}");
+            item.StartFromBranch, item.StartCommitSha, Describe(response, null));
     }
 
     // An explicit authority-disposition-v1 value wins; older servers only expose work-item status.

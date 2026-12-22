@@ -38,8 +38,10 @@ public sealed partial class PRFactoryWorkItems(
         }
         foreach (var pending in teams.Pending(server))
         {
-            if (transportRetry.TryGetValue((server, pending.WorkItemId), out var retry) && DateTimeOffset.UtcNow < retry.NextAt) { continue; }
-            await IsolateAsync(pending.WorkItemId, () => AdvanceAsync(pending, ct), ct);
+            // A legacy lease is not renewed while the server is away, so its work must use the first tick that can deliver.
+            var backoff = pending.AcceptanceState != "legacy";
+            if (backoff && transportRetry.TryGetValue((server, pending.WorkItemId), out var retry) && DateTimeOffset.UtcNow < retry.NextAt) { continue; }
+            await IsolateAsync(pending.WorkItemId, () => AdvanceAsync(pending, ct), ct, backoff);
         }
         if (handovers is not null && workspaces is not null)
         {
@@ -167,7 +169,7 @@ public sealed partial class PRFactoryWorkItems(
             {
                 if (reservation is not null) { accounts!.ReleaseClaim(reservation); }
             }
-            await IsolateAsync(item.Id, () => AdvanceAsync(teams.Get(server, item.Id)!, ct), ct);
+            await IsolateAsync(item.Id, () => AdvanceAsync(teams.Get(server, item.Id)!, ct), ct, backoff: true);
         }
     }
 
@@ -225,7 +227,7 @@ public sealed partial class PRFactoryWorkItems(
     internal static TimeSpan TransportDelay(int failures) =>
         failures <= 1 ? TimeSpan.Zero : TimeSpan.FromSeconds(Math.Min(30, 1 << Math.Min(failures, 5)));
 
-    async Task IsolateAsync(Guid id, Func<Task> advance, CancellationToken ct)
+    async Task IsolateAsync(Guid id, Func<Task> advance, CancellationToken ct, bool backoff = false)
     {
         try
         {
@@ -238,7 +240,7 @@ public sealed partial class PRFactoryWorkItems(
             // A 4xx is the server's answer, not a transport failure; only no status or 5xx is.
             var transport = ex is TaskCanceledException or HttpRequestException { StatusCode: null or >= System.Net.HttpStatusCode.InternalServerError };
             var retry = "";
-            if (transport)
+            if (transport && backoff)
             {
                 var failures = transportRetry.GetValueOrDefault((server, id)).Failures + 1;
                 var delay = TransportDelay(failures);
@@ -272,10 +274,14 @@ public sealed partial class PRFactoryWorkItems(
     Task Observe(Guid id, string disposition, string? reason, CancellationToken ct) =>
         authority?.ObserveAsync(id, disposition, reason, ct) ?? Task.CompletedTask;
 
+    internal static Guid? Lease(PRFactoryTeamRecord team) =>
+        JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem)?.LeaseToken;
+
     async Task AdvanceAsync(PRFactoryTeamRecord team, CancellationToken ct)
     {
         try
         {
+            client.Protect(Lease(team));
             if (handovers?.Release(WorkspaceKey(team.WorkItemId)) is not null)
             {
                 await Observe(team.WorkItemId, "revoked", "handover_released", ct);

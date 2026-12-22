@@ -140,7 +140,7 @@ public sealed partial class PRFactoryClient
     }
 
     // 422 remote_unverifiable and other 4xx (except token/lease) mean this head can never be acknowledged.
-    static async Task CheckWipStatusAsync(Guid id, HttpResponseMessage response, CancellationToken ct)
+    async Task CheckWipStatusAsync(Guid id, HttpResponseMessage response, CancellationToken ct)
     {
         await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.Conflict)
@@ -151,7 +151,7 @@ public sealed partial class PRFactoryClient
         var code = (int)response.StatusCode;
         if (code is >= 400 and < 500)
         {
-            throw new PRFactoryWipRejectedException(code, await ErrorDetailAsync(response, ct), Endpoint(response.RequestMessage));
+            throw new PRFactoryWipRejectedException(code, (await ReadErrorAsync(response, ct)).Detail, Endpoint(response.RequestMessage));
         }
 
         await EnsureSuccessAsync(response, ct);

@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace AgentTeamForge.Host.Features.PRFactory;
 
@@ -9,53 +11,60 @@ public sealed partial class PRFactoryClient
     const int MaxErrorDetail = 300;
     static readonly string[] ErrorFields = ["code", "error", "title", "message", "detail"];
 
-    /// <summary>"METHOD /path HTTP status: code: message". The query is left out because it can hold a lease token.</summary>
-    static async Task<string> DescribeAsync(HttpResponseMessage response, CancellationToken ct)
+    // Lease tokens this client was given; a server message can echo them.
+    readonly ConcurrentDictionary<Guid, bool> leases = new();
+
+    /// <summary>Masks this lease token in every server text from now on.</summary>
+    public void Protect(Guid? lease)
     {
-        var detail = await ErrorDetailAsync(response, ct);
-        return $"{Endpoint(response.RequestMessage)} HTTP {(int)response.StatusCode}{(detail is null ? "" : ": " + detail)}";
+        if (lease is { } token) { leases[token] = true; }
     }
+
+    async Task<string> DescribeAsync(HttpResponseMessage response, CancellationToken ct) =>
+        Describe(response, (await ReadErrorAsync(response, ct)).Detail);
+
+    /// <summary>"METHOD /path HTTP status: code: message". The query is left out because it can hold a lease token.</summary>
+    static string Describe(HttpResponseMessage response, string? detail) =>
+        $"{Endpoint(response.RequestMessage)} HTTP {(int)response.StatusCode}{(string.IsNullOrEmpty(detail) ? "" : ": " + detail)}";
 
     static string Endpoint(HttpRequestMessage? request) => request is null ? "unknown endpoint" : $"{request.Method} {request.RequestUri?.AbsolutePath}";
 
-    /// <summary>The server's error code and message on one line, without the worker token; null when the body has neither.</summary>
-    static async Task<string?> ErrorDetailAsync(HttpResponseMessage response, CancellationToken ct)
+    /// <summary>The error code and the safe text of a JSON object body. Optional: a body that cannot be read never changes what the status means.</summary>
+    async Task<(string? Code, string? Detail)> ReadErrorAsync(HttpResponseMessage response, CancellationToken ct)
     {
-        string body;
-        try { body = await response.Content.ReadAsStringAsync(ct); }
-        catch (InvalidOperationException) { return null; } // An unknown charset must not hide the status.
-        string? detail;
         try
         {
-            using var json = JsonDocument.Parse(body);
-            detail = ErrorText(json.RootElement);
+            using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
+            string? Field(string name) => json.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            var texts = ErrorFields.Select(Field).Where(text => !string.IsNullOrWhiteSpace(text)).Distinct(StringComparer.Ordinal);
+            return (Field("code"), SafeText(string.Join(": ", texts)));
         }
-        catch (JsonException)
-        {
-            // An HTML error page of a proxy says nothing useful.
-            detail = response.Content.Headers.ContentType?.MediaType == "text/plain" ? body : null;
-        }
-        if (string.IsNullOrWhiteSpace(detail)) { return null; }
-        if (response.RequestMessage?.Headers.Authorization?.Parameter is { Length: > 0 } token)
-        {
-            detail = detail.Replace(token, "***", StringComparison.Ordinal);
-        }
-        detail = string.Join(' ', detail.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
-        detail = string.Concat(detail.Where(c => !char.IsControl(c)));
-        return detail.Length > MaxErrorDetail ? detail[..MaxErrorDetail] + "..." : detail;
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException)) { return (null, null); }
     }
 
-    static string? ErrorText(JsonElement element)
+    /// <summary>Server text for a log, a stored reason or the status: masked and at most 300 characters.</summary>
+    string SafeText(string text)
     {
-        if (element.ValueKind == JsonValueKind.String) { return element.GetString(); }
-        if (element.ValueKind != JsonValueKind.Object) { return null; }
-        var parts = ErrorFields
-            .Select(name => element.TryGetProperty(name, out var value) ? ErrorText(value) : null)
-            .Where(text => !string.IsNullOrWhiteSpace(text)).Distinct(StringComparer.Ordinal);
-        return string.Join(": ", parts);
+        text = Mask(text, leases.Keys, httpClient.DefaultRequestHeaders.Authorization?.Parameter);
+        return text.Length > MaxErrorDetail ? text[..MaxErrorDetail] + "..." : text;
     }
 
-    static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
+    /// <summary>One line without URL queries, the given lease tokens and the bearer token.</summary>
+    internal static string Mask(string text, IEnumerable<Guid> leases, string? bearer = null)
+    {
+        text = string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        text = UrlQuery().Replace(string.Concat(text.Where(c => !char.IsControl(c))), "");
+        foreach (var secret in leases.SelectMany(lease => new[] { lease.ToString("D"), lease.ToString("N") }).Append(bearer))
+        {
+            if (!string.IsNullOrEmpty(secret)) { text = text.Replace(secret, "***", StringComparison.OrdinalIgnoreCase); }
+        }
+        return text;
+    }
+
+    [GeneratedRegex(@"\?\S+")]
+    private static partial Regex UrlQuery();
+
+    async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
     {
         if (!response.IsSuccessStatusCode)
         {
@@ -63,7 +72,7 @@ public sealed partial class PRFactoryClient
         }
     }
 
-    static async Task RejectTokenAsync(HttpResponseMessage response, CancellationToken ct)
+    async Task RejectTokenAsync(HttpResponseMessage response, CancellationToken ct)
     {
         if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
@@ -71,7 +80,7 @@ public sealed partial class PRFactoryClient
         }
     }
 
-    static async Task RejectLostLeaseAsync(HttpResponseMessage response, Guid id, CancellationToken ct)
+    async Task RejectLostLeaseAsync(HttpResponseMessage response, Guid id, CancellationToken ct)
     {
         if (response.StatusCode is HttpStatusCode.Conflict or HttpStatusCode.NotFound)
         {
