@@ -11,6 +11,8 @@ public sealed partial class PRFactoryClient
     const int MaxErrorDetail = 300;
     static readonly string[] ErrorFields = ["code", "error", "title", "message", "detail"];
 
+    internal string? Bearer => httpClient.DefaultRequestHeaders.Authorization?.Parameter;
+
     // Lease tokens this client was given; a server message can echo them.
     readonly ConcurrentDictionary<Guid, bool> leases = new();
 
@@ -32,20 +34,22 @@ public sealed partial class PRFactoryClient
     /// <summary>The error code and the safe text of a JSON object body. Optional: a body that cannot be read never changes what the status means.</summary>
     async Task<(string? Code, string? Detail)> ReadErrorAsync(HttpResponseMessage response, CancellationToken ct)
     {
+        string? code = null;
         try
         {
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct));
             string? Field(string name) => json.RootElement.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            code = Field("code"); // Kept when another field cannot be decoded: it can decide how a claim refusal is handled.
             var texts = ErrorFields.Select(Field).Where(text => !string.IsNullOrWhiteSpace(text)).Distinct(StringComparer.Ordinal);
-            return (Field("code"), SafeText(string.Join(": ", texts)));
+            return (code, SafeText(string.Join(": ", texts)));
         }
-        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException)) { return (null, null); }
+        catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException)) { return (code, code is null ? null : SafeText(code)); }
     }
 
     /// <summary>Server text for a log, a stored reason or the status: masked and at most 300 characters.</summary>
     string SafeText(string text)
     {
-        text = Mask(text, leases.Keys, httpClient.DefaultRequestHeaders.Authorization?.Parameter);
+        text = Mask(text, leases.Keys, Bearer);
         return text.Length > MaxErrorDetail ? text[..MaxErrorDetail] + "..." : text;
     }
 

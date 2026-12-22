@@ -112,7 +112,7 @@ public sealed class ExternalJoinTests
         // The tenant-visible stream gets a notice; the bearer ticket stays in the private snapshot.
         Assert.DoesNotContain(external.TicketToken, Assert.Single(server.Lines, l => l.AgentName == "visitor").Text);
         var state = StateDirectory.Open(dir.Path);
-        PRFactoryConnection.PublishJoinTickets(state, store, "https://example.test");
+        PRFactoryConnection.PublishJoinTickets(state, store, "https://example.test", "fake-token");
         Assert.Contains(external.TicketToken, Encoding.UTF8.GetString(StateDirectory.ReadPrivateFile(dir.File("prfactory-joins.json"))));
         Assert.Equal(1, submitCount);
         var actor = new ExternalTeam(new ExternalMemberStore(database), new WakeStore(database));
@@ -227,7 +227,7 @@ public sealed class ExternalJoinTests
         Assert.Equal(first.ActualName, renewed.ActualName);
         Assert.True(renewed.TicketExpires > now);
         Assert.Single(server.Lines, l => l.AgentName == "visitor"); // The notice is not re-published; the private snapshot carries the ticket.
-        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), store, "https://example.test");
+        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), store, "https://example.test", "fake-token");
         var snapshot = Encoding.UTF8.GetString(StateDirectory.ReadPrivateFile(dir.File("prfactory-joins.json")));
         Assert.Contains(renewed.TicketToken, snapshot);
         Assert.DoesNotContain(first.TicketToken, snapshot);

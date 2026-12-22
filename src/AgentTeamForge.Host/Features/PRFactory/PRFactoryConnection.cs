@@ -439,7 +439,7 @@ public static class PRFactoryConnection
     public static bool IsRejected(StateDirectory state) => File.Exists(Path.Combine(state.Path, RejectedName));
 
     /// <summary>Publish a private, read-only CLI snapshot after a daemon connector tick.</summary>
-    public static void PublishJoinTickets(StateDirectory state, PRFactoryTeamStore teams, string server)
+    public static void PublishJoinTickets(StateDirectory state, PRFactoryTeamStore teams, string server, string? bearer)
     {
         var prompts = teams.Pending(server)
             .Where(team => team.AcceptanceState != "reconciliation_needed") // A fenced team takes no new joiners.
@@ -448,7 +448,7 @@ public static class PRFactoryConnection
                 .Select(member => $"Work item {team.WorkItemId:D}, external member {member.Member}: "
                     + new JoinTicket(member.TeamId, member.ActualName, member.TicketToken, member.TicketExpires).JoinPrompt))
             .Concat(teams.ReconciliationNeeded(server)
-                .Select(team => $"Work item {team.WorkItemId:D}: reconciliation needed{(team.FenceReason is { } reason ? $" ({PRFactoryClient.Mask(reason, PRFactoryWorkItems.Lease(team) is { } lease ? [lease] : [])})" : "")}; local results retained, remote publication fenced. Release with: atf prfactory release {team.WorkItemId:D}"))
+                .Select(team => $"Work item {team.WorkItemId:D}: reconciliation needed{(team.FenceReason is { } reason ? $" ({PRFactoryClient.Mask(reason, PRFactoryWorkItems.Lease(team) is { } lease ? [lease] : [], bearer)})" : "")}; local results retained, remote publication fenced. Release with: atf prfactory release {team.WorkItemId:D}"))
             .ToArray();
         WritePrivate(Path.Combine(state.Path, JoinsName), JsonSerializer.SerializeToUtf8Bytes(prompts, PRFactorySettingsJson.Default.StringArray));
     }

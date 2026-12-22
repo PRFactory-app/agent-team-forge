@@ -390,7 +390,7 @@ public static class DaemonCommand
                         cancelAndClose: connectorStopAgent.CancelAndClose,
                         pullRequests: new PRFactoryPullRequests(settings.Url, settings.Repositories, settings.GitHubUser, client,
                             connectorPublications, Log)).TickAsync(machineId, ct);
-                PRFactoryConnection.PublishJoinTickets(state, connectorTeams, settings.Url);
+                PRFactoryConnection.PublishJoinTickets(state, connectorTeams, settings.Url, client.Bearer);
             },
             onTokenRejected: ct => authority?.TransportFailureAsync(Guid.Empty, System.Net.HttpStatusCode.Unauthorized, ct) ?? Task.CompletedTask,
             activeWork: () => authority is { } current && connectorTeams.Pending(current.Server).Count > 0,

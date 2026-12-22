@@ -86,7 +86,7 @@ public sealed class AcceptanceTests
         Assert.Contains(teams.ReconciliationNeeded(ServerUrl), t => t.WorkItemId == server.Item.Id);
         teams.RecordExternal(ServerUrl, server.Item.Id, "reviewer", "reviewer", "team-1", "secret-ticket", DateTimeOffset.UtcNow.AddHours(1));
         var state = StateDirectory.Open(dir.Path);
-        PRFactoryConnection.PublishJoinTickets(state, teams, ServerUrl);
+        PRFactoryConnection.PublishJoinTickets(state, teams, ServerUrl, "fake-token");
         var snapshot = File.ReadAllText(dir.File("prfactory-joins.json"));
         Assert.Contains("reconciliation needed", snapshot, StringComparison.Ordinal);
         Assert.DoesNotContain("external member reviewer", snapshot, StringComparison.Ordinal);
@@ -94,7 +94,7 @@ public sealed class AcceptanceTests
         // Once the server confirms the item terminal and the local team is closed, the fence notice drops out.
         teams.Finish(ServerUrl, server.Item.Id, "failed");
         Assert.Empty(teams.ReconciliationNeeded(ServerUrl));
-        PRFactoryConnection.PublishJoinTickets(state, teams, ServerUrl);
+        PRFactoryConnection.PublishJoinTickets(state, teams, ServerUrl, "fake-token");
         Assert.DoesNotContain("reconciliation needed", File.ReadAllText(dir.File("prfactory-joins.json")), StringComparison.Ordinal);
     }
 
@@ -142,7 +142,7 @@ public sealed class AcceptanceTests
 
         await adapter.TickAsync(Machine, CancellationToken.None);
 
-        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl);
+        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl, "fake-token");
         var log = Assert.Single(logs, l => l.Contains("acceptance_conflict", StringComparison.Ordinal));
         foreach (var text in new[] { log, File.ReadAllText(dir.File("prfactory-joins.json")) })
         {
@@ -223,7 +223,7 @@ public sealed class AcceptanceTests
         };
 
         await adapter.TickAsync(Machine, CancellationToken.None);
-        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl);
+        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl, "fake-token");
 
         var log = string.Join('\n', logs);
         var status = File.ReadAllText(dir.File("prfactory-joins.json"));
@@ -245,13 +245,38 @@ public sealed class AcceptanceTests
         var server = new FakeServer(NewItem());
         await Adapter(dir, teams, server, () => { }).TickAsync(Machine, CancellationToken.None);
         teams.SetAcceptance(ServerUrl, server.Item.Id, "reconciliation_needed");
-        new PRFactoryAuthorityStore(database).Set(ServerUrl, server.Item.Id, "reconciliation-needed", $"old_reason {server.Item.LeaseToken:D}");
+        new PRFactoryAuthorityStore(database).Set(ServerUrl, server.Item.Id, "reconciliation-needed", $"old_reason {server.Item.LeaseToken:D} fake-token");
 
-        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl);
+        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl, "fake-token");
 
         var status = File.ReadAllText(dir.File("prfactory-joins.json"));
         Assert.Contains("old_reason", status, StringComparison.Ordinal);
         Assert.DoesNotContain(server.Item.LeaseToken!.Value.ToString("D"), status, StringComparison.Ordinal);
+        Assert.DoesNotContain("fake-token", status, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sandbox_refusal_with_an_undecodable_message_skips_only_that_item()
+    {
+        using var dir = new TempStateDir();
+        var teams = new PRFactoryTeamStore(JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2)));
+        var server = new FakeServer(NewItem());
+        var refused = NewItem();
+        refused.RepositoryId = server.Item.RepositoryId;
+        server.Intercept = request => request.RequestUri!.AbsolutePath switch
+        {
+            var path when path.EndsWith("/poll", StringComparison.Ordinal) => Error(HttpStatusCode.OK, "{\"workItems\":["
+                + JsonSerializer.Serialize(refused, PRFactoryWorkItemJson.Default.PRFactoryWorkItem) + ","
+                + JsonSerializer.Serialize(server.Item, PRFactoryWorkItemJson.Default.PRFactoryWorkItem) + "]}"),
+            var path when path.EndsWith($"/claim/{refused.Id:D}", StringComparison.Ordinal) =>
+                Error(HttpStatusCode.Conflict, """{"code":"sandbox_v1_required","error":"\uD800"}"""),
+            _ => null,
+        };
+
+        await Adapter(dir, teams, server, () => { }).TickAsync(Machine, CancellationToken.None);
+
+        Assert.Null(teams.Get(ServerUrl, refused.Id));
+        Assert.NotNull(teams.Get(ServerUrl, server.Item.Id));
     }
 
     [Theory]
@@ -304,7 +329,7 @@ public sealed class AcceptanceTests
     }
 
     [Fact]
-    public async Task Repeated_server_failures_are_not_retried_every_tick()
+    public async Task Repeated_server_failures_back_off_only_after_the_first_acceptance()
     {
         using var dir = new TempStateDir();
         var teams = new PRFactoryTeamStore(JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2)));
@@ -313,8 +338,16 @@ public sealed class AcceptanceTests
 
         for (var i = 0; i < 5; i++) { await adapter.TickAsync(Machine, CancellationToken.None); }
 
-        Assert.Equal(2, server.Posts); // The claim tick and the immediate retry; the next one waits.
+        Assert.Equal(5, server.Posts); // A pending claim can expire, so every tick tries it.
         Assert.Equal("pending", teams.Get(ServerUrl, server.Item.Id)!.AcceptanceState);
+
+        server.PostOverride = null;
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        Assert.Equal("accepted", teams.Get(ServerUrl, server.Item.Id)!.AcceptanceState);
+        server.GetOverride = HttpStatusCode.ServiceUnavailable;
+        var before = server.Gets;
+        for (var i = 0; i < 5; i++) { await adapter.TickAsync(Machine, CancellationToken.None); }
+        Assert.Equal(before + 2, server.Gets); // The failure and the next-tick retry; the third one waits.
         Assert.Equal(TimeSpan.FromSeconds(30), PRFactoryWorkItems.TransportDelay(1000));
     }
 
@@ -531,7 +564,7 @@ public sealed class AcceptanceTests
         await adapter.TickAsync(Machine, CancellationToken.None);
         server.Status = 6;
         await adapter.TickAsync(Machine, CancellationToken.None);
-        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl);
+        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl, "fake-token");
         Assert.Contains($"atf prfactory release {server.Item.Id:D}", File.ReadAllText(dir.File("prfactory-joins.json")), StringComparison.Ordinal);
     }
 

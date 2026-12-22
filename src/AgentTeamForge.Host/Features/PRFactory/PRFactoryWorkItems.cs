@@ -38,8 +38,8 @@ public sealed partial class PRFactoryWorkItems(
         }
         foreach (var pending in teams.Pending(server))
         {
-            // A legacy lease is not renewed while the server is away, so its work must use the first tick that can deliver.
-            var backoff = pending.AcceptanceState != "legacy";
+            // Only an accepted item has a server hold that outlasts the backoff; a pending claim or a legacy lease can expire meanwhile.
+            var backoff = pending.AcceptanceState == "accepted";
             if (backoff && transportRetry.TryGetValue((server, pending.WorkItemId), out var retry) && DateTimeOffset.UtcNow < retry.NextAt) { continue; }
             await IsolateAsync(pending.WorkItemId, () => AdvanceAsync(pending, ct), ct, backoff);
         }
@@ -169,7 +169,7 @@ public sealed partial class PRFactoryWorkItems(
             {
                 if (reservation is not null) { accounts!.ReleaseClaim(reservation); }
             }
-            await IsolateAsync(item.Id, () => AdvanceAsync(teams.Get(server, item.Id)!, ct), ct, backoff: true);
+            await IsolateAsync(item.Id, () => AdvanceAsync(teams.Get(server, item.Id)!, ct), ct);
         }
     }
 
