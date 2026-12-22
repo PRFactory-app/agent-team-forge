@@ -111,7 +111,7 @@ public sealed class PruneJobs(JobDatabase database)
         }
         catch (SqliteException ex)
         {
-            throw StorageException.From(ex);
+            throw StorageException.From(ex, database.Path);
         }
     }
 }

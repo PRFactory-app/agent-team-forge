@@ -117,6 +117,20 @@ public sealed partial class PRFactoryTeamStore(JobDatabase database)
         return rows;
     }
 
+    /// <summary>For logs of a storage failure.</summary>
+    public string DatabasePath => database.Path;
+
+    /// <summary>Why the item was fenced, with the server's answer; null when the authority row has no reason yet.</summary>
+    public string? FenceReason(string server, Guid id)
+    {
+        using var connection = database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT reason FROM prfactory_authority WHERE server=$server AND work_item_id=$id AND disposition='reconciliation-needed'";
+        command.Parameters.AddWithValue("$server", server);
+        command.Parameters.AddWithValue("$id", id.ToString("D"));
+        return command.ExecuteScalar() as string;
+    }
+
     public void SetAcceptance(string server, Guid id, string acceptanceState)
     {
         if (acceptanceState is not ("accepted" or "legacy" or "reconciliation_needed"))

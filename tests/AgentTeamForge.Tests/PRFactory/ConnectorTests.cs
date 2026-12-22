@@ -66,6 +66,26 @@ public sealed class ConnectorTests
     }
 
     [Fact]
+    public async Task Database_failure_while_suspending_does_not_end_the_connector_loop()
+    {
+        using var dir = new TempStateDir();
+        var state = Connected(dir);
+        using var stop = new CancellationTokenSource();
+        var suspends = 0;
+        var logs = new List<string>();
+        await PRFactoryHeartbeat.RunAsync(state, stop.Token,
+            () => new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)),
+            (_, _) => Task.CompletedTask, logs.Add,
+            onUnavailable: _ =>
+            {
+                if (++suspends == 2) { stop.Cancel(); }
+                throw new AgentTeamForge.DAL.Sqlite.StorageException(AgentTeamForge.DAL.Sqlite.StorageFailure.Unavailable, "cannot open");
+            });
+        Assert.Equal(2, suspends);
+        Assert.Contains(logs, l => l.Contains("POST /api/worker/machines/register HTTP 503", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Heartbeat_failures_back_off_without_new_registration()
     {
         using var dir = new TempStateDir();

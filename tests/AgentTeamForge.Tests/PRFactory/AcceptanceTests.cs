@@ -127,6 +127,114 @@ public sealed class AcceptanceTests
     }
 
     [Fact]
+    public async Task Fence_log_and_status_name_the_refused_call_and_the_server_error()
+    {
+        using var dir = new TempStateDir();
+        var database = JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2));
+        var teams = new PRFactoryTeamStore(database);
+        var server = new FakeServer(NewItem());
+        using var authority = new PRFactoryAuthority(ServerUrl, new PRFactoryAuthorityStore(database), teams,
+            _ => JobResult.Fail(JobErrors.NotFound), (_, _) => true, _ => true);
+        var logs = new List<string>();
+        var adapter = Adapter(dir, teams, server, () => { }, log: logs.Add, authority: authority);
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        server.Intercept = request => request.RequestUri!.AbsolutePath.EndsWith("/atf-acceptance", StringComparison.Ordinal)
+            ? Error(HttpStatusCode.Conflict, "{\"code\":\"lease_mismatch\",\"message\":\"stale\\nfake-token " + new string('x', 1000) + "\"}") : null;
+
+        await adapter.TickAsync(Machine, CancellationToken.None);
+
+        var expected = $"acceptance_conflict); dispatch and publication fenced; server answered GET /api/worker/work-items/{server.Item.Id:D}/atf-acceptance HTTP 409: lease_mismatch: stale *** xxx";
+        var line = Assert.Single(logs, l => l.Contains(expected, StringComparison.Ordinal));
+        Assert.True(line.Length < 700, line);
+        Assert.DoesNotContain("fake-token", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("machineId", line, StringComparison.Ordinal);
+        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl);
+        Assert.Contains("/atf-acceptance HTTP 409: lease_mismatch", File.ReadAllText(dir.File("prfactory-joins.json")), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("/atf-acceptance", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("/artefacts/", HttpStatusCode.InternalServerError)]
+    [InlineData("/complete/", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("/complete/", null)] // A TLS or connection error.
+    public async Task Unavailable_server_defers_with_backoff_and_then_delivers(string endpoint, HttpStatusCode? status)
+    {
+        using var dir = new TempStateDir();
+        var teams = new PRFactoryTeamStore(JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2)));
+        var item = NewItem();
+        item.Type = "Implementation";
+        var server = new FakeServer(item);
+        var job = NewJob() with { Status = JobStatus.Running, Cwd = dir.Path };
+        var logs = new List<string>();
+        var adapter = Adapter(dir, teams, server, () => { }, () => job, logs.Add);
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        job = job with { Status = JobStatus.Completed, ResultText = "done" };
+        var attempts = 0;
+        server.Intercept = request =>
+        {
+            if (!request.RequestUri!.AbsolutePath.Contains(endpoint, StringComparison.Ordinal)) { return null; }
+            attempts++;
+            return status is { } code ? Error(code, "{\"error\":\"database_unavailable\"}")
+                : throw new HttpRequestException("The SSL connection could not be established");
+        };
+
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        server.Intercept = null;
+        Assert.Equal(1, attempts);
+        Assert.Equal(("claimed", "accepted"), (teams.Get(ServerUrl, item.Id)!.State, teams.Get(ServerUrl, item.Id)!.AcceptanceState));
+        Assert.Equal(0, server.Completions);
+        var line = Assert.Single(logs, l => l.Contains("deferred (HttpRequestException", StringComparison.Ordinal));
+        Assert.Contains(endpoint, line, StringComparison.Ordinal);
+        Assert.Contains(status is { } s ? $"HTTP {(int)s}: database_unavailable" : "SSL connection", line, StringComparison.Ordinal);
+
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        Assert.Equal(1, server.Completions);
+        Assert.Equal("completed", teams.Get(ServerUrl, item.Id)!.State);
+    }
+
+    [Fact]
+    public async Task Repeated_server_failures_are_not_retried_every_tick()
+    {
+        using var dir = new TempStateDir();
+        var teams = new PRFactoryTeamStore(JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2)));
+        var server = new FakeServer(NewItem()) { PostOverride = HttpStatusCode.ServiceUnavailable };
+        var adapter = Adapter(dir, teams, server, () => { });
+
+        for (var i = 0; i < 5; i++) { await adapter.TickAsync(Machine, CancellationToken.None); }
+
+        Assert.Equal(2, server.Posts); // The claim tick and the immediate retry; the next one waits.
+        Assert.Equal("pending", teams.Get(ServerUrl, server.Item.Id)!.AcceptanceState);
+        Assert.Equal(TimeSpan.FromSeconds(30), PRFactoryWorkItems.TransportDelay(1000));
+    }
+
+    [Fact]
+    public async Task Database_that_cannot_be_opened_defers_the_job_submit_and_names_the_path()
+    {
+        using var dir = new TempStateDir();
+        var folder = Directory.CreateDirectory(dir.File("db")).FullName;
+        var path = Path.Combine(folder, "jobs.db");
+        var unavailable = JobDatabase.Create(path, TimeSpan.FromSeconds(2));
+        Directory.Move(folder, folder + "-moved");
+        var failure = Assert.Throws<StorageException>(() => unavailable.OpenConnection());
+        Assert.Equal(StorageFailure.Unavailable, failure.Failure);
+        Assert.Contains("SQLite Error 14", failure.Message, StringComparison.Ordinal);
+        Assert.Contains($"database {path}, directory missing", failure.Message, StringComparison.Ordinal);
+
+        var teams = new PRFactoryTeamStore(JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2)));
+        var server = new FakeServer(NewItem());
+        var logs = new List<string>();
+        var submit = JobResult.Fail(JobErrors.FromStorage(failure));
+        var adapter = Adapter(dir, teams, server, () => { }, log: logs.Add, submit: () => submit);
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        Assert.Equal("claimed", teams.Get(ServerUrl, server.Item.Id)!.State); // Not reported as failed.
+        Assert.Contains(logs, l => l.Contains("deferred", StringComparison.Ordinal) && l.Contains(teams.DatabasePath, StringComparison.Ordinal));
+
+        submit = JobResult.Ok(new JobView("local-job", JobStatus.Queued, null, null, 0), "accepted");
+        await adapter.TickAsync(Machine, CancellationToken.None);
+        Assert.Equal("local-job", teams.MemberJob(ServerUrl, server.Item.Id, "lead", 0));
+    }
+
+    [Fact]
     public async Task Server_reconciliation_status_fences_existing_local_job()
     {
         using var dir = new TempStateDir();
@@ -316,6 +424,11 @@ public sealed class AcceptanceTests
         Assert.Contains($"atf prfactory release {server.Item.Id:D}", File.ReadAllText(dir.File("prfactory-joins.json")), StringComparison.Ordinal);
     }
 
+    static HttpResponseMessage Error(HttpStatusCode status, string body) => new(status)
+    {
+        Content = new StringContent(body, Encoding.UTF8, "application/json")
+    };
+
     static PRFactoryWorkItem NewItem() => new()
     {
         Id = Guid.NewGuid(),
@@ -330,13 +443,14 @@ public sealed class AcceptanceTests
         JobStatus.Queued, null, null, 0, "codex", null, null, null);
 
     static PRFactoryWorkItems Adapter(TempStateDir dir, PRFactoryTeamStore teams, FakeServer server,
-        Action onSubmit, Func<JobRecord>? job = null, Action<string>? log = null)
+        Action onSubmit, Func<JobRecord>? job = null, Action<string>? log = null,
+        PRFactoryAuthority? authority = null, Func<JobResult>? submit = null)
     {
         var local = job ?? NewJob;
         var client = new PRFactoryClient(PRFactoryClient.CreateHttpClient(ServerUrl, "fake-token", new FakeHandler(server.Reply)));
         return new PRFactoryWorkItems(ServerUrl, [new RepositoryMapping(server.Item.RepositoryId!.Value, dir.Path)], teams, client,
-            _ => { onSubmit(); return JobResult.Ok(new JobView("local-job", JobStatus.Queued, null, null, 0), "accepted"); },
-            _ => local(), () => { }, log: log);
+            _ => { onSubmit(); return submit?.Invoke() ?? JobResult.Ok(new JobView("local-job", JobStatus.Queued, null, null, 0), "accepted"); },
+            _ => local(), () => { }, log: log, authority: authority);
     }
 
     static PRFactoryWorkItems RealJobsAdapter(TempStateDir dir, PRFactoryTeamStore teams, FakeServer server, JobFixture jobs)
@@ -354,6 +468,7 @@ public sealed class AcceptanceTests
         public bool LoseFirstAck { get; set; }
         public bool EndpointMissing { get; set; }
         public bool LeaseLost { get; set; }
+        public Func<HttpRequestMessage, HttpResponseMessage?>? Intercept { get; set; }
         public HttpStatusCode? GetOverride { get; set; }
         public HttpStatusCode? PostOverride { get; set; }
         public int Status { get; set; } = 1;
@@ -366,6 +481,7 @@ public sealed class AcceptanceTests
         public HttpResponseMessage Reply(HttpRequestMessage request)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (Intercept?.Invoke(request) is { } intercepted) { return intercepted; }
             if (ManagedWire.Reply(request) is { } managed) { return managed; }
             if (path.EndsWith("/poll", StringComparison.Ordinal))
             {

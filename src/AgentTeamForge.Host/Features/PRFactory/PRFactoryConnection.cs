@@ -448,7 +448,7 @@ public static class PRFactoryConnection
                 .Select(member => $"Work item {team.WorkItemId:D}, external member {member.Member}: "
                     + new JoinTicket(member.TeamId, member.ActualName, member.TicketToken, member.TicketExpires).JoinPrompt))
             .Concat(teams.ReconciliationNeeded(server)
-                .Select(team => $"Work item {team.WorkItemId:D}: reconciliation needed; local results retained, remote publication fenced. Release with: atf prfactory release {team.WorkItemId:D}"))
+                .Select(team => $"Work item {team.WorkItemId:D}: reconciliation needed{(teams.FenceReason(server, team.WorkItemId) is { } reason ? $" ({reason})" : "")}; local results retained, remote publication fenced. Release with: atf prfactory release {team.WorkItemId:D}"))
             .ToArray();
         WritePrivate(Path.Combine(state.Path, JoinsName), JsonSerializer.SerializeToUtf8Bytes(prompts, PRFactorySettingsJson.Default.StringArray));
     }

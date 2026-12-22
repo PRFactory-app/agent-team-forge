@@ -96,7 +96,7 @@ public sealed partial class PRFactoryPullRequests(
             await FailAsync(item, failure.Message, failure.Details, token, ct);
         }
         catch (Exception ex) when (ex is not (OperationCanceledException or OutOfMemoryException or PRFactoryLeaseLostException
-            or WorkerTokenRejectedException or HttpRequestException))
+            or WorkerTokenRejectedException or HttpRequestException or AgentTeamForge.DAL.Sqlite.StorageException))
         {
             await FailAsync(item, "Could not open the pull request: " + ex.GetType().Name, "", token, ct);
         }

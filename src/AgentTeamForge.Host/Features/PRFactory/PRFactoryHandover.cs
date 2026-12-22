@@ -46,10 +46,10 @@ public sealed partial class PRFactoryClient
             return serverCapabilities;
         }
         using var response = await httpClient.GetAsync("api/worker/capabilities", ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if ((int)response.StatusCode >= 500)
         {
-            if (!legacyOnServerError) { response.EnsureSuccessStatusCode(); }
+            if (!legacyOnServerError) { await EnsureSuccessAsync(response, ct); }
             workerVersion = "1.0.0";
             return [];
         }
@@ -59,7 +59,7 @@ public sealed partial class PRFactoryClient
         }
         else
         {
-            response.EnsureSuccessStatusCode();
+            await EnsureSuccessAsync(response, ct);
             serverCapabilities = (await response.Content.ReadFromJsonAsync(
                 PRFactoryBaseWipJson.Default.PRFactoryCapabilityResponse, ct))?.Capabilities ?? [];
         }
@@ -84,10 +84,10 @@ public sealed partial class PRFactoryClient
         if (!await SupportsBaseWipAsync(ct)) { return null; }
         using var response = await httpClient.GetAsync(
             $"api/worker/work-items/{id:D}/handover-request?machineId={machineId:D}&atfJobId={Uri.EscapeDataString(atfJobId)}", ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.NoContent) { return null; }
-        if (response.StatusCode == HttpStatusCode.Conflict) { throw new PRFactoryLeaseLostException(id); }
-        response.EnsureSuccessStatusCode();
+        if (response.StatusCode == HttpStatusCode.Conflict) { throw new PRFactoryLeaseLostException(id, await DescribeAsync(response, ct)); }
+        await EnsureSuccessAsync(response, ct);
         return await response.Content.ReadFromJsonAsync(PRFactoryBaseWipJson.Default.PRFactoryHandoverRequest, ct);
     }
 
@@ -96,26 +96,26 @@ public sealed partial class PRFactoryClient
         using var response = await httpClient.PostAsJsonAsync(
             $"api/worker/work-items/{id:D}/base-conflict?workerVersion=1.0.0", request,
             PRFactoryBaseWipJson.Default.PRFactoryBaseConflictRequest, ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.Conflict)
         {
-            throw new PRFactoryLeaseLostException(id);
+            throw new PRFactoryLeaseLostException(id, await DescribeAsync(response, ct));
         }
 
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
     }
 
     public async Task ReportFreshnessAsync(Guid id, PRFactoryRepositoryFreshnessRequest request, CancellationToken ct)
     {
         using var response = await httpClient.PostAsJsonAsync($"api/worker/work-items/{id:D}/repository-result",
             request, PRFactoryBaseWipJson.Default.PRFactoryRepositoryFreshnessRequest, ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.Conflict)
         {
-            throw new PRFactoryLeaseLostException(id);
+            throw new PRFactoryLeaseLostException(id, await DescribeAsync(response, ct));
         }
 
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
     }
 
     public async Task<string> ReportWipAsync(Guid id, PRFactoryWipReport report, CancellationToken ct)
@@ -142,44 +142,32 @@ public sealed partial class PRFactoryClient
     // 422 remote_unverifiable and other 4xx (except token/lease) mean this head can never be acknowledged.
     static async Task CheckWipStatusAsync(Guid id, HttpResponseMessage response, CancellationToken ct)
     {
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.Conflict)
         {
-            throw new PRFactoryLeaseLostException(id);
+            throw new PRFactoryLeaseLostException(id, await DescribeAsync(response, ct));
         }
 
         var code = (int)response.StatusCode;
         if (code is >= 400 and < 500)
         {
-            var body = await response.Content.ReadAsStringAsync(ct);
-            var error = (string?)body;
-            try
-            {
-                using var doc = System.Text.Json.JsonDocument.Parse(body);
-                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
-                    && doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == System.Text.Json.JsonValueKind.String)
-                {
-                    error = e.GetString();
-                }
-            }
-            catch (System.Text.Json.JsonException) { }
-            throw new PRFactoryWipRejectedException(code, error);
+            throw new PRFactoryWipRejectedException(code, await ErrorDetailAsync(response, ct), Endpoint(response.RequestMessage));
         }
 
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
     }
 
     public async Task<PRFactoryReleaseResponse> ReleaseWipAsync(Guid id, PRFactoryReleaseRequest request, CancellationToken ct)
     {
         using var response = await httpClient.PostAsJsonAsync($"api/worker/release/{id:D}", request,
             PRFactoryBaseWipJson.Default.PRFactoryReleaseRequest, ct);
-        RejectToken(response.StatusCode);
+        await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.Conflict)
         {
-            throw new InvalidOperationException("Server refused WIP release; workspace retained for reconciliation.");
+            throw new PRFactoryReleaseRefusedException(await DescribeAsync(response, ct));
         }
 
-        response.EnsureSuccessStatusCode();
+        await EnsureSuccessAsync(response, ct);
         var ack = await response.Content.ReadFromJsonAsync(PRFactoryBaseWipJson.Default.PRFactoryReleaseResponse, ct);
         if (ack is not { Released: true } || ack.ReleaseId != request.ReleaseId || ack.VerifiedWipSha != request.VerifiedWipSha)
         {

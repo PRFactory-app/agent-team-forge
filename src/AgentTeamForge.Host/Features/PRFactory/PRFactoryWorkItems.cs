@@ -38,6 +38,7 @@ public sealed partial class PRFactoryWorkItems(
         }
         foreach (var pending in teams.Pending(server))
         {
+            if (transportRetry.TryGetValue((server, pending.WorkItemId), out var retry) && DateTimeOffset.UtcNow < retry.NextAt) { continue; }
             await IsolateAsync(pending.WorkItemId, () => AdvanceAsync(pending, ct), ct);
         }
         if (handovers is not null && workspaces is not null)
@@ -110,9 +111,9 @@ public sealed partial class PRFactoryWorkItems(
                     log?.Invoke($"PRFactory claim of {item.Id:D} refused: sandbox_v1_required; skipping this item");
                     continue;
                 }
-                if (prConflict)
+                if (prConflict is not null)
                 {
-                    log?.Invoke($"PRFactory claim of {item.Id:D} refused (409); stopping claims this tick");
+                    log?.Invoke($"PRFactory claim of {item.Id:D} refused (409); stopping claims this tick; server answered {prConflict}");
                     break;
                 }
                 if (claimedPr is { } pr && pr.Id == item.Id)
@@ -148,10 +149,10 @@ public sealed partial class PRFactoryWorkItems(
                     log?.Invoke($"PRFactory claim of {item.Id:D} refused: sandbox_v1_required; skipping this item");
                     continue;
                 }
-                if (conflict)
+                if (conflict is not null)
                 {
                     // Most likely the server's worker cap; further claims this tick would hit the same refusal.
-                    log?.Invoke($"PRFactory claim of {item.Id:D} refused (409); stopping claims this tick");
+                    log?.Invoke($"PRFactory claim of {item.Id:D} refused (409); stopping claims this tick; server answered {conflict}");
                     break;
                 }
                 if (claimed is null || claimed.Id != item.Id)
@@ -214,23 +215,40 @@ public sealed partial class PRFactoryWorkItems(
     // One failing team must not block every other team and new claims; it retries next tick.
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DateTimeOffset> CleanupRetryAfter = new();
 
+    // Daemon-lived: the adapter is rebuilt every tick, and an unavailable server must not be retried every two seconds.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, Guid), (int Failures, DateTimeOffset NextAt)> transportRetry = new();
+
+    /// <summary>The first failure retries on the next tick (a server restart is short); later ones wait 4, 8, 16 and then 30 seconds.</summary>
+    internal static TimeSpan TransportDelay(int failures) =>
+        failures <= 1 ? TimeSpan.Zero : TimeSpan.FromSeconds(Math.Min(30, 1 << Math.Min(failures, 5)));
+
     async Task IsolateAsync(Guid id, Func<Task> advance, CancellationToken ct)
     {
         try
         {
             await advance();
+            transportRetry.TryRemove((server, id), out _);
         }
         catch (Exception ex) when (ex is not (WorkerTokenRejectedException or OutOfMemoryException)
             && !(ex is OperationCanceledException && ct.IsCancellationRequested))
         {
             // A 4xx is the server's answer, not a transport failure; only no status or 5xx is.
             var transport = ex is TaskCanceledException or HttpRequestException { StatusCode: null or >= System.Net.HttpStatusCode.InternalServerError };
+            var retry = "";
+            if (transport)
+            {
+                var failures = transportRetry.GetValueOrDefault((server, id)).Failures + 1;
+                var delay = TransportDelay(failures);
+                transportRetry[(server, id)] = (failures, DateTimeOffset.UtcNow + delay);
+                retry = delay == TimeSpan.Zero ? "; retry on the next tick" : $"; retry in {delay.TotalSeconds:0}s";
+            }
+            // Logged first: the authority update below can fail too when the database is unavailable.
+            log?.Invoke($"PRFactory work item {id:D} deferred ({ex.GetType().Name}{(ex is HttpRequestException { StatusCode: { } status } ? " " + (int)status : "")}): {ex.Message}{retry}");
             if (transport && authority is not null)
             {
                 // Ownership is retained; further mutations wait for fresh server confirmation.
                 await authority.TransportFailureAsync(id, null, CancellationToken.None);
             }
-            log?.Invoke($"PRFactory work item {id:D} deferred ({ex.GetType().Name}{(ex is HttpRequestException { StatusCode: { } status } ? " " + (int)status : "")}): {ex.Message}");
         }
     }
 
@@ -268,11 +286,11 @@ public sealed partial class PRFactoryWorkItems(
             team = teams.Get(server, team.WorkItemId)!;
             await AdvanceCoreAsync(team, ct);
         }
-        catch (PRFactoryLeaseLostException)
+        catch (PRFactoryLeaseLostException ex)
         {
             if (team.AcceptanceState != "legacy")
             {
-                await FenceAsync(team.WorkItemId, "lease_rejected", ct);
+                await FenceAsync(team.WorkItemId, "lease_rejected", ct, answer: ex.Refusal);
                 return;
             }
             var externals = teams.ExternalMembers(server, team.WorkItemId);
@@ -283,11 +301,11 @@ public sealed partial class PRFactoryWorkItems(
             }
             StopManagedJobs(team.WorkItemId);
             teams.Finish(server, team.WorkItemId, "failed");
-            log?.Invoke($"PRFactory work item {team.WorkItemId:D} lease_lost; local team closed");
+            log?.Invoke($"PRFactory work item {team.WorkItemId:D} lease_lost; local team closed; server answered {ex.Refusal}");
         }
         catch (PRFactoryStreamRejectedException ex)
         {
-            log?.Invoke($"PRFactory work item {team.WorkItemId:D} agent-stream rejected ({(int)ex.StatusCode}); reporting failure");
+            log?.Invoke($"PRFactory work item {team.WorkItemId:D} agent-stream rejected ({(int)ex.StatusCode}); reporting failure; server answered {ex.Refusal}");
             var item = JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem)!;
             await FinishAsync(team, item, false, $"PRFactory agent-stream rejected with HTTP {(int)ex.StatusCode}", null, ct);
         }
@@ -343,9 +361,9 @@ public sealed partial class PRFactoryWorkItems(
             }
             // Both acceptance routes are absent or the item disappeared. The established lease
             // heartbeat distinguishes a missing feature from a lost claim before dispatch.
-            if (!await client.ConfirmLegacyLeaseAsync(team.WorkItemId, lease, ct))
+            if (await client.ConfirmLegacyLeaseAsync(team.WorkItemId, lease, ct) is { } refusal)
             {
-                await FenceAsync(team.WorkItemId, "lease_lost_before_acceptance", ct);
+                await FenceAsync(team.WorkItemId, "lease_lost_before_acceptance", ct, answer: refusal);
                 return false;
             }
             teams.SetAcceptance(server, team.WorkItemId, "legacy");
@@ -369,7 +387,7 @@ public sealed partial class PRFactoryWorkItems(
                 || (claim.HandoverReleaseId is not null && (claim.StartFromBranch != acceptance.StartFromBranch
                     || !string.Equals(claim.StartCommitSha, acceptance.StartCommitSha, StringComparison.OrdinalIgnoreCase))))
             {
-                await FenceAsync(id, "handover_acceptance_mismatch", ct);
+                await FenceAsync(id, "handover_acceptance_mismatch", ct, answer: acceptance.Answer);
                 return false;
             }
         }
@@ -388,19 +406,19 @@ public sealed partial class PRFactoryWorkItems(
                 log?.Invoke($"PRFactory work item {id:D} {acceptance.Disposition} by server; local execution stopped");
                 return false;
             default:
-                await FenceAsync(id, acceptance.Reason ?? "reconciliation_needed", ct, team.AcceptanceState == "reconciliation_needed");
+                await FenceAsync(id, acceptance.Reason ?? "reconciliation_needed", ct, team.AcceptanceState == "reconciliation_needed", acceptance.Answer);
                 return false;
         }
     }
 
     // A repeat poll of an already fenced team still retries Observe (the authority write may have failed
     // after SetAcceptance committed) but neither re-sets the state nor logs again.
-    async Task FenceAsync(Guid id, string reason, CancellationToken ct, bool alreadyFenced = false)
+    async Task FenceAsync(Guid id, string reason, CancellationToken ct, bool alreadyFenced = false, string? answer = null)
     {
         if (!alreadyFenced) { teams.SetAcceptance(server, id, "reconciliation_needed"); }
-        await Observe(id, "reconciliation-needed", reason, ct);
+        await Observe(id, "reconciliation-needed", answer is null ? reason : $"{reason}; server answered {answer}", ct);
         if (alreadyFenced) { return; }
-        log?.Invoke($"PRFactory work item {id:D} reconciliation needed ({reason}); dispatch and publication fenced");
+        log?.Invoke($"PRFactory work item {id:D} reconciliation needed ({reason}); dispatch and publication fenced{(answer is null ? "" : "; server answered " + answer)}");
     }
 
     async Task AdvanceCoreAsync(PRFactoryTeamRecord team, CancellationToken ct)
@@ -684,7 +702,7 @@ public sealed partial class PRFactoryWorkItems(
                     }
                     catch (PRFactoryWipRejectedException rejected)
                     {
-                        log?.Invoke($"PRFactory work item {item.Id:D} WIP failure report rejected ({rejected.Status}: {rejected.Error})");
+                        log?.Invoke($"PRFactory work item {item.Id:D} WIP failure report rejected ({rejected.Status}: {rejected.Error}) by {rejected.Endpoint}");
                     }
                     catch (Exception report) when (report is HttpRequestException or InvalidOperationException
                         || report is OperationCanceledException && !ct.IsCancellationRequested)
@@ -695,7 +713,7 @@ public sealed partial class PRFactoryWorkItems(
                 catch (PRFactoryWipRejectedException ex)
                 {
                     // Recorded as rejected for this head by the publisher: no re-report until the head changes.
-                    log?.Invoke($"PRFactory work item {item.Id:D} WIP publication rejected ({ex.Status}: {ex.Error}); no receipt, handover disabled");
+                    log?.Invoke($"PRFactory work item {item.Id:D} WIP publication rejected ({ex.Status}: {ex.Error}); no receipt, handover disabled; server answered {ex.Endpoint}");
                 }
                 catch (InvalidOperationException ex)
                 {
@@ -871,8 +889,12 @@ public sealed partial class PRFactoryWorkItems(
             if (result.Error is null) { teams.RecordMember(server, item.Id, member, 0, result.Job!.JobId); }
             return Task.CompletedTask;
         }, ct);
-        if (result.Error is JobErrors.QueueFull or JobErrors.StorageBusy or JobErrors.DaemonUnhealthy)
+        if (result.Error is JobErrors.QueueFull or JobErrors.StorageBusy or JobErrors.StorageUnavailable or JobErrors.DaemonUnhealthy)
         {
+            if (result.Error is JobErrors.StorageUnavailable)
+            {
+                log?.Invoke($"PRFactory work item {item.Id:D} deferred: job submit for {member} got {result.Error} (database {teams.DatabasePath}); retry on the next tick");
+            }
             return null;
         }
         if (result.Error is not null)
@@ -960,7 +982,7 @@ public sealed partial class PRFactoryWorkItems(
                 }
                 return Task.CompletedTask;
             }, ct);
-            if (revived.Error is JobErrors.DaemonUnhealthy) { return (changed, true); }
+            if (revived.Error is JobErrors.StorageBusy or JobErrors.StorageUnavailable or JobErrors.DaemonUnhealthy) { return (changed, true); }
             changed = true;
             if (revived.Error is null)
             {
@@ -1223,7 +1245,7 @@ public sealed partial class PRFactoryWorkItems(
         }
         catch (InvalidOperationException ex)
         {
-            await HeldOnceAsync(item, request.RequestId, ex.Message, ct);
+            await HeldOnceAsync(item, request.RequestId, ex.Message, ct, (ex as PRFactoryReleaseRefusedException)?.Refusal);
         }
         return true;
     }
@@ -1265,11 +1287,11 @@ public sealed partial class PRFactoryWorkItems(
     internal static bool HasHeldNotice(string server, Guid itemId) => heldReasons.ContainsKey((server, itemId));
 
     /// <summary>Log a held handover reason and show it on the agent stream once per request and reason; retried until delivered.</summary>
-    async Task HeldOnceAsync(PRFactoryWorkItem item, string requestId, string reason, CancellationToken ct)
+    async Task HeldOnceAsync(PRFactoryWorkItem item, string requestId, string reason, CancellationToken ct, string? answer = null)
     {
         var key = (server, item.Id);
         if (heldReasons.TryGetValue(key, out var last) && last == (requestId, reason)) { return; }
-        log?.Invoke($"PRFactory work item {item.Id:D} handover held: {reason}");
+        log?.Invoke($"PRFactory work item {item.Id:D} handover held: {reason}{(answer is null ? "" : " Server answered " + answer)}");
         try
         {
             var seq = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();

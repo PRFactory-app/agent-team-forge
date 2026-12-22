@@ -25,11 +25,15 @@ public sealed class StorageException(StorageFailure failure, string message, Exc
     /// <summary>For logs: a storage failure's kind plus SQLite's detail; any other fault by type name only.</summary>
     public static string Describe(Exception ex) => ex is StorageException storage ? $"{storage.Failure}: {storage.Message}" : ex.GetType().Name;
 
-    internal static StorageException From(SqliteException ex) => ex.SqliteErrorCode switch
+    /// <summary>SQLITE_CANTOPEN (14) names the database and what is on disk, because SQLite's own text says neither.</summary>
+    internal static StorageException From(SqliteException ex, string? path = null) => ex.SqliteErrorCode switch
     {
         5 or 6 => new StorageException(StorageFailure.Busy, "database busy", ex),
         // SQLITE_CORRUPT and SQLITE_NOTADB: keep SQLite's text so the operator sees what is wrong.
         11 or 26 => new StorageException(StorageFailure.Corrupt, ex.Message, ex),
+        14 when path is not null => new StorageException(StorageFailure.Unavailable,
+            $"database operation failed: {ex.Message} (extended code {ex.SqliteExtendedErrorCode}; database {path}, "
+            + (File.Exists(path) ? "file exists" : Directory.Exists(Path.GetDirectoryName(path)) ? "file missing" : "directory missing") + ")", ex),
         _ => new StorageException(StorageFailure.Unavailable, $"database operation failed: {ex.Message}", ex),
     };
 }
