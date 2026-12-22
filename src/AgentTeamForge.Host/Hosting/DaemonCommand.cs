@@ -6,6 +6,7 @@ using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Agents.Terminals;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.Business.Features.External;
+using AgentTeamForge.Business.Features.Processes;
 using AgentTeamForge.Business.Features.Recovery;
 using AgentTeamForge.Business.Features.Wake;
 using AgentTeamForge.DAL.Features.Jobs;
@@ -161,6 +162,8 @@ public static class DaemonCommand
         {
             backends.Register(BackendCatalog.Cursor, () => new HeadlessOnlyBackend(BackendCatalog.Cursor));
             backends.Register(BackendCatalog.Droid, () => new HeadlessOnlyBackend(BackendCatalog.Droid));
+            // Antigravity has no pane: it runs headless beside the interactive agents.
+            backends.Register(BackendCatalog.Antigravity, () => new AntigravityBackend(ToolExecutable.Resolve("agy")));
         }
         var retentionSettings = new InteractiveRetentionConfiguration(state);
         var interactiveBackends = new List<IInteractiveSessionStop>();

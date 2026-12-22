@@ -145,6 +145,24 @@ A recipe member mapped with `--external` is a person's own interactive session
   `member_closed` before the work item finishes.
   Member replies are uploaded to the agent stream from a persisted cursor.
 
+## Antigravity (`antigravity-v1`)
+
+Every poll sends `capabilities=antigravity-v1`. PRFactory gives an item that
+names Antigravity only to a worker that sends this token.
+
+- **Model.** The item has a family (`hydrogen`, `helium` or `neon`) and an
+  effort. A blank effort is High. ATF runs `agy models` and starts `agy` with
+  the slug for that pair, for example `gemini-4-hydrogen-high`. If several
+  versions match, ATF uses the highest version.
+- **Refusal.** If no slug matches, the step fails before an agent turn starts.
+  The text names the available slugs, or the error of `agy models`. ATF never
+  selects another effort.
+- **Failure.** The step shows `agent_login_required` or `antigravity_error` and
+  the CLI's own text.
+- **Limits.** Antigravity runs headless with full access, also beside Herdr
+  panes. It has no ATF tools and no follow-ups, so it cannot lead a team with
+  managed members in a writable repository.
+
 ## Disconnects and restarts
 
 ATF owns accepted work, logs and pending uploads in SQLite and files. Losing
@@ -266,7 +284,7 @@ request (POST body and GET query) of an item claimed with it.
   of the team gets the same requested mode.
 - **Enforced mode.** The daemon decides per job what it can enforce
   ([ADR 0013](adr/0013-sandboxed-launch-mode.md)). A worker that cannot
-  sandbox (interactive launch modes, Pi, Cursor, Droid, macOS and Windows until
+  sandbox (interactive launch modes, Pi, Cursor, Droid, Antigravity, macOS and Windows until
   verified, or a failed startup self-test) runs the job with full access.
 - **Report.** On acceptance ATF sends `effectiveSafetyMode` (`sandboxed` or
   `fullAccess`) and, for a downgrade, `safetyDowngradeReason`
@@ -350,7 +368,7 @@ absent figure as unknown. What each backend can report:
 | claude | `input_tokens` | `output_tokens` | `cache_read_input_tokens` | `cache_creation_input_tokens` |
 | codex | `input_tokens` minus `cached_input_tokens` | `output_tokens` | `cached_input_tokens` | none, always omitted |
 | pi | `input` | `output` | `cacheRead` | `cacheWrite` |
-| cursor, droid | omitted | omitted | omitted | omitted |
+| cursor, droid, antigravity | omitted | omitted | omitted | omitted |
 
 Codex figures come from the last cumulative `token_count` event. That Codex
 has no cache-write figure, and that its `output_tokens` already include any

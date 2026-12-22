@@ -85,6 +85,20 @@ public sealed class SafetyModeConnectorTests
     }
 
     [Fact]
+    public async Task An_antigravity_item_reports_that_its_backend_has_no_sandbox()
+    {
+        var item = Item("sandboxed");
+        item.AgentType = PRFactoryAgentType.Antigravity;
+        using var h = new ChainHarness(item);
+        h.Server.SandboxSupported = true;
+        await Tick(h, backend => SandboxCapability.Default(backend, null, "headless"));
+
+        var accept = Assert.Single(h.Server.AcceptBodies);
+        Assert.Equal("fullAccess", accept.GetProperty("effectiveSafetyMode").GetString());
+        Assert.Equal("sandbox_unsupported_backend", accept.GetProperty("safetyDowngradeReason").GetString());
+    }
+
+    [Fact]
     public async Task A_team_reported_sandboxed_never_gets_a_full_access_member()
     {
         using var h = new ChainHarness(Item("sandboxed"));

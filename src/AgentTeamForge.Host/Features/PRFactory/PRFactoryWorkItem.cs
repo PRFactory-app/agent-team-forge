@@ -4,7 +4,7 @@ namespace AgentTeamForge.Host.Features.PRFactory;
 
 // Wire names and enum strings mirror PRFactory.Worker/Api/Models/WorkerWorkItemDto.cs.
 [JsonConverter(typeof(JsonStringEnumConverter<PRFactoryAgentType>))]
-public enum PRFactoryAgentType { ClaudeCode, Codex, CursorCli, PiAgent, Droid }
+public enum PRFactoryAgentType { ClaudeCode, Codex, CursorCli, PiAgent, Droid, Antigravity }
 [JsonConverter(typeof(JsonStringEnumConverter<PRFactoryEffort>))]
 public enum PRFactoryEffort { Low, Medium, High, XHigh, Max, Ultra }
 public enum PRFactoryWorkItemType

@@ -204,6 +204,23 @@ public static class ModelSelection
 
     static readonly BackendModelDiscovery DefaultDiscovery = new();
 
+    /// <summary>The slug <c>gemini-[version-]family-effort</c> with the highest version; never another family or effort.</summary>
+    static string AntigravitySlug(string family, string effort, IReadOnlyCollection<string> available)
+    {
+        const string prefix = "gemini-";
+        var suffix = $"{family}-{effort}";
+        Version? Rank(string slug)
+        {
+            if (slug == prefix + suffix) { return new Version(0, 0); }
+            if (!slug.StartsWith(prefix, StringComparison.Ordinal) || !slug.EndsWith("-" + suffix, StringComparison.Ordinal)
+                || slug.Length <= prefix.Length + suffix.Length + 1) { return null; }
+            var version = slug[prefix.Length..^(suffix.Length + 1)];
+            return Version.TryParse(version.Contains('.') ? version : version + ".0", out var parsed) ? parsed : null;
+        }
+        return available.Where(slug => Rank(slug) is not null).MaxBy(Rank)
+            ?? throw new ArgumentException($"Antigravity has no model '{family}' with effort '{effort}'. Available: {string.Join(", ", available)}.");
+    }
+
     public static (string? Model, string? Effort) Resolve(string backend, string? model, string? effort,
         Func<string, IReadOnlyCollection<string>>? discover = null, TierMap? tierMap = null)
     {
@@ -214,6 +231,13 @@ public static class ModelSelection
                 : ClaudeModelMap.GetValueOrDefault(key)
                     ?? throw new ArgumentException($"Unsupported model '{key}' for claude-code. Supported: {string.Join(", ", ClaudeModels)}");
             return (claudeModel, Checked(backend, null, effort, []));
+        }
+
+        if (backend == "antigravity")
+        {
+            if (string.IsNullOrEmpty(key)) { throw new ArgumentException("Select a model for Antigravity."); }
+            var level = effort ?? "high";
+            return (AntigravitySlug(key, level, (discover ?? DefaultDiscovery.GetModels)(backend)), level);
         }
 
         // Droid also takes "ultra", which its backend passes as max.

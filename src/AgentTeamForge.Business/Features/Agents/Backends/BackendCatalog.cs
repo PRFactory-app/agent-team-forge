@@ -11,6 +11,7 @@ public sealed class BackendCatalog
     public const string Pi = "pi";
     public const string Cursor = "cursor";
     public const string Droid = "droid";
+    public const string Antigravity = "antigravity";
 
     readonly Dictionary<string, Func<IJobBackend>> _factories = [];
 
@@ -41,6 +42,7 @@ public sealed class BackendCatalog
             catalog.Register(Pi, () => new PiBackend(ToolExecutable.Resolve("pi")));
             catalog.Register(Cursor, () => new CursorCliBackend(ToolExecutable.Resolve("cursor-agent")));
             catalog.Register(Droid, () => new DroidBackend(ToolExecutable.Resolve("droid")));
+            catalog.Register(Antigravity, () => new AntigravityBackend(ToolExecutable.Resolve("agy")));
         }
 
         return catalog;

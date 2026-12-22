@@ -821,7 +821,7 @@ public sealed partial class PRFactoryWorkItems(
             return;
         }
         await FinishAsync(team, item, failed is null || !waitForManaged && lead.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation,
-            failed is { ReasonCode: "agent_rate_limited" } || failed is { ReasonCode: "backend_not_started" or "launch_failed", ResultText.Length: > 0 }
+            failed is { ReasonCode: "agent_rate_limited" } || failed is { ReasonCode: "backend_not_started" or "launch_failed" or "agent_login_required" or "antigravity_error", ResultText.Length: > 0 }
                 ? failed.ReasonCode + ": " + failed.ResultText
                 : failed is { Status: JobStatus.Cancelled, IdempotencyKey: { } key } && key.StartsWith("prf-revive:", StringComparison.Ordinal)
                     ? "agent_gone: the agent exited again after one revive"
@@ -1763,6 +1763,7 @@ public sealed partial class PRFactoryWorkItems(
         PRFactoryAgentType.PiAgent => "pi",
         PRFactoryAgentType.CursorCli => "cursor",
         PRFactoryAgentType.Droid => "droid",
+        PRFactoryAgentType.Antigravity => "antigravity",
         _ => null,
     };
 

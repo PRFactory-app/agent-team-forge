@@ -1155,7 +1155,8 @@ public sealed class DispatchJob : IDisposable
             // A possible surviving child or failed kill stays uncertain, never retried.
             // Once-only, so a concurrent interrupt keeps its live interactive tab.
             active.TerminateOnce(backend => TryTerminate(backend, run.JobId));
-            End(run, JobStatus.NeedsReconciliation, "backend_timeout");
+            // Antigravity has no session to reconcile, so a run past the limit is a failed turn.
+            End(run, claim.Job.Backend == BackendCatalog.Antigravity ? JobStatus.Failed : JobStatus.NeedsReconciliation, "backend_timeout");
         }
         catch (BackendCallException ex)
         {

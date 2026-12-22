@@ -11,7 +11,11 @@ internal static class JsonCliBackend
     const int MaxOutputBytes = 4 * 1024 * 1024;
     const int MaxResultChars = 1024 * 1024;
 
-    internal static IBackendRun Start(string executable, string name, BackendRequest request, IReadOnlyList<string> args)
+    internal static IBackendRun Start(string executable, string name, BackendRequest request, IReadOnlyList<string> args) =>
+        new Run(StartProcess(executable, name, request, args), name, request);
+
+    /// <summary>Starts the CLI with redirected pipes, its own process group and the run's orphan mark.</summary>
+    internal static Process StartProcess(string executable, string name, BackendRequest request, IReadOnlyList<string> args)
     {
         var info = new ProcessStartInfo(executable)
         {
@@ -28,8 +32,7 @@ internal static class JsonCliBackend
         try
         {
             AgentTeamForge.Business.Features.Processes.NonInteractiveProcess.OwnProcessGroup(info);
-            var process = Process.Start(info) ?? throw new BackendNotStartedException($"{name} did not start");
-            return new Run(process, name, request);
+            return Process.Start(info) ?? throw new BackendNotStartedException($"{name} did not start");
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
         {
