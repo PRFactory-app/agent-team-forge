@@ -234,6 +234,27 @@ public sealed class WorkspaceWiringTests
     }
 
     [Fact]
+    public async Task Discovery_document_survives_the_finalize_turn_of_a_managed_team()
+    {
+        var item = PairItem();
+        item.Type = "Discovery";
+        item.Prompt = "Research the idea";
+        item.ContextJson = """{"phase":"discovery","step":"Research"}""";
+        using var h = new ChainHarness(item);
+        await h.TickAsync();
+        h.RunQueued(_ => { }, job => job.Instruction.StartsWith(item.Prompt, StringComparison.Ordinal) ? "# Draft" : "Findings");
+        await h.TickAsync();
+        // The agent does what the last turn asks for and nothing more.
+        Assert.Single(h.RunQueued(_ => { }, job => job.Instruction.Contains("complete, revised document", StringComparison.Ordinal)
+            ? "# Research" : "Nothing to commit."));
+        await h.TickAsync();
+
+        Assert.Empty(h.Server.Failures);
+        var artefact = Assert.Single(JsonElement.Parse(Assert.Single(h.Server.Artefacts)).GetProperty("artefacts").EnumerateArray());
+        Assert.Equal(("research.md", "# Research"), (artefact.GetProperty("fileName").GetString(), artefact.GetProperty("content").GetString()));
+    }
+
+    [Fact]
     public async Task Member_instruction_is_a_role_brief_not_the_phase_prompt()
     {
         using var h = new ChainHarness(PairItem());

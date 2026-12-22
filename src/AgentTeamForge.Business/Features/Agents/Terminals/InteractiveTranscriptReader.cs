@@ -19,7 +19,8 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
     readonly string _codexHome = CodexPaths.Home(environment, Environment.CurrentDirectory);
 
     const int MaxTranscriptBytes = 32 * 1024 * 1024;
-    const int MaxResultChars = 1024 * 1024; // As the headless backends: the reply can be a whole document.
+    const int MaxResultChars = 1024 * 1024; // As the headless backends; DispatchJob keeps less for ordinary jobs.
+    const int MaxErrorChars = 32 * 1024;
 
     internal static string? LocateSession(string home, string sessionId, InteractiveAgentKind kind, bool usage = true)
     {
@@ -549,7 +550,7 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
         if (!Flag(root, "isApiErrorMessage") || !root.TryGetProperty("message", out var message)) { return null; }
         var error = Str(root, "error") ?? Str(message, "error");
         var text = AssistantText(root, InteractiveAgentKind.Claude);
-        if (text is { Length: > MaxResultChars }) { text = text[^MaxResultChars..]; }
+        if (text is { Length: > MaxErrorChars }) { text = text[^MaxErrorChars..]; }
         var login = error is "authentication_failed" or "authentication_error" or "not_logged_in" or "unauthorized" or "invalid_api_key"
             || text?.Contains("Not logged in", StringComparison.OrdinalIgnoreCase) == true;
         var limited = error is "rate_limit" or "rate_limit_error" or "rate_limit_exceeded"

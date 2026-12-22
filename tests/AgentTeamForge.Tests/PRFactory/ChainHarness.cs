@@ -138,7 +138,7 @@ sealed class ChainHarness : IDisposable
     public Task TickAsync() => Adapter().TickAsync(Machine, CancellationToken.None);
 
     /// <summary>Claims queued connector turns and completes each after the agent action (the "backend").</summary>
-    public List<JobRecord> RunQueued(Action<JobRecord> agent)
+    public List<JobRecord> RunQueued(Action<JobRecord> agent, Func<JobRecord, string>? reply = null)
     {
         var ran = new List<JobRecord>();
         while (Store.BeginNextAttempt() is { } claim)
@@ -147,7 +147,7 @@ sealed class ChainHarness : IDisposable
             var run = new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation);
             Store.RecordSession(run, "session-" + job.JobId);
             agent(job);
-            Store.Complete(run, "done: " + job.JobId);
+            Store.Complete(run, reply?.Invoke(job) ?? "done: " + job.JobId);
             ran.Add(job);
         }
         return ran;

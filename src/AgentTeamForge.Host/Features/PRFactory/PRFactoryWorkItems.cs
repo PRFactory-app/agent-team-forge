@@ -1404,6 +1404,9 @@ public sealed partial class PRFactoryWorkItems(
         var instruction = "All team members finished and their commits are now integrated into your branch. "
             + $"Their documents are staged (read-only copies) under {workspace.StagingPath}. Review and test the integrated code, "
             + "choose the canonical phase documents in the ticket folder, and commit every intended change before ending your turn."
+            // The final message of this turn replaces the document that the lead returned in its first turn.
+            + (item.Type == "Discovery" ? " Then return the complete, revised document of this step as your final message, in the format "
+                + "that the original task asks for, also if nothing changed. Return only the document, with no report about this turn." : "")
             + findings;
         var result = JobResult.Fail(JobErrors.DaemonUnhealthy);
         await Guard(item.Id, () =>

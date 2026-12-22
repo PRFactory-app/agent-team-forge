@@ -86,7 +86,7 @@ public sealed class ArtefactTests
     [InlineData("Discovery", "{\"step\":\"Research\"}")]
     public async Task Missing_phase_output_fails_without_an_upload(string type, string context)
     {
-        using var run = new Run(Claim(type, type == "CustomStep" ? "expected.md" : null, context)) { ResultText = "" };
+        using var run = new Run(Claim(type, type == "CustomStep" ? "expected.md" : null, context)) { ResultText = type == "Discovery" ? "" : "Done" };
         run.Write("idea.md", "Old intake output");
         await run.Tick();
         Assert.Empty(run.Payloads);
