@@ -402,10 +402,13 @@ public sealed class DispatchJob : IDisposable
         return new ClaimPause(_claimGate);
     }
 
-    /// <summary>Waits for native interrupts in progress: each writes the outcome of its key to the store.</summary>
+    /// <summary>
+    /// Waits for native interrupts in progress: each writes the outcome of its key to the store.
+    /// The limit keeps the daemon exit below the stop limit of a service manager (2 s), which kills the process.
+    /// </summary>
     public void Dispose()
     {
-        Task.WhenAll(_nativeInterruptDrivers.Values).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
+        Task.WhenAll(_nativeInterruptDrivers.Values).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
         _signal.Dispose();
         _halted.Dispose();
         _claimGate.Dispose();

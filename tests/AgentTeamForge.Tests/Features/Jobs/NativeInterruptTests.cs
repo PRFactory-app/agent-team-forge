@@ -298,9 +298,11 @@ public sealed class NativeInterruptTests
     public async Task Dispose_waits_for_the_outcome_of_a_sent_key(bool codex)
     {
         using var f = await NativeInterruptFixture.Create(codex);
-        f.Control.AfterKey = () => Task.Delay(200);
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Control.AfterKey = () => { sent.SetResult(); return Task.Delay(200); };
         f.Stop.Execute(f.Child);
-        await f.Until(() => f.Control.Escapes == 1);
+        f.Reconcile();
+        await sent.Task.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
         f.Dispatcher.Dispose();
         Assert.Equal("native_interrupt_sent", f.Store.PendingNativeInterrupt(f.Child)!.Phase);
     }
