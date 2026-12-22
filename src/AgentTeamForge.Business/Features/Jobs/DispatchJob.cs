@@ -27,7 +27,7 @@ public sealed class DispatchJob : IDisposable
     readonly ConcurrentDictionary<string, ActiveRun> _running = new();
     readonly ConcurrentDictionary<string, IBackendRun> _reconciledWindows = new();
     readonly ConcurrentDictionary<string, InteractiveBackgroundWait> _nativeBackgroundWaits = new();
-    readonly ConcurrentDictionary<string, byte> _nativeInterruptDrivers = new();
+    readonly ConcurrentDictionary<string, Task> _nativeInterruptDrivers = new();
 
     /// <summary>How long a native Claude turn may wait idle on its own background task (ATF_BACKGROUND_WAIT_MINUTES).</summary>
     internal TimeSpan NativeBackgroundWaitLimit { get; init; } = InteractiveBackgroundWait.DefaultLimit;
@@ -402,8 +402,13 @@ public sealed class DispatchJob : IDisposable
         return new ClaimPause(_claimGate);
     }
 
+    /// <summary>
+    /// Waits for native interrupts in progress: each writes the outcome of its key to the store.
+    /// The limit keeps the daemon exit below the stop limit of a service manager (2 s), which kills the process.
+    /// </summary>
     public void Dispose()
     {
+        Task.WhenAll(_nativeInterruptDrivers.Values).WaitAsync(TimeSpan.FromSeconds(1)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
         _signal.Dispose();
         _halted.Dispose();
         _claimGate.Dispose();
@@ -1322,8 +1327,7 @@ public sealed class DispatchJob : IDisposable
 
     void QueueNativeInterrupt(string jobId, string session, NativeInterruptIntent intent, Func<InteractiveTranscript?> read)
     {
-        if (!_nativeInterruptDrivers.TryAdd(intent.RunId, 0)) { return; }
-        _ = Task.Run(async () =>
+        var driver = new Task<Task>(async () =>
         {
             try { await DriveNativeInterruptAsync(jobId, session, intent, read); }
             catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -1336,6 +1340,7 @@ public sealed class DispatchJob : IDisposable
             }
             finally { _nativeInterruptDrivers.TryRemove(intent.RunId, out _); }
         });
+        if (_nativeInterruptDrivers.TryAdd(intent.RunId, driver.Unwrap())) { driver.Start(TaskScheduler.Default); }
     }
 
     async Task DriveNativeInterruptAsync(string jobId, string session, NativeInterruptIntent intent, Func<InteractiveTranscript?> read)

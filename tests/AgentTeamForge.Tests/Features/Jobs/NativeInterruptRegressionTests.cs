@@ -210,6 +210,7 @@ internal sealed class NativeInterruptFixture : IDisposable
         public int Closes;
         public Func<Task>? BeforeKey { get; set; }
         public Func<Task>? AfterValidation { get; set; }
+        public Func<Task>? AfterKey { get; set; }
         public Task StartAsync(InteractiveLaunch launch, CancellationToken cancellationToken) { Starts++; return Task.CompletedTask; }
         public Task PromptAsync(InteractiveLaunch launch, string prompt, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task InterruptAsync(InteractiveLaunch launch, CancellationToken cancellationToken) => throw new InvalidOperationException("Native turns must use verified key dispatch.");
@@ -219,6 +220,7 @@ internal sealed class NativeInterruptFixture : IDisposable
             if (!targetCurrent()) { return false; }
             if (AfterValidation is not null) { await AfterValidation(); }
             Interlocked.Increment(ref Escapes);
+            if (AfterKey is not null) { await AfterKey(); }
             return true;
         }
         public Task<InteractiveAgentStatus> StatusAsync(InteractiveLaunch launch, CancellationToken cancellationToken) => Task.FromResult(InteractiveAgentStatus.Idle);
