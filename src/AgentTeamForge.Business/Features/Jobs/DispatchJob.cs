@@ -450,8 +450,8 @@ public sealed class DispatchJob : IDisposable
                         log($"recovery: {jobId} remains fenced; its terminal tab is still live");
                         continue;
                     }
-                    if (herdr is null && OrphanedBackendProcess.HasMarkedProcess([run.Correlation],
-                            run.BackendPid is int pid ? [pid] : []))
+                    // Startup already killed the marked processes, but a killed process can take a moment to exit.
+                    if (herdr is null && !await MarkedProcessExitedAsync(run, stopping.Token))
                     {
                         log($"recovery: {jobId} remains fenced; marked process exit is unverified");
                         continue;
@@ -495,6 +495,18 @@ public sealed class DispatchJob : IDisposable
                 admission.Close(HaltReason ?? "daemon_stopping");
             }
         }
+    }
+
+    static async Task<bool> MarkedProcessExitedAsync(RunRecord run, CancellationToken stopping)
+    {
+        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
+        while (OrphanedBackendProcess.HasMarkedProcess([run.Correlation], run.BackendPid is int pid ? [pid] : []))
+        {
+            // Windows has no marker to read, so waiting proves nothing there.
+            if (OperatingSystem.IsWindows() || stopping.IsCancellationRequested || Stopwatch.GetTimestamp() >= deadline) { return false; }
+            await Task.Delay(50, CancellationToken.None);
+        }
+        return true;
     }
 
     /// <summary>

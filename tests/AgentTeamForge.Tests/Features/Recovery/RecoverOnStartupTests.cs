@@ -88,6 +88,30 @@ public sealed class RecoverOnStartupTests
     }
 
     [Fact]
+    public async Task Restart_waits_for_a_killed_process_that_still_exits_and_releases_its_job()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "POSIX process markers");
+        using var f = new JobFixture();
+        var job = f.Submit("exiting");
+        var claim = f.Store.BeginNextAttempt()!;
+        Assert.Equal([job.JobId], new RecoverOnStartup(f.Store).Execute());
+        // Started after the startup kill, so it is alive at the first check and gone a moment later, like a slow exit.
+        var info = new System.Diagnostics.ProcessStartInfo(MarkerVisibleExecutable.Sleep, ["1"]);
+        AgentTeamForge.Business.Features.Agents.Backends.OrphanedBackendProcess.Mark(info, claim.Correlation);
+        using var exiting = System.Diagnostics.Process.Start(info)!;
+        using var dispatcher = new DispatchJob(f.Store, new ScriptedBackend(_ => []), f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        dispatcher.RestoreAfterRestart(f.Store.RestartCandidates());
+        using var lifetime = new CancellationTokenSource();
+        var loop = dispatcher.RunAsync(lifetime.Token);
+        await dispatcher.RestartResolved.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+
+        Assert.Equal("daemon_restart_agent_gone", f.Store.GetJob(job.JobId)!.ReasonCode);
+        Assert.False(f.Store.IsSessionFenced(job.JobId));
+        await lifetime.CancelAsync();
+        await loop;
+    }
+
+    [Fact]
     public async Task Restart_resolution_completes_only_after_unattached_runs_are_failed()
     {
         using var f = new JobFixture();
