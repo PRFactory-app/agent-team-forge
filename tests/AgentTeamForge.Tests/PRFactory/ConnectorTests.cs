@@ -211,6 +211,36 @@ public sealed class ConnectorTests
     }
 
     [Fact]
+    public void Reconnect_keeps_the_mappings_and_options_that_are_not_given_again()
+    {
+        using var dir = new TempStateDir();
+        var state = StateDirectory.Open(dir.Path);
+        var (first, second) = (Guid.NewGuid(), Guid.NewGuid());
+        var other = Directory.CreateDirectory(dir.File("other")).FullName;
+        int Reconnect(Dictionary<string, string> options, params string[] args) =>
+            PRFactoryConnection.Run(state, "connect", options, args, new StringReader("token"));
+        Assert.Equal(0, Reconnect(new() { ["url"] = "https://example.test", ["token-scope"] = "tenant-wide", ["repo-less"] = "false", ["github-user"] = "alice" },
+            "--repo", $"{first:D}={dir.Path}", "--external", $"{first:D}:reviewer"));
+
+        Assert.Equal(0, Reconnect([], "--repo", $"{second:D}={dir.Path}"));
+        var settings = PRFactoryConnection.LoadSettings(state)!;
+        Assert.Equal(("https://example.test", true, false, "alice"), (settings.Url, settings.TenantWideToken, settings.RepoLess, settings.GitHubUser));
+        Assert.Equal([first, second], settings.Repositories.Select(r => r.Id));
+        Assert.Equal(["reviewer"], settings.Repositories[0].ExternalMembers!);
+
+        // A repository given again is changed, not duplicated.
+        Assert.Equal(0, Reconnect([], "--repo", $"{first:D}={other}", "--external", $"{first:D}:tester"));
+        var moved = PRFactoryConnection.LoadSettings(state)!.Repositories.Single(r => r.Id == first);
+        Assert.Equal(other, moved.Directory);
+        Assert.Equal(["tester"], moved.ExternalMembers!);
+
+        // Repository IDs belong to one server.
+        Assert.Equal(0, Reconnect(new() { ["url"] = "https://second.test" }, "--repo", $"{second:D}={dir.Path}"));
+        Assert.Equal(second, Assert.Single(PRFactoryConnection.LoadSettings(state)!.Repositories).Id);
+        Assert.Null(PRFactoryConnection.LoadSettings(state)!.GitHubUser);
+    }
+
+    [Fact]
     public void Token_is_refused_on_the_command_line()
     {
         using var dir = new TempStateDir();

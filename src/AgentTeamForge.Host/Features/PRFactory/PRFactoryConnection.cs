@@ -144,8 +144,9 @@ public static class PRFactoryConnection
             return 64;
         }
         // A credential from `atf login` belongs to the server it was linked with; that server is the default --url.
-        var linked = LoadLink(state) is not null ? LoadSettings(state) : null;
-        if ((options.TryGetValue("url", out var requested) ? requested : linked?.Url) is not { } given || ServerUrl(given) is not { } url)
+        var saved = LoadSettings(state);
+        var linked = LoadLink(state) is not null ? saved : null;
+        if ((options.TryGetValue("url", out var requested) ? requested : saved?.Url) is not { } given || ServerUrl(given) is not { } url)
         {
             Console.Error.WriteLine("error: require an HTTPS --url");
             return 64;
@@ -162,8 +163,10 @@ public static class PRFactoryConnection
         }
         // The linked credential is never sent to another server; it is reused only for the server that issued it.
         var reuse = linked is not null && linked.Url == url;
-        caFile ??= reuse ? linked!.CaFile : null;
-        string? gitHubUser = null;
+        // A reconnect to the same server changes only what is given again. Repository IDs and options of another server do not apply.
+        var kept = saved?.Url == url ? saved : null;
+        caFile ??= kept?.CaFile;
+        var gitHubUser = kept?.GitHubUser;
         if (options.TryGetValue("github-user", out var login))
         {
             if (!PRFactoryPullRequests.IsGitHubLogin(login))
@@ -219,13 +222,15 @@ public static class PRFactoryConnection
             {
                 return InvalidMapping();
             }
-            mappings.Add(new RepositoryMapping(id, path));
+            // The pinned remote and base belong to the checkout, so they survive only when the directory is the same.
+            var known = kept?.Repositories.FirstOrDefault(r => r.Id == id);
+            mappings.Add(known is null ? new(id, path) : known.Directory == path ? known : new(id, path, known.ExternalMembers));
         }
-        // A linked credential covers every repository of the workspace (all repositories, including later ones).
-        var tenantWide = options.GetValueOrDefault("token-scope") == "tenant-wide" || usedLink && !options.ContainsKey("token-scope");
-        var repoLess = options.GetValueOrDefault("repo-less") != "false";
-        if (options.TryGetValue("token-scope", out var scope) && scope is not ("tenant-wide" or "repository")
-            || options.TryGetValue("repo-less", out var enabled) && enabled is not ("true" or "false"))
+        mappings.InsertRange(0, kept?.Repositories.Where(r => mappings.All(m => m.Id != r.Id)).ToArray() ?? []);
+        // `atf login` saved a tenant-wide scope: a linked credential covers every repository of the workspace, including later ones.
+        var tenantWide = options.TryGetValue("token-scope", out var scope) ? scope == "tenant-wide" : kept?.TenantWideToken ?? false;
+        var repoLess = options.TryGetValue("repo-less", out var enabled) ? enabled != "false" : kept?.RepoLess ?? true;
+        if (scope is not (null or "tenant-wide" or "repository") || enabled is not (null or "true" or "false"))
         {
             Console.Error.WriteLine("error: --token-scope tenant-wide|repository and --repo-less true|false");
             return 64;
@@ -244,6 +249,7 @@ public static class PRFactoryConnection
             }
         }
 
+        var renewed = new HashSet<Guid>();
         foreach (var spec in externalSpecs)
         {
             var split = spec.IndexOf(':');
@@ -254,6 +260,8 @@ public static class PRFactoryConnection
             }
 
             var index = mappings.FindIndex(m => m.Id == id);
+            // The members given now replace the kept ones of that repository.
+            if (index >= 0 && renewed.Add(id)) { mappings[index] = mappings[index] with { ExternalMembers = null }; }
             if (index < 0 || mappings[index].ExternalMembers?.Contains(spec[(split + 1)..], StringComparer.Ordinal) == true)
             {
                 return InvalidMapping();
