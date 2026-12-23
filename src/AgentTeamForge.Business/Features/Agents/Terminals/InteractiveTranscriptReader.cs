@@ -514,7 +514,7 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
             }
             var pending = !ended && (backgroundTools.Count > 0 || backgroundTasks.Count > 0);
             if (!markerSeen) { return null; }
-            return new(id, last is { Length: > MaxResultChars } ? last[^MaxResultChars..] : last, progress, completed, pending,
+            return new(id, Capped(last), progress, completed, pending,
                 ApiError: backgroundTools.Count == 0 && backgroundTasks.Count == 0 ? apiError : null, Times: times, Superseded: ended, Incomplete: incomplete)
             {
                 WaitingOnBackground = pending && endedOnBackground,
@@ -525,7 +525,7 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
                 NativeTaskStarted = taskStarted,
                 FollowingInput = followingInput,
                 NativeEndMatched = nativeEndMatched,
-                NativeEndMessage = nativeEndMessage,
+                NativeEndMessage = Capped(nativeEndMessage),
                 NativeEndError = nativeEndError
             };
         }
@@ -634,6 +634,8 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
             return null;
         }
     }
+
+    static string? Capped(string? text) => text is { Length: > MaxResultChars } ? text[^MaxResultChars..] : text;
 
     static void TrackBackgroundTasks(JsonElement root, HashSet<string> tools, HashSet<string> tasks, HashSet<string> knownTasks)
     {
