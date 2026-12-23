@@ -370,7 +370,7 @@ public static class DaemonCommand
             reconcileIdleInteractive: dispatcher.ReconcileIdleInteractive);
         var connectorInteraction = new PRFactoryInteraction(humanWaits, connectorTeams, store, connectorFollowUp.Execute, externalTeam);
         var prfactory = PRFactoryHeartbeat.RunAsync(state, lifetime.Token, log: Log,
-            onConnected: async (client, settings, machineId, ct) =>
+            onConnected: async (client, settings, machineId, intake, ct) =>
             {
                 if (authority?.Server != settings.Url)
                 {
@@ -392,7 +392,7 @@ public static class DaemonCommand
                         sandboxDowngrade: backend => connectorAccept.SandboxDowngrade(backend, null),
                         cancelAndClose: connectorStopAgent.CancelAndClose,
                         pullRequests: new PRFactoryPullRequests(settings.Url, settings.Repositories, settings.GitHubUser, client,
-                            connectorPublications, Log)).TickAsync(machineId, ct);
+                            connectorPublications, Log)).TickAsync(machineId, ct, intake);
                 PRFactoryConnection.PublishJoinTickets(state, connectorTeams, settings.Url, client.Bearer);
             },
             onTokenRejected: ct => authority?.TransportFailureAsync(Guid.Empty, System.Net.HttpStatusCode.Unauthorized, ct) ?? Task.CompletedTask,

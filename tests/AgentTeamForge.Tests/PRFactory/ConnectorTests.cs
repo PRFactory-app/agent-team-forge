@@ -130,6 +130,37 @@ public sealed class ConnectorTests
     }
 
     [Fact]
+    public async Task Active_work_takes_new_work_only_in_the_first_tick_after_a_heartbeat()
+    {
+        using var dir = new TempStateDir();
+        var state = Connected(dir);
+        using var stop = new CancellationTokenSource();
+        var waited = TimeSpan.Zero;
+        var intakes = new List<bool>();
+        await PRFactoryHeartbeat.RunAsync(state, stop.Token,
+            () => new FakeHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/capabilities", StringComparison.Ordinal)
+                ? new HttpResponseMessage(HttpStatusCode.NotFound)
+                : new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"machineId\":\"8ad6f5c0-a4f0-42dc-8c29-59677ea37949\",\"heartbeatIntervalSeconds\":15}", Encoding.UTF8, "application/json")
+                }),
+            (span, _) =>
+            {
+                waited += span;
+                if (waited >= TimeSpan.FromSeconds(30)) { stop.Cancel(); }
+                return Task.CompletedTask;
+            },
+            onConnected: (_, _, _, intake, _) =>
+            {
+                intakes.Add(intake);
+                return Task.CompletedTask;
+            },
+            activeWork: () => true);
+        // Two heartbeats of 15 s with 8 ticks each.
+        Assert.Equal(Enumerable.Range(0, 16).Select(i => i % 8 == 0), intakes);
+    }
+
+    [Fact]
     public async Task Capability_outage_allows_legacy_registration_but_not_cached_gating()
     {
         var clock = new ManualClock();

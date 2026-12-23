@@ -12,7 +12,7 @@ public static class PRFactoryHeartbeat
         Func<HttpMessageHandler>? handlerFactory = null,
         Func<TimeSpan, CancellationToken, Task>? delay = null,
         Action<string>? log = null,
-        Func<PRFactoryClient, PRFactorySettings, Guid, CancellationToken, Task>? onConnected = null,
+        Func<PRFactoryClient, PRFactorySettings, Guid, bool, CancellationToken, Task>? onConnected = null,
         Func<CancellationToken, Task>? onTokenRejected = null, Func<bool>? activeWork = null,
         Func<CancellationToken, Task>? onUnavailable = null)
     {
@@ -104,10 +104,11 @@ public static class PRFactoryHeartbeat
                     failures = 0;
                     if (onConnected is not null)
                     {
-                        await onConnected(client!, settings, machineId!.Value, ct);
+                        await onConnected(client!, settings, machineId!.Value, true, ct);
                     }
 
                     // While teams are active, commands/answers/waits tick every ~2 s between machine heartbeats.
+                    // New work is polled only in the first tick after a heartbeat.
                     var remaining = interval;
                     while (onConnected is not null && activeWork?.Invoke() == true && remaining > FastTick)
                     {
@@ -119,7 +120,7 @@ public static class PRFactoryHeartbeat
                             remaining = TimeSpan.Zero;
                             break;
                         }
-                        await onConnected(client!, settings, machineId!.Value, ct);
+                        await onConnected(client!, settings, machineId!.Value, false, ct);
                     }
                     await delay(remaining, ct);
                 }
