@@ -215,6 +215,36 @@ public sealed class BaseWipHandoverTests
     }
 
     [Fact]
+    public async Task Ticks_without_intake_skip_the_poll_but_still_hold_and_release_a_handover()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var h = new ChainHarness(Work("Implementation"));
+        h.Server.BaseWipSupported = true;
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, ct);
+        var (lead, run) = h.StartOne();
+        var polls = h.Server.PollQueries.Count;
+
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, ct);
+        for (var tick = 0; tick < 7; tick++)
+        {
+            await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, ct, intake: false);
+        }
+        Assert.Equal(polls + 1, h.Server.PollQueries.Count);
+
+        ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
+        h.Server.HandoverRequested = true;
+        h.Server.Commands.Add(new(Guid.NewGuid(), "SendMessage", "lead", "more work"));
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, ct, intake: false);
+        Assert.Empty(h.Server.Acks); // the open request holds the command
+        Assert.Empty(h.Server.Releases);
+
+        Assert.True(h.Store.Complete(run, "done"));
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, ct, intake: false);
+        Assert.Single(h.Server.Releases);
+        Assert.Empty(h.Server.Completions);
+    }
+
+    [Fact]
     public async Task Request_holds_release_while_a_child_has_commits_outside_the_lead()
     {
         var item = new PRFactoryWorkItem

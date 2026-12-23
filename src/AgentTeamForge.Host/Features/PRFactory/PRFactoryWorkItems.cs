@@ -29,7 +29,7 @@ public sealed partial class PRFactoryWorkItems(
     // Reserved lead turn for the post-integration finalization; command turns continue above it.
     const int FinalizeTurn = 1000;
 
-    public async Task TickAsync(Guid? machineId, CancellationToken ct)
+    public async Task TickAsync(Guid? machineId, CancellationToken ct, bool intake = true)
     {
         if (authority is not null)
         {
@@ -71,7 +71,7 @@ public sealed partial class PRFactoryWorkItems(
                 }, ct);
             }
         }
-        if (authority?.IntakeBlocked == true)
+        if (!intake || authority?.IntakeBlocked == true)
         {
             return;
         }

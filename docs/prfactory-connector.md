@@ -256,6 +256,7 @@ One connection works several work items at once, up to the worker token's
 (`maxConcurrentWorkItems`/`activeWorkItems` on poll) and it is reached,
 intake pauses for that tick and `atf prfactory status` shows the last seen limit;
 a 409 at claim also stops claiming for the tick.
+New work is polled once per heartbeat, while active teams are served every 2 s.
 
 ## Human questions during a turn
 
