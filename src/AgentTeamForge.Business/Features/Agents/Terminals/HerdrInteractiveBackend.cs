@@ -684,9 +684,9 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                     backgroundWait = output.WaitingOnBackground;
                     yield return new BackendEvidence.BackgroundWait(output.WaitingOnBackground);
                 }
-                // A working pane or new transcript activity restarts the clock; only an idle wait expires.
+                // A working pane, new transcript activity or a live task process restarts the clock; only an idle wait expires.
                 if (backgroundExpiry.Expired(backgroundWait, status is InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done,
-                    output?.LastActivityAt, DateTimeOffset.UtcNow))
+                    output?.LastActivityAt, DateTimeOffset.UtcNow, output?.BackgroundTasks ?? []))
                 {
                     _backgroundExpired = true;
                     yield return backgroundExpiry.Error();
@@ -861,6 +861,8 @@ internal sealed record InteractiveTranscript(string SessionId, string? Message, 
 {
     /// <summary>The latest assistant record ended the turn while background work is still pending (Claude only).</summary>
     public bool WaitingOnBackground { get; init; }
+    /// <summary>The IDs of the background tasks that have not reported back (Claude only).</summary>
+    public IReadOnlyCollection<string> BackgroundTasks { get; init; } = [];
     public DateTimeOffset? LastActivityAt { get; init; }
     public bool Interrupted { get; init; }
     public DateTimeOffset? InterruptedAt { get; init; }

@@ -1437,7 +1437,7 @@ public sealed class DispatchJob : IDisposable
 
     /// <summary>
     /// The bounded background wait of a native Claude turn, which has no run loop of its own. A native turn holds
-    /// its pane reservation, so only transcript activity restarts the clock. Terminal tabs never expire: their
+    /// its pane reservation, so only transcript activity or a live task process restarts the clock. Terminal tabs never expire: their
     /// ordinary follow-up replaces the tab, which would end a background task that still runs.
     /// </summary>
     BackendEvidence.AgentError? NativeBackgroundWaitExpired(string correlation, InteractiveTranscript? receipt)
@@ -1450,7 +1450,7 @@ public sealed class DispatchJob : IDisposable
         var wait = _nativeBackgroundWaits.GetOrAdd(correlation, _ => new InteractiveBackgroundWait(NativeBackgroundWaitLimit));
         lock (wait)
         {
-            return wait.Expired(waiting: true, idle: true, receipt.LastActivityAt, DateTimeOffset.UtcNow) ? wait.Error() : null;
+            return wait.Expired(waiting: true, idle: true, receipt.LastActivityAt, DateTimeOffset.UtcNow, receipt.BackgroundTasks) ? wait.Error() : null;
         }
     }
 

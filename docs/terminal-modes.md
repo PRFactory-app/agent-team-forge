@@ -82,7 +82,9 @@ until the task reports back. In Herdr, `ATF_BACKGROUND_WAIT_MINUTES` (default
 45; a missing or invalid value uses the default) in the daemon environment
 limits this wait. The clock starts again on each new timestamped transcript
 record and while the pane is busy (a native Claude follow-up has no pane
-status, so only the transcript counts). If the agent stays idle for longer than
+status, so only the transcript counts). On Linux, the clock also starts again
+when the limit passes and the process of the background command still runs, so a
+long test run does not expire. If the agent stays idle for longer than
 the limit, the job fails with `background_wait_expired`. The turn counts as
 ended, so a queued follow-up for that session runs next, in the same pane. The
 background task continues in that pane, and idle close does not close the pane;

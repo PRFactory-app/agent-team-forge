@@ -518,6 +518,7 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
                 ApiError: backgroundTools.Count == 0 && backgroundTasks.Count == 0 ? apiError : null, Times: times, Superseded: ended, Incomplete: incomplete)
             {
                 WaitingOnBackground = pending && endedOnBackground,
+                BackgroundTasks = backgroundTasks,
                 LastActivityAt = lastActivity,
                 Interrupted = interrupted || unqualifiedAbort,
                 InterruptedAt = interruptedAt,

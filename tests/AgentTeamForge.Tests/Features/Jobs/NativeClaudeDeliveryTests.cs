@@ -76,7 +76,7 @@ public sealed class NativeClaudeDeliveryTests
     }
 
     [Fact]
-    public async Task Native_turn_idle_on_a_background_task_past_its_limit_fails_and_releases_the_next_follow_up()
+    public async Task Native_turn_idle_on_a_background_task_expires_only_when_its_process_is_gone_and_releases_the_next_follow_up()
     {
         using var fixture = new JobFixture();
         using var state = new TempStateDir();
@@ -95,18 +95,37 @@ public sealed class NativeClaudeDeliveryTests
         var child = follow.Execute(new FollowUpRequest(parent.JobId, "next", "next")).Job!;
         var claim = fixture.Store.BeginNativeClaudeAttempt(parent.JobId, claudeHome, _ => true)!;
         fixture.Store.RecordNativeClaudePost(child.JobId, claim.Correlation);
+        var task = "b" + Guid.NewGuid().ToString("N");
         // The turn ends on a background build whose task notification never arrives.
         var dir = Directory.CreateDirectory(Path.Combine(claudeHome, "projects", "scratch"));
         File.WriteAllLines(Path.Combine(dir.FullName, "claude-bg.jsonl"),
         [
             $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-bg","message":{"role":"user","content":"next atf-corr:{{{claim.Correlation}}}"}}""",
             """{"type":"assistant","isSidechain":false,"sessionId":"claude-bg","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"run_in_background":true}}]}}""",
-            """{"type":"user","isSidechain":false,"sessionId":"claude-bg","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":"Running in background"}]},"toolUseResult":{"backgroundTaskId":"task-1"}}""",
+            $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-bg","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":"Running in background"}]},"toolUseResult":{"backgroundTaskId":"{{{task}}}"}}""",
             """{"type":"assistant","isSidechain":false,"sessionId":"claude-bg","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"waiting"}]}}""",
         ]);
 
         dispatcher.ReconcileNativeClaude();
         Assert.Equal(JobStatus.Running, fixture.Store.GetJob(child.JobId)!.Status); // The wait starts.
+        if (OperatingSystem.IsLinux())
+        {
+            // The build still runs: a process writes to the output file of the task.
+            var output = Path.Combine(Directory.CreateDirectory(Path.Combine(state.Path, "tasks")).FullName, task + ".output");
+            using var build = System.Diagnostics.Process.Start("/bin/sh", ["-c", $"exec sleep 300 > '{output}'"]);
+            try
+            {
+                await Bounded.Until(() => File.Exists(output), "build started");
+                await Task.Delay(300, TestContext.Current.CancellationToken);
+                dispatcher.ReconcileNativeClaude();
+                Assert.Equal(JobStatus.Running, fixture.Store.GetJob(child.JobId)!.Status);
+            }
+            finally
+            {
+                build.Kill();
+                build.WaitForExit();
+            }
+        }
         await Task.Delay(300, TestContext.Current.CancellationToken);
         dispatcher.ReconcileNativeClaude();
 
