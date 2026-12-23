@@ -522,6 +522,47 @@ public sealed class BaseWipHandoverTests
     }
 
     [Fact]
+    public async Task Permanently_refused_release_finishes_the_phase_without_a_handover()
+    {
+        using var h = new ChainHarness(Work("Implementation"));
+        h.Server.BaseWipSupported = true;
+        h.Server.Refuse = path => path.Contains("/release/", StringComparison.Ordinal) ? System.Net.HttpStatusCode.UnprocessableEntity : null;
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        var (lead, run) = h.StartOne();
+        ChainHarness.Commit(lead.Cwd!, "feature.txt", "work");
+        h.Server.HandoverRequested = true;
+        Assert.True(h.Store.Complete(run, "done"));
+        for (var i = 0; i < 3; i++)
+        {
+            await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        }
+        Assert.Single(h.Server.Completions);
+        Assert.Empty(h.Server.Failures);
+    }
+
+    [Theory]
+    [InlineData("/complete/", System.Net.HttpStatusCode.UnprocessableEntity, 1)]
+    [InlineData("/atf-acceptance", System.Net.HttpStatusCode.Gone, 1)]
+    [InlineData("/complete/|/fail/", System.Net.HttpStatusCode.Gone, 0)] // The failure report is refused too: the team ends locally.
+    public async Task Permanent_refusal_ends_the_team_with_the_reason(string refused, System.Net.HttpStatusCode status, int failures)
+    {
+        using var h = new ChainHarness(Work("Implementation"));
+        await h.Adapter().TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        var (lead, run) = h.StartOne();
+        ChainHarness.Commit(lead.Cwd!, "feature.txt", "work");
+        Assert.True(h.Store.Complete(run, "done"));
+        h.Server.Refuse = path => refused.Split('|').Any(part => path.Contains(part, StringComparison.Ordinal)) ? status : null;
+        for (var i = 0; i < 3; i++)
+        {
+            await h.Adapter().TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        }
+        Assert.Equal("failed", h.Teams.Get(ChainServer.Url, h.Server.Item.Id)!.State);
+        Assert.Equal(failures, h.Server.Failures.Count);
+        Assert.All(h.Server.Failures, failure => Assert.Contains("refused for good", failure, StringComparison.Ordinal));
+        Assert.Contains("refused for good", Assert.Single(h.Logs, l => l.Contains("ends as failed", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Lead_instruction_states_the_primary_path_and_the_job_is_named_after_the_work()
     {
         using var h = new ChainHarness(Work("TicketRefinement"));

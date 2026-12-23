@@ -56,6 +56,8 @@ sealed class ChainServer(PRFactoryWorkItem item)
     public List<JsonElement> Releases { get; } = [];
     public List<JsonElement> RepositoryResults { get; } = [];
     public Action? OnBlobUpload { get; set; }
+    /// <summary>Answers a call to this path with the given status instead of the normal reply.</summary>
+    public Func<string, HttpStatusCode?>? Refuse { get; set; }
 
     public sealed record BlobRequest(string ContentType, byte[] Payload, Dictionary<string, string> Fields, byte[] File);
 
@@ -101,6 +103,10 @@ sealed class ChainServer(PRFactoryWorkItem item)
         lock (this)
         {
             var path = request.RequestUri!.AbsolutePath;
+            if (Refuse?.Invoke(path) is { } refused)
+            {
+                return new HttpResponseMessage(refused) { Content = new StringContent("{\"error\":\"refused for good\"}") };
+            }
             if (path == "/api/worker/capabilities")
             {
                 List<string> listed = [.. MultiRepoSupported ? ["multi-repo-v1"] : BaseWipSupported ? ["base-wip-v1"] : Array.Empty<string>(),

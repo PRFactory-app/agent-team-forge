@@ -166,6 +166,11 @@ public sealed partial class PRFactoryClient
         {
             throw new PRFactoryReleaseRefusedException(await DescribeAsync(response, ct));
         }
+        if (IsPermanentRefusal(response.StatusCode))
+        {
+            // The server can never verify this head, as for the WIP report: the phase finishes without a handover.
+            throw new PRFactoryWipRejectedException((int)response.StatusCode, (await ReadErrorAsync(response, ct)).Detail, Endpoint(response.RequestMessage));
+        }
 
         await EnsureSuccessAsync(response, ct);
         var ack = await response.Content.ReadFromJsonAsync(PRFactoryBaseWipJson.Default.PRFactoryReleaseResponse, ct);
