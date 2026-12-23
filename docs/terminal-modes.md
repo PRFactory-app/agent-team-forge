@@ -84,7 +84,8 @@ limits this wait. The clock starts again on each new timestamped transcript
 record and while the pane is busy (a native Claude follow-up has no pane
 status, so only the transcript counts). On Linux, the clock also starts again
 when the limit passes and the process of the background command still runs, so a
-long test run does not expire. If the agent stays idle for longer than
+long test run does not expire. The turn still ends at the `timeout_s` of the job
+or, without one, after 24 hours. If the agent stays idle for longer than
 the limit, the job fails with `background_wait_expired`. The turn counts as
 ended, so a queued follow-up for that session runs next, in the same pane. The
 background task continues in that pane, and idle close does not close the pane;

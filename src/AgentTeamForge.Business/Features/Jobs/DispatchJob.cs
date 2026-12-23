@@ -1315,7 +1315,7 @@ public sealed class DispatchJob : IDisposable
         if (receipt is not null) { store.RecordNativeClaudeReceipt(attempt.JobId, attempt.Correlation); }
         if (receipt is null || !(receipt.Completed || receipt.Interrupted || receipt.Superseded || receipt.ApiError?.TurnEnded == true))
         {
-            if (NativeBackgroundWaitExpired(attempt.Correlation, receipt) is { } expired)
+            if (NativeBackgroundWaitExpired(attempt.JobId, attempt.Correlation, receipt) is { } expired)
             {
                 // The turn ended on a task that never reported back. The agent stays in its pane, which is
                 // kept out of idle close in case the task still runs; the next follow-up reaches it there.
@@ -1437,15 +1437,23 @@ public sealed class DispatchJob : IDisposable
 
     /// <summary>
     /// The bounded background wait of a native Claude turn, which has no run loop of its own. A native turn holds
-    /// its pane reservation, so only transcript activity or a live task process restarts the clock. Terminal tabs never expire: their
+    /// its pane reservation, so only transcript activity or a live task process restarts the clock, and
+    /// only until the timeout of the job (or the 24 h cap) since the turn started. Terminal tabs never expire: their
     /// ordinary follow-up replaces the tab, which would end a background task that still runs.
     /// </summary>
-    BackendEvidence.AgentError? NativeBackgroundWaitExpired(string correlation, InteractiveTranscript? receipt)
+    BackendEvidence.AgentError? NativeBackgroundWaitExpired(string jobId, string correlation, InteractiveTranscript? receipt)
     {
         if (receipt is not { WaitingOnBackground: true } || TabBackend(backends.Resolve(BackendCatalog.Claude)) is not null)
         {
             _nativeBackgroundWaits.TryRemove(correlation, out _);
             return null;
+        }
+        // No run loop enforces the deadline of a native turn, and a task process can live forever.
+        var runtime = store.GetJob(jobId)?.TimeoutSeconds is int seconds ? TimeSpan.FromSeconds(seconds) : MaxAllowedRuntime;
+        if (store.GetRuns(jobId) is [.., var run] && DateTimeOffset.TryParse(run.StartedAt, out var started) && DateTimeOffset.UtcNow - started >= runtime)
+        {
+            return new(InteractiveBackgroundWait.ExpiredReason,
+                $"The agent ended its turn on a background task that did not report back within the turn limit of {runtime}.", TurnEnded: true);
         }
         var wait = _nativeBackgroundWaits.GetOrAdd(correlation, _ => new InteractiveBackgroundWait(NativeBackgroundWaitLimit));
         lock (wait)
