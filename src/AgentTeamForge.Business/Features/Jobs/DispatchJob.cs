@@ -1832,7 +1832,7 @@ public sealed class DispatchJob : IDisposable
             try { return step(); }
             catch (StorageException ex) when (ex.Failure == StorageFailure.Busy && retry < backoff.Length)
             {
-                log($"database busy; retry {retry + 1}/{backoff.Length}");
+                log($"{ex.Message}; retry {retry + 1}/{backoff.Length}");
                 Thread.Sleep(backoff[retry]);
             }
         }
