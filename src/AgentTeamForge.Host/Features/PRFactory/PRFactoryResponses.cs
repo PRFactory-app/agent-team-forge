@@ -71,9 +71,6 @@ public sealed partial class PRFactoryClient
     [GeneratedRegex(@"\?\S+")]
     private static partial Regex UrlQuery();
 
-    /// <summary>410 and 422 answer the request itself: the same call never succeeds later.</summary>
-    internal static bool IsPermanentRefusal(HttpStatusCode? status) => status is HttpStatusCode.Gone or HttpStatusCode.UnprocessableEntity;
-
     async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken ct)
     {
         if (!response.IsSuccessStatusCode)

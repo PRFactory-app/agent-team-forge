@@ -318,28 +318,6 @@ public sealed partial class PRFactoryWorkItems(
             var item = JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem)!;
             await FinishAsync(team, item, false, $"PRFactory agent-stream rejected with HTTP {(int)ex.StatusCode}", null, ct);
         }
-        catch (HttpRequestException ex) when (PRFactoryClient.IsPermanentRefusal(ex.StatusCode))
-        {
-            await EndRefusedAsync(team, $"PRFactory permanently refused {ex.Message}", ct);
-        }
-    }
-
-    /// <summary>Reports the refusal as the item's failure; when the server refuses that too, or never accepted the item, the team ends here.</summary>
-    async Task EndRefusedAsync(PRFactoryTeamRecord team, string reason, CancellationToken ct)
-    {
-        var id = team.WorkItemId;
-        log?.Invoke($"PRFactory work item {id:D} ends as failed: {reason}");
-        try
-        {
-            var item = JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem)!;
-            await FinishAsync(team, item, false, reason, null, ct);
-        }
-        catch (Exception ex) when (ex is PRFactoryFencedException || ex is HttpRequestException http && PRFactoryClient.IsPermanentRefusal(http.StatusCode))
-        {
-            await Observe(id, "revoked", reason, ct); // Stops owned execution, as a server disposition does.
-            teams.Finish(server, id, "failed");
-            log?.Invoke($"PRFactory work item {id:D} closed locally; the failure was not delivered: {ex.Message}");
-        }
     }
 
     async Task<bool> ConfirmAcceptanceAsync(PRFactoryTeamRecord team, CancellationToken ct)
