@@ -161,7 +161,8 @@ State for claimed PRFactory work items ([PRFactory connector](prfactory-connecto
 
 `PruneJobs` removes `completed`, `failed` and `cancelled` jobs older than the
 cutoff (30 days by default; daily in the daemon and via `atf prune`) in one
-transaction, children before parents. A job with an unread wake row, or with a
+transaction, children before parents. The job's native attempt rows go with it.
+A job with an unread wake row, or with a
 retained descendant, is kept. Matching log files are deleted; worktrees are
 left for manual cleanup.
 

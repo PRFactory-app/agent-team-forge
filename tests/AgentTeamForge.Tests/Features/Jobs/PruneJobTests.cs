@@ -96,6 +96,37 @@ public sealed class PruneJobTests
     }
 
     [Fact]
+    public void Expired_native_attempt_rows_are_pruned_with_their_jobs()
+    {
+        using var f = new JobFixture();
+        var codex = f.Submit("codex");
+        Set(f, codex.JobId, "completed", 40);
+        var parent = f.Submit("claude-parent");
+        Set(f, parent.JobId, "completed", 40, "session-1");
+        var followUp = new FollowUpJob(f.Store, JobFixture.Operator, f.Accept())
+            .Execute(new FollowUpRequest(parent.JobId, "next", "claude-follow-up")).Job!;
+        Set(f, followUp.JobId, "completed", 40, "session-1");
+        using var connection = f.Database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO native_codex_attempts(job_id,thread_id,codex_home,correlation,state,created_at)
+                VALUES ($codex,'thread','/tmp','codex-correlation','settled','now');
+            INSERT INTO native_claude_attempts(job_id,child_job_id,session_id,claude_home,correlation,state,created_at)
+                VALUES ($followUp,$parent,'session-1','/tmp','claude-correlation','settled','now');
+            """;
+        command.Parameters.AddWithValue("$codex", codex.JobId);
+        command.Parameters.AddWithValue("$parent", parent.JobId);
+        command.Parameters.AddWithValue("$followUp", followUp.JobId);
+        command.ExecuteNonQuery();
+
+        var deleted = new PruneJobs(f.Database).Execute(DateTimeOffset.UtcNow.AddDays(-30), false);
+
+        Assert.Equal(3, deleted.Count);
+        command.CommandText = "SELECT (SELECT count(*) FROM native_codex_attempts) + (SELECT count(*) FROM native_claude_attempts)";
+        Assert.Equal(0L, command.ExecuteScalar());
+    }
+
+    [Fact]
     public void Existing_worktree_keeps_job_row_for_later_live_agent_checks()
     {
         using var f = new JobFixture();

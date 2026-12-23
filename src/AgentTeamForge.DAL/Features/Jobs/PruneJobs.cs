@@ -81,7 +81,7 @@ public sealed class PruneJobs(JobDatabase database)
                         questions.Parameters.AddWithValue("$id", id);
                         questions.ExecuteNonQuery();
                     }
-                    foreach (var table in new[] { "wake_jobs", "events", "runs", "dispatch_intents", "jobs" })
+                    foreach (var table in new[] { "native_codex_attempts", "native_claude_attempts", "wake_jobs", "events", "runs", "dispatch_intents", "jobs" })
                     {
                         using var delete = connection.CreateCommand();
                         delete.Transaction = tx;

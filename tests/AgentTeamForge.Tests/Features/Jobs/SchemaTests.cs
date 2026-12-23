@@ -8,6 +8,8 @@ namespace AgentTeamForge.Tests.Features.Jobs;
 
 public sealed class SchemaTests
 {
+    const string UndoV37 = "DROP INDEX events_run; DROP INDEX jobs_parent; DROP INDEX jobs_requested_parent; DROP INDEX native_claude_child; DELETE FROM schema_migrations WHERE version=37; ";
+
     [Fact]
     public void Version_17_connector_rows_survive_wave_two_upgrade()
     {
@@ -23,7 +25,7 @@ public sealed class SchemaTests
         using (var connection = database.OpenConnection())
         {
             using var command = connection.CreateCommand();
-            command.CommandText = """
+            command.CommandText = UndoV37 + """
                 DROP INDEX events_job_seq;
                 ALTER TABLE jobs DROP COLUMN worktree_common_dir;
                 DELETE FROM schema_migrations WHERE version=36;
@@ -94,7 +96,7 @@ public sealed class SchemaTests
         using (var connection = database.OpenConnection())
         {
             using var command = connection.CreateCommand();
-            command.CommandText = "ALTER TABLE jobs DROP COLUMN worktree_common_dir; DELETE FROM schema_migrations WHERE version=36; ALTER TABLE jobs DROP COLUMN requested_parent_job_id; DELETE FROM schema_migrations WHERE version=35; ALTER TABLE lead_sessions DROP COLUMN bridge_pid_namespace; DELETE FROM schema_migrations WHERE version=34; ALTER TABLE lead_sessions DROP COLUMN bridge_pid; ALTER TABLE lead_sessions DROP COLUMN bridge_start_token; DELETE FROM schema_migrations WHERE version=33; ALTER TABLE jobs DROP COLUMN archived_at; DELETE FROM schema_migrations WHERE version=32;";
+            command.CommandText = UndoV37 + "ALTER TABLE jobs DROP COLUMN worktree_common_dir; DELETE FROM schema_migrations WHERE version=36; ALTER TABLE jobs DROP COLUMN requested_parent_job_id; DELETE FROM schema_migrations WHERE version=35; ALTER TABLE lead_sessions DROP COLUMN bridge_pid_namespace; DELETE FROM schema_migrations WHERE version=34; ALTER TABLE lead_sessions DROP COLUMN bridge_pid; ALTER TABLE lead_sessions DROP COLUMN bridge_start_token; DELETE FROM schema_migrations WHERE version=33; ALTER TABLE jobs DROP COLUMN archived_at; DELETE FROM schema_migrations WHERE version=32;";
             command.ExecuteNonQuery();
         }
         var upgraded = JobDatabase.Open(path, TimeSpan.FromSeconds(1));
@@ -124,7 +126,7 @@ public sealed class SchemaTests
         using (var source = fixture.Database.OpenConnection())
         using (var downgrade = source.CreateCommand())
         {
-            downgrade.CommandText = """
+            downgrade.CommandText = UndoV37 + """
                 ALTER TABLE jobs DROP COLUMN worktree_common_dir;
                 DELETE FROM schema_migrations WHERE version=36;
                 ALTER TABLE jobs DROP COLUMN requested_parent_job_id;
@@ -284,7 +286,7 @@ public sealed class SchemaTests
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = """
+            command.CommandText = UndoV37 + """
                 DROP INDEX events_job_seq;
                 ALTER TABLE jobs DROP COLUMN worktree_common_dir;
                 DELETE FROM schema_migrations WHERE version=36;
@@ -403,7 +405,7 @@ public sealed class SchemaTests
         {
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = """
+            command.CommandText = UndoV37 + """
                 DROP INDEX events_job_seq;
                 ALTER TABLE jobs DROP COLUMN worktree_common_dir;
                 DELETE FROM schema_migrations WHERE version=36;
