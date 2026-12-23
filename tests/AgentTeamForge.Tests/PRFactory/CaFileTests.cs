@@ -41,7 +41,7 @@ public sealed class CaFileTests
     }
 
     [Fact]
-    public void Connect_stores_the_absolute_ca_path_and_reconnect_without_it_clears_it()
+    public void Connect_stores_the_absolute_ca_path_and_reconnect_without_it_keeps_it()
     {
         using var dir = new TempStateDir();
         var state = StateDirectory.Open(dir.Path);
@@ -53,12 +53,12 @@ public sealed class CaFileTests
 
         options.Remove("ca-file");
         Assert.Equal(0, PRFactoryConnection.Run(state, "connect", options, [], new StringReader("t")));
-        Assert.Null(PRFactoryConnection.LoadSettings(state)!.CaFile);
+        Assert.Equal(pem, PRFactoryConnection.LoadSettings(state)!.CaFile);
 
         File.WriteAllText(pem, "not a certificate");
         options["ca-file"] = pem;
         Assert.Equal(64, PRFactoryConnection.Run(state, "connect", options, [], new StringReader("t")));
-        Assert.Null(PRFactoryConnection.LoadSettings(state)!.CaFile);
+        Assert.Equal(pem, PRFactoryConnection.LoadSettings(state)!.CaFile);
     }
 
     [Fact]

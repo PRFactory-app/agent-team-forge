@@ -170,6 +170,23 @@ public sealed class InteractiveTranscriptReaderTests
             PiUser("human takes over"), PiAssistant("human reply", "stop")], "interim", false },
     };
 
+    [Fact]
+    public void Native_end_message_keeps_only_the_last_part_of_an_oversized_reply()
+    {
+        using var state = new TempStateDir();
+        Directory.CreateDirectory(Path.Combine(state.Path, "sessions"));
+        File.WriteAllLines(Path.Combine(state.Path, "sessions", "rollout-test-thread.jsonl"),
+        [
+            """{"type":"session_meta","payload":{"id":"thread","source":"cli"}}""",
+            """{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"atf-corr:turn-1"}],"internal_chat_message_metadata_passthrough":{"turn_id":"native-turn"}}}""",
+            $$$"""{"type":"event_msg","payload":{"type":"task_complete","turn_id":"native-turn","last_agent_message":"{{{new string('x', 1024 * 1024)}}}end"}}""",
+        ]);
+        var receipt = InteractiveTranscriptReader.ReadCodexThread(state.Path, "thread", "turn-1")!;
+        Assert.True(receipt.NativeEndMatched);
+        Assert.Equal(1024 * 1024, receipt.NativeEndMessage!.Length);
+        Assert.EndsWith("xend", receipt.NativeEndMessage, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

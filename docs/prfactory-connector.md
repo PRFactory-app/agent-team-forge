@@ -55,7 +55,10 @@ server rejects the token (revoked), run `atf login` again.
    in addition to the system store; name mismatches and expired certificates
    are still rejected. If the file is missing or unreadable when the daemon
    starts, it logs once and the connector stays stopped (no insecure fallback).
-   Reconnecting without `--ca-file` clears it.
+   A new `connect` to the same server changes only what you give again: other
+   repository mappings, external members and options stay. An `--external` option
+   replaces the members of that repository. To remove a mapping or the CA
+   file, run `atf prfactory disconnect` and connect again.
 3. `atf prfactory status` shows the URL, the CA file, mappings, pending join prompts and
    whether the token was rejected. `atf prfactory disconnect` removes the
    settings and token.

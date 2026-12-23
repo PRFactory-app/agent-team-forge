@@ -393,8 +393,8 @@ mode. Follow-ups are not supported. A failed turn has the reason
 the daemon. The daemon must find `agy` on its `PATH`.
 
 An interactive turn that waits on the agent's own background task shows
-`waiting: background_task`. In Herdr, if the agent stays idle on that wait for
-longer than `ATF_BACKGROUND_WAIT_MINUTES` (default 45), the job fails with
+`waiting: background_task`. In Herdr, if the agent stays idle on that wait, with no
+live process of the task (Linux), for longer than `ATF_BACKGROUND_WAIT_MINUTES` (default 45), the job fails with
 `background_wait_expired` and the next queued turn runs
 ([terminal modes](terminal-modes.md#what-interactive-means)).
 

@@ -4,7 +4,7 @@ namespace AgentTeamForge.DAL.Sqlite;
 
 public enum StorageFailure
 {
-    /// <summary>Lock/busy contention; nothing was committed and the caller may retry.</summary>
+    /// <summary>Lock/busy contention, or an existing database that could not be opened; nothing was committed and the caller may retry.</summary>
     Busy,
 
     /// <summary>Database missing, unreadable, or a write failed; nothing is reported as committed.</summary>
@@ -31,7 +31,8 @@ public sealed class StorageException(StorageFailure failure, string message, Exc
         5 or 6 => new StorageException(StorageFailure.Busy, "database busy", ex),
         // SQLITE_CORRUPT and SQLITE_NOTADB: keep SQLite's text so the operator sees what is wrong.
         11 or 26 => new StorageException(StorageFailure.Corrupt, ex.Message, ex),
-        14 when path is not null => new StorageException(StorageFailure.Unavailable,
+        // With the file still in place the open is worth another try; a missing file or directory is not.
+        14 when path is not null => new StorageException(File.Exists(path) ? StorageFailure.Busy : StorageFailure.Unavailable,
             $"database operation failed: {ex.Message} (extended code {ex.SqliteExtendedErrorCode}; database {path}, "
             + (File.Exists(path) ? "file exists" : Directory.Exists(Path.GetDirectoryName(path)) ? "file missing" : "directory missing") + ")", ex),
         _ => new StorageException(StorageFailure.Unavailable, $"database operation failed: {ex.Message}", ex),

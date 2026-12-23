@@ -327,7 +327,7 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
         await RejectLostLeaseAsync(response, id, ct);
         if ((int)response.StatusCode is >= 400 and < 500 and not (408 or 429))
         {
-            var details = await response.Content.ReadAsStringAsync(ct);
+            var details = Mask(await response.Content.ReadAsStringAsync(ct));
             throw new InvalidDataException($"PRFactory rejected artefacts (HTTP {(int)response.StatusCode}): {details[..Math.Min(details.Length, 2000)]}");
         }
         await EnsureSuccessAsync(response, ct);

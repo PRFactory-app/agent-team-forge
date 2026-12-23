@@ -93,6 +93,35 @@ public sealed class DispatchFaultTests
         Assert.Equal(JobErrors.DaemonUnhealthy, f.Accept().Execute(new SubmitJobRequest("k2", "x", null, false)).Error);
     }
 
+    [Fact]
+    public async Task Database_that_cannot_be_opened_for_a_moment_does_not_stop_dispatch()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() || Environment.UserName == "root", "needs file modes that refuse the open");
+        using var f = new JobFixture();
+        var job = f.Submit("k1");
+        var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var dispatcher = new DispatchJob(f.Store, new ScriptedBackend(r => [new BackendEvidence.Result(r.Correlation, "done")]), f.Limits,
+            DurabilityCheckpoints.None, f.Admission, logs.Enqueue);
+        using var lifetime = new CancellationTokenSource(Bounded.ScenarioDeadline);
+        var mode = File.GetUnixFileMode(f.DatabasePath);
+        File.SetUnixFileMode(f.DatabasePath, UnixFileMode.None); // SQLite error 14 with the file in place.
+        var dispatching = dispatcher.RunAsync(lifetime.Token);
+        try
+        {
+            await Bounded.Until(() => dispatcher.Halted || logs.Any(l => l.StartsWith("dispatch claim failed", StringComparison.Ordinal))
+                && logs.Any(l => l.StartsWith("queue sweep failed", StringComparison.Ordinal)), "both polls failed");
+            File.SetUnixFileMode(f.DatabasePath, mode);
+            Assert.Null(dispatcher.HaltReason);
+            await Bounded.Until(() => f.Store.GetJob(job.JobId)!.Status == JobStatus.Completed, "job completed after the failure");
+        }
+        finally
+        {
+            File.SetUnixFileMode(f.DatabasePath, mode);
+            await lifetime.CancelAsync();
+            await dispatching;
+        }
+    }
+
     [Theory]
     [InlineData(BackendCatalog.Fake, JobStatus.NeedsReconciliation)]
     [InlineData(BackendCatalog.Antigravity, JobStatus.Failed)] // No session to reconcile: the PRFactory step must not wait.

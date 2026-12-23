@@ -20,9 +20,10 @@ internal sealed class InteractiveBackgroundWait(TimeSpan limit)
 
     /// <summary>
     /// True when the agent waited on a background task without transcript activity, and with an idle
-    /// terminal, for longer than the limit. Any activity or a busy terminal restarts the clock.
+    /// terminal, for longer than the limit. Any activity, a busy terminal or a task whose process still
+    /// runs restarts the clock.
     /// </summary>
-    public bool Expired(bool waiting, bool idle, DateTimeOffset? activity, DateTimeOffset now)
+    public bool Expired(bool waiting, bool idle, DateTimeOffset? activity, DateTimeOffset now, IReadOnlyCollection<string> tasks)
     {
         if (!waiting || !idle || activity != _activity || _quietSince is null)
         {
@@ -30,7 +31,30 @@ internal sealed class InteractiveBackgroundWait(TimeSpan limit)
             _quietSince = waiting && idle ? now : null;
             return false;
         }
-        return now - _quietSince >= limit;
+        if (now - _quietSince < limit) { return false; }
+        if (!TaskRuns(tasks)) { return true; }
+        _quietSince = now;
+        return false;
+    }
+
+    /// <summary>
+    /// Claude sends the output of background command <c>ID</c> to <c>.../tasks/ID.output</c>, so a process with that file as its
+    /// standard output is the live task. Linux only; elsewhere, and for a background agent, there is no such proof.
+    /// </summary>
+    static bool TaskRuns(IReadOnlyCollection<string> tasks)
+    {
+        if (!OperatingSystem.IsLinux() || tasks.Count == 0) { return false; }
+        foreach (var directory in Directory.EnumerateDirectories("/proc"))
+        {
+            if (!int.TryParse(Path.GetFileName(directory), out _)) { continue; }
+            try
+            {
+                if (new FileInfo($"{directory}/fd/1").LinkTarget is { } output
+                    && tasks.Any(id => output.EndsWith($"/tasks/{id}.output", StringComparison.Ordinal))) { return true; }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // Exited, or not ours.
+        }
+        return false;
     }
 
     // The agent ended its turn, so the failure carries turn_ended and a queued follow-up can run.

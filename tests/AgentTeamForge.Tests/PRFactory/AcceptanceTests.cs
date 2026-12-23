@@ -237,6 +237,24 @@ public sealed class AcceptanceTests
     }
 
     [Fact]
+    public async Task Refused_upload_never_repeats_the_lease_or_the_bearer_token()
+    {
+        var lease = Guid.NewGuid();
+        var client = new PRFactoryClient(PRFactoryClient.CreateHttpClient(ServerUrl, "fake-token",
+            new FakeHandler(_ => Error(HttpStatusCode.BadRequest, $"{{\"error\":\"bad_document lease {lease:D} Bearer fake-token\"}}"))));
+        client.Protect(lease);
+        var artefacts = await Assert.ThrowsAsync<InvalidDataException>(() => client.UploadArtefactPayloadAsync(Guid.NewGuid(), "{}", CancellationToken.None));
+        var attachment = await Assert.ThrowsAsync<InvalidDataException>(() => client.UploadAttachmentAsync(Guid.NewGuid(),
+            new("key", "text/plain", [1]), CancellationToken.None));
+        foreach (var message in new[] { artefacts.Message, attachment.Message })
+        {
+            Assert.Contains("bad_document", message, StringComparison.Ordinal);
+            Assert.DoesNotContain(lease.ToString("D"), message, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("fake-token", message, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
     public async Task Status_masks_a_reason_that_an_older_version_stored()
     {
         using var dir = new TempStateDir();
