@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/d80740ff-4354-414d-9f49-ef16c5bbfbd1
 
 See the lead start an agent in Herdr and get its result back.
 
-**Free forever.** Need tickets, shared workflows and teamwork? [PRFactory](https://app.prfactory.dev) is the optional paid companion.
+**Free forever.** [PRFactory](https://prfactory.dev) is the optional companion for teams: tickets, shared workflows and status per acceptance criterion. Try it free with 5 tickets a month; a paid plan covers real projects.
 
 ![AgentTeamForge web console: one lead session with its agents running, queued, finished and needing attention](docs/images/web-console.png)
 
@@ -121,7 +121,8 @@ https://github.com/user-attachments/assets/f6d3ff0b-b2ca-43ad-a7ee-ab781a966ac4
 ## PRFactory: tickets, workflows and teamwork
 
 AgentTeamForge is free forever and works fully on its own.
-[PRFactory](https://app.prfactory.dev) is the optional paid companion that adds:
+[PRFactory](https://prfactory.dev) is the optional companion for teams. Try it
+free with 5 tickets a month; a paid plan covers real projects. It adds:
 
 - **Ticket management:** tickets your agent team picks up, with results posted
   back to the ticket.
