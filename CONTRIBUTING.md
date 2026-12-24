@@ -124,6 +124,7 @@ src/
   AgentTeamForge.DAL/        SQLite schema, migrations, persistence
   AgentTeamForge.Tests/      unit and scenario tests
 extensions/pi-wake/          Pi extension for native wake notices
+skills/                      general method skills, installable as a Claude Code plugin
 scripts/                     verify, demo and release scripts
 install.sh                   release installer
 docs/                        user docs, architecture, data model, ADRs
@@ -179,6 +180,7 @@ Report failures honestly.
 | [Install](docs/install.md) | Install, upgrade, uninstall, login autostart. |
 | [Usage](docs/usage.md) | Setup, MCP tools, CLI, wake, external members, state and pruning. |
 | [Launch modes](docs/terminal-modes.md) | Interactive vs headless; Herdr, Windows Terminal, macOS. |
+| [Skills](skills/README.md) | General method skills: phases, order and install. |
 | [Web console](docs/web-console.md) | Operator console, model tiers, security. |
 | [Migrating from win-agent-teams](docs/migrating-from-win-agent-teams.md) | Tool-by-tool mapping and parity gaps. |
 | [PRFactory connector](docs/prfactory-connector.md) | Opt-in connector to PRFactory. |

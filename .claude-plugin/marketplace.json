@@ -1,0 +1,16 @@
+{
+  "name": "agent-team-forge",
+  "description": "Method skills from the AgentTeamForge project, for work with coding agents.",
+  "owner": {
+    "name": "PRFactory-app",
+    "url": "https://github.com/PRFactory-app"
+  },
+  "plugins": [
+    {
+      "name": "atf-method",
+      "description": "Skills for requirements, plans, test plans, independent review and visual QA.",
+      "category": "development",
+      "source": "./skills"
+    }
+  ]
+}
