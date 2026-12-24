@@ -172,6 +172,18 @@ Human contributors follow the same shape: a branch per change, `verify.sh`
 green, and for runtime changes, one run of the published binary before merge.
 Report failures honestly.
 
+## Licence of contributions
+
+When you open a pull request, you agree that:
+
+- your contribution is licensed under the licence of this repository,
+  FSL-1.1-MIT (see [LICENSE](LICENSE));
+- you have the right to submit it under that licence.
+
+This is the "inbound=outbound" rule in
+[GitHub's Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#6-contributions-under-repository-license).
+You do not have to sign a separate document or add a sign-off line.
+
 ## Documentation map
 
 | Document | Contents |
