@@ -1359,11 +1359,12 @@ public sealed partial class PRFactoryWorkItems(
         var startFrom = projectInit && item.StartFromBranch == publish && item.StartCommitSha is null ? null : item.StartFromBranch;
         return await workspaces.PrepareAsync(new WorkspaceRequest(key, root, item.RepositoryId.Value.ToString("D"), repo.Directory,
             repo.Remote ?? await TeamWorkspace.OriginAsync(repo.Directory),
-            item.BaseSnapshot?.Branch ?? repo.BaseBranch ?? await TeamWorkspace.DefaultBranchAsync(repo.Directory),
+            item.BaseSnapshot?.Branch ?? item.BaseBranch ?? repo.BaseBranch ?? await TeamWorkspace.DefaultBranchAsync(repo.Directory),
             publish, item.ReadOnly, names, PriorBranch: item.Continuation?.Branch,
             PriorSha: item.Continuation?.CommitSha, StartFromBranch: startFrom,
             StartCommitSha: item.StartCommitSha, ProjectInit: projectInit,
-            ExpectedBaseSha: item.BaseSnapshot?.CommitSha, ExactWipTip: baseWip));
+            ExpectedBaseSha: item.BaseSnapshot?.CommitSha, ExactWipTip: baseWip,
+            BaseFromItem: item.BaseSnapshot is null && item.BaseBranch is not null));
     }
 
     /// <summary>Children are quiescent and succeeded: integrate their commits, stage their documents, then one lead pass.</summary>

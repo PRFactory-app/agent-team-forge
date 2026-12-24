@@ -6,7 +6,8 @@ namespace AgentTeamForge.Business.Features.Jobs;
 public sealed record WorkspaceRequest(string Key, string OwnedRoot, string? RepositoryId, string? RepositoryPath,
     string? Remote, string? BaseBranch, string? PublishBranch, bool ReadOnly, string[] Members,
     string? PriorBranch = null, string? PriorSha = null, string? StartFromBranch = null,
-    string? StartCommitSha = null, bool ProjectInit = false, string? ExpectedBaseSha = null, bool ExactWipTip = false);
+    string? StartCommitSha = null, bool ProjectInit = false, string? ExpectedBaseSha = null, bool ExactWipTip = false,
+    bool BaseFromItem = false);
 
 /// <summary>One daemon owns these operations. Call only while lead and children are quiescent.</summary>
 public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
@@ -88,7 +89,17 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
                 var repo = request.RepositoryPath ?? throw new InvalidOperationException("Repository mapping missing.");
                 await ValidateRemote(repo, request.Remote);
                 selected = request.BaseBranch ?? throw new InvalidOperationException("Base branch missing.");
-                baseSha = await Fetch(repo, selected, request.ExpectedBaseSha);
+                try { baseSha = await Fetch(repo, selected, request.ExpectedBaseSha); }
+                catch (InvalidOperationException) when (request.BaseFromItem)
+                {
+                    // Empty output means the remote answered and has no such branch; null means it did not answer.
+                    if (await JobWorktree.GitAsync(repo, GitTimeout, CancellationToken.None,
+                        "ls-remote", "--heads", "origin", "refs/heads/" + selected) == "")
+                    {
+                        throw new InvalidOperationException($"Base branch '{selected}' does not exist in the remote repository.");
+                    }
+                    throw;
+                }
                 start = baseSha;
                 if (request.PriorBranch is not null)
                 {

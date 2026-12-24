@@ -90,6 +90,35 @@ public sealed class WorkspaceWiringTests
     }
 
     [Fact]
+    public async Task Item_base_branch_wins_over_the_mapping_and_starts_the_step()
+    {
+        using var h = new ChainHarness(Item("Planning")) { MappingBaseBranch = "main" };
+        ChainHarness.Git(h.Repo, "checkout", "-b", "m5-mcp");
+        var head = ChainHarness.Commit(h.Repo, "epic.txt", "epic base");
+        ChainHarness.Git(h.Repo, "push", "origin", "m5-mcp");
+        h.Server.Item.BaseBranch = "m5-mcp";
+
+        await h.TickAsync();
+
+        var workspace = h.Workspaces.Get($"{ChainServer.Url}|{h.Server.Item.Id:D}")!;
+        Assert.Equal(head, workspace.BaseSha);
+        Assert.Equal(head, workspace.StartingSha);
+    }
+
+    [Fact]
+    public async Task Missing_item_base_branch_is_named_and_starts_no_job()
+    {
+        using var h = new ChainHarness(Item("Planning"));
+        h.Server.Item.BaseBranch = "no-such-branch";
+
+        await h.TickAsync();
+
+        var failure = JsonElement.Parse(Assert.Single(h.Server.Failures)).GetProperty("errorMessage").GetString();
+        Assert.Contains("Base branch 'no-such-branch' does not exist", failure);
+        Assert.Empty(h.Store.ListJobs("prfactory", "connector", 10));
+    }
+
+    [Fact]
     public async Task Legacy_project_init_claim_resumes_its_publish_branch_without_a_start_sha()
     {
         var item = Item("Implementation");
@@ -114,16 +143,19 @@ public sealed class WorkspaceWiringTests
         const string json = """
             {"startFromBranch":"handover","startCommitSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
              "continuation":{"branch":"implementation","commitSha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
-             "baseSnapshot":{"branch":"main","commitSha":"cccccccccccccccccccccccccccccccccccccccc"}}
+             "baseSnapshot":{"branch":"main","commitSha":"cccccccccccccccccccccccccccccccccccccccc"},
+             "baseBranch":"m5-mcp"}
             """;
         var claim = JsonSerializer.Deserialize(json, PRFactoryWorkItemJson.Default.PRFactoryWorkItem)!;
         Assert.Equal(new PRFactoryWorkspaceRevision("implementation", new string('b', 40)), claim.Continuation);
         Assert.Equal(new PRFactoryWorkspaceRevision("main", new string('c', 40)), claim.BaseSnapshot);
         Assert.Equal(new string('a', 40), claim.StartCommitSha);
+        Assert.Equal("m5-mcp", claim.BaseBranch);
         var legacy = JsonSerializer.Deserialize("{}", PRFactoryWorkItemJson.Default.PRFactoryWorkItem)!;
         Assert.Null(legacy.Continuation);
         Assert.Null(legacy.BaseSnapshot);
         Assert.Null(legacy.StartCommitSha);
+        Assert.Null(legacy.BaseBranch);
     }
 
     static PRFactoryWorkItem Item(string phase) => new()

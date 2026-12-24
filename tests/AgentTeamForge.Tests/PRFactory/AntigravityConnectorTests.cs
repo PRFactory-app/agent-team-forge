@@ -136,5 +136,6 @@ public sealed class AntigravityConnectorTests : IDisposable
         Assert.Contains(h.Server.PollQueries, q => q.Contains("repositoryIds=", StringComparison.Ordinal));
         Assert.Contains(h.Server.PollQueries, q => !q.Contains("repositoryIds=", StringComparison.Ordinal));
         Assert.All(h.Server.PollQueries, q => Assert.Contains("capabilities=antigravity-v1", q, StringComparison.Ordinal));
+        Assert.All(h.Server.PollQueries, q => Assert.Contains("capabilities=base-branch-v1", q, StringComparison.Ordinal));
     }
 }
