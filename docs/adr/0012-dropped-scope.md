@@ -25,9 +25,12 @@ a defect. Reopening one needs a new ADR.
 | Performance evidence and runbooks | F26 | Measure when a real problem appears. |
 | Attaching to arbitrary already-running Desktop sessions | — | Only ATF-launched agents and explicit external members (join ticket) are supported. |
 
-**Open owner decision (not dropped):** license. The repository has no
-`LICENSE` file yet, and release bundles copy one only if present. Third-party
-notices follow once the license is chosen.
+**License (decided 2026-12-24):** the owner selected FSL-1.1-MIT (Functional
+Source License, version 1.1, MIT future license) for the full repository,
+skills included. The licensor is PRFactory. The text is in
+[`LICENSE`](../../LICENSE), and release bundles copy that file. FSL is a
+source-available license, not an OSI open source license. Third-party notices
+are still to do.
 
 ## Consequences
 

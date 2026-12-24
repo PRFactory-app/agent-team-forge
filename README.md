@@ -169,6 +169,30 @@ free with 5 tickets a month; a paid plan covers real projects. It adds:
 
 The connector is opt-in and off until you run `atf prfactory connect`.
 
+## Licence
+
+AgentTeamForge and its skills are source-available under
+[FSL-1.1-MIT](LICENSE), the Functional Source License with MIT as the future
+licence. It is not an OSI open source licence.
+
+- **What you may do:** use, copy, modify and redistribute the software for any
+  "Permitted Purpose". This includes internal use, non-commercial education and
+  non-commercial research.
+- **The one limit on purpose:** a "Competing Use" is not permitted. The licence says:
+
+  > A Competing Use means making the Software available to others in a commercial
+  > product or service that:
+  >
+  > 1. substitutes for the Software;
+  > 2. substitutes for any other product or service we offer using the Software
+  >    that exists as of the date we make the Software available; or
+  > 3. offers the same or substantially similar functionality as the Software.
+
+- **Later:** each version is also available under the MIT license from the second
+  anniversary of the date on which we make that version available.
+
+This is a summary. The [LICENSE](LICENSE) file has the full terms.
+
 ## Learn more
 
 - [Usage guide](docs/usage.md) and [install, upgrade, uninstall](docs/install.md)
