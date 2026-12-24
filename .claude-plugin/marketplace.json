@@ -9,6 +9,7 @@
     {
       "name": "atf-method",
       "description": "Skills for requirements, plans, test plans, independent review and visual QA.",
+      "license": "FSL-1.1-MIT",
       "category": "development",
       "source": "./skills"
     }

@@ -67,7 +67,9 @@ this repository is a longer version of visual QA for AgentTeamForge leads.
 
 ## Licence
 
-**Licence: not decided yet; see the repository root.**
+The skills use the licence of the repository, FSL-1.1-MIT. It is a
+source-available licence. See the
+[licence text](https://github.com/PRFactory-app/agent-team-forge/blob/main/LICENSE).
 
 ## PRFactory
 

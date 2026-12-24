@@ -7,6 +7,7 @@
   },
   "homepage": "https://github.com/PRFactory-app/agent-team-forge/tree/main/skills",
   "repository": "https://github.com/PRFactory-app/agent-team-forge",
+  "license": "FSL-1.1-MIT",
   "keywords": ["requirements", "planning", "code-review", "testing", "visual-qa"],
   "skills": [
     "./atf-start",
