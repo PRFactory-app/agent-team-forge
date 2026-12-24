@@ -97,6 +97,7 @@ sealed class ChainHarness : IDisposable
     bool ExecutionStopped(string id) => Store.GetJob(id)?.Status is { } status
         && (status is not (JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation)
             || status == JobStatus.NeedsReconciliation && Reconcile != ReconcileStop.Refused);
+    public string? MappingBaseBranch { get; set; }
     public AccountAdmission? Accounts { get; set; }
     public string[]? ExternalMembers { get; set; }
     public bool AllowRepoLess { get; set; }
@@ -124,8 +125,8 @@ sealed class ChainHarness : IDisposable
     public PRFactoryWorkItems Adapter(bool baseWip = false, Func<SubmitJobRequest, JobResult>? submit = null,
         Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null) => new(ChainServer.Url,
         Server.Item.RepositoryId is { } repositoryId
-            ? SecondaryId is { } secondary ? [new RepositoryMapping(repositoryId, Repo, ExternalMembers), new RepositoryMapping(secondary, SecondaryRepo!)]
-                : [new RepositoryMapping(repositoryId, Repo, ExternalMembers)] : [], Teams, client ?? Server.Client(),
+            ? SecondaryId is { } secondary ? [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch), new RepositoryMapping(secondary, SecondaryRepo!)]
+                : [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch)] : [], Teams, client ?? Server.Client(),
         submit ?? Accept.Execute, Store.GetJob, () => { }, log: Logs.Add, externalTeam: External, stopJob: Stop.Execute, followUp: FollowUp.Execute,
         authority: Authority, workspaces: new PRFactoryWorkspace(Workspaces), workspaceRoot: WorkspaceRoot, accounts: Accounts,
         publications: new PRFactoryPublicationStore(Database),

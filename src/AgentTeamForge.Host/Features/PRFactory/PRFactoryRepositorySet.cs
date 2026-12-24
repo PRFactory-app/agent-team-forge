@@ -235,7 +235,7 @@ public sealed class PRFactoryRepositorySet(PRFactoryRepositorySetStore store, PR
             {
                 throw new InvalidOperationException("Repository mappings alias the same remote.");
             }
-            var branch = (id == primary ? item.BaseSnapshot?.Branch : null)
+            var branch = (id == primary ? item.BaseSnapshot?.Branch ?? item.BaseBranch : null)
                 ?? mapping.BaseBranch ?? defaultBranch ?? await TeamWorkspace.DefaultBranchAsync(path);
             _ = await TeamWorkspace.Git(path, "check-ref-format", "refs/heads/" + branch);
             result.Add(new(id.ToString("D"), name is { Length: > 0 } ? name : id.ToString("D"),

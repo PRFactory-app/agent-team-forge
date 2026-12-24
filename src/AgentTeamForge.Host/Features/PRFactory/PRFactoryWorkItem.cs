@@ -35,6 +35,7 @@ public sealed class PRFactoryWorkItem
     public string? DispositionReason { get; set; }
     public PRFactoryWorkspaceRevision? Continuation { get; set; }
     public PRFactoryWorkspaceRevision? BaseSnapshot { get; set; }
+    public string? BaseBranch { get; set; }
     // base-wip-v1: approved plan basis for this repository; a moved base requires server checkpoint.
     public string? PlanBasisCommitSha { get; set; }
     public string? PublishBranch { get; set; }

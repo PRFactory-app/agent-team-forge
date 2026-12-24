@@ -140,6 +140,11 @@ public sealed class MultiRepositoryTests
         var entries = await PRFactoryRepositorySet.ParseAsync(item,
             [new RepositoryMapping(item.RepositoryId!.Value, h.Repo), new RepositoryMapping(secondaryId, h.SecondaryRepo!)], "key");
         Assert.Equal(2, entries.Length);
+        // The item's base branch applies to the primary repository only.
+        item.BaseBranch = "m5-mcp";
+        var based = await PRFactoryRepositorySet.ParseAsync(item,
+            [new RepositoryMapping(item.RepositoryId!.Value, h.Repo), new RepositoryMapping(secondaryId, h.SecondaryRepo!)], "key");
+        Assert.Equal(["m5-mcp", "main"], based.Select(e => e.BaseBranch));
     }
 
     [Fact]

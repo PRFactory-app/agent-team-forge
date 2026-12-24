@@ -166,6 +166,17 @@ names Antigravity only to a worker that sends this token.
   panes. It has no ATF tools and no follow-ups, so it cannot lead a team with
   managed members in a writable repository.
 
+## Base branch (`base-branch-v1`)
+
+Registration and every poll send `base-branch-v1`. PRFactory gives an item that
+has a base branch only to a worker that sends this token.
+
+- **Order.** For the primary repository, ATF uses the recorded base snapshot,
+  then the item's `baseBranch`, then the mapping's `baseBranch`, then remote HEAD.
+  Secondary repositories do not use the item's value.
+- **Missing branch.** If the remote has no branch with the item's `baseBranch`,
+  the step fails and the text names the branch.
+
 ## Disconnects and restarts
 
 ATF owns accepted work, logs and pending uploads in SQLite and files. Losing
@@ -218,7 +229,8 @@ the worker token are removed from server text.
 Every claim gets an owned checkout set under `<state>/prfactory-workspaces`,
 created from the fetched base, never from the user's working copy. The mapping's
 `remote` pins origin; a claimed base snapshot pins the base branch and SHA,
-otherwise the mapping's `baseBranch` or remote HEAD selects the base. A claimed
+otherwise the item's `baseBranch`, the mapping's `baseBranch` or remote HEAD
+selects the base, in this order. A claimed
 continuation takes its exact recorded commit before a `StartFromBranch` handover.
 ProjectInit resumes its existing `init/<KEY>` branch. A handover without an
 authoritative start SHA fails visibly. Remote, base, start SHA, internal and
@@ -269,7 +281,7 @@ resumed and streamed; ATF maps their internal statuses to PRFactory's coarse
 lifecycle values.
 
 Registration advertises `authority-disposition-v1`, `remote-publication-v1`,
-`workspace-continuity-v1`, `blob-attachments-v1`, `base-wip-v1`, `multi-repo-v1` and `pull-request-v1`.
+`workspace-continuity-v1`, `blob-attachments-v1`, `base-wip-v1`, `multi-repo-v1`, `pull-request-v1` and `base-branch-v1`.
 Not advertised yet: `human-wait-v1` (needs the server's `questionId` wire), readiness probes,
 external-member human waits and `hostingDecisionWrite`.
 
