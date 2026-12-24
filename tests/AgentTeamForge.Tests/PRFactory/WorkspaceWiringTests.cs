@@ -110,6 +110,8 @@ public sealed class WorkspaceWiringTests
     {
         using var h = new ChainHarness(Item("Planning"));
         h.Server.Item.BaseBranch = "no-such-branch";
+        // ls-remote matches this ref too, because it ends with the requested ref.
+        ChainHarness.Git(h.Repo, "push", "origin", "main:refs/heads/archive/refs/heads/no-such-branch");
 
         await h.TickAsync();
 

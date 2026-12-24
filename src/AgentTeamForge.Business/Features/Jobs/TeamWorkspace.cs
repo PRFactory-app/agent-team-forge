@@ -89,17 +89,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
                 var repo = request.RepositoryPath ?? throw new InvalidOperationException("Repository mapping missing.");
                 await ValidateRemote(repo, request.Remote);
                 selected = request.BaseBranch ?? throw new InvalidOperationException("Base branch missing.");
-                try { baseSha = await Fetch(repo, selected, request.ExpectedBaseSha); }
-                catch (InvalidOperationException) when (request.BaseFromItem)
-                {
-                    // Empty output means the remote answered and has no such branch; null means it did not answer.
-                    if (await JobWorktree.GitAsync(repo, GitTimeout, CancellationToken.None,
-                        "ls-remote", "--heads", "origin", "refs/heads/" + selected) == "")
-                    {
-                        throw new InvalidOperationException($"Base branch '{selected}' does not exist in the remote repository.");
-                    }
-                    throw;
-                }
+                baseSha = await Fetch(repo, selected, request.ExpectedBaseSha, request.BaseFromItem);
                 start = baseSha;
                 if (request.PriorBranch is not null)
                 {
@@ -191,7 +181,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
         return fetched;
     }
 
-    static async Task<string> Fetch(string repo, string branch, string? expected = null)
+    static async Task<string> Fetch(string repo, string branch, string? expected = null, bool nameMissing = false)
     {
         await CheckBranch(repo, branch);
         if (expected is not null && !JobWorktree.IsCommitSha(expected))
@@ -204,7 +194,18 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
         string? tip = null;
         try
         {
-            await Git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch + ":" + fetchedRef);
+            try { await Git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch + ":" + fetchedRef); }
+            catch (InvalidOperationException) when (nameMissing)
+            {
+                // ls-remote also matches a ref that only ends with the name. Null means the remote did not answer.
+                var name = "refs/heads/" + branch;
+                var rows = await JobWorktree.GitAsync(repo, GitTimeout, CancellationToken.None, "ls-remote", "--heads", "origin", name);
+                if (rows is not null && !rows.Split('\n').Any(row => row.Split('\t')[^1] == name))
+                {
+                    throw new InvalidOperationException($"Base branch '{branch}' does not exist in the remote repository.");
+                }
+                throw;
+            }
             tip = await Git(repo, "rev-parse", "--verify", fetchedRef + "^{commit}");
         }
         catch (InvalidOperationException) when (expected is not null) { }
