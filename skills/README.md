@@ -65,6 +65,10 @@ it, the skill gives you a prompt to paste in the other tool.
 The [`desktop-visual-qa`](../.claude/skills/desktop-visual-qa/SKILL.md) skill in
 this repository is a longer version of visual QA for AgentTeamForge leads.
 
+## Licence
+
+**Licence: not decided yet; see the repository root.**
+
 ## PRFactory
 
 [PRFactory](https://prfactory.dev) is the optional companion for teams: tickets,
