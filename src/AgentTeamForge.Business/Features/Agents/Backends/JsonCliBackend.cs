@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using AgentTeamForge.Business.Features.Jobs;
 
 namespace AgentTeamForge.Business.Features.Agents.Backends;
 
@@ -27,6 +28,7 @@ internal static class JsonCliBackend
         if (request.WorkingDirectory is { } cwd) { info.WorkingDirectory = cwd; }
         foreach (var arg in args) { info.ArgumentList.Add(arg); }
         ManagedChildContext.ClearInheritedIdentity(info);
+        if (request.LongPaths) { GitLongPaths.Apply(info.Environment); }
         OrphanedBackendProcess.Mark(info, request.Correlation);
         WindowsCliLaunch.Configure(info, name, executable == name);
         try
