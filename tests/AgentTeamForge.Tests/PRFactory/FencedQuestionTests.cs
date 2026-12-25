@@ -2,7 +2,6 @@ using System.Net;
 using System.Text.Json;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
-using AgentTeamForge.Host.Hosting;
 using AgentTeamForge.Tests.Support;
 using Microsoft.Data.Sqlite;
 
