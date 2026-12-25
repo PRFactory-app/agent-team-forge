@@ -76,6 +76,8 @@ try
 catch (StateDirectoryException ex)
 {
     Console.Error.WriteLine($"error: {ex.Message}");
+    // A refused database must not read as "no fenced items".
+    if (args is ["prfactory", "status", ..]) { Console.Error.WriteLine("error: the fenced work items could not be listed"); }
     return 78;
 }
 catch (Exception ex) when (args[0] == "daemon")

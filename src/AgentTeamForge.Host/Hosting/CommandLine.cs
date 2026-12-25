@@ -18,7 +18,7 @@ internal static class CommandLine
         ("prfactory connect", "prfactory connect --url HTTPS_URL [--repo ID=DIR]... [--external ID:MEMBER]... [--token-scope tenant-wide|repository] [--repo-less true|false] [--ca-file PEM_FILE] [--github-user LOGIN] [--replace-token] [--state-dir DIR] (token prompted on a terminal, or on stdin; a credential from atf login is reused)",
             ["url", "repo", "external", "token", "token-scope", "repo-less", "ca-file", "github-user", "+replace-token", "state-dir"]),
         ("prfactory disconnect", "prfactory disconnect [--state-dir DIR]", ["state-dir"]),
-        ("prfactory release", "prfactory release WORK_ITEM_ID [--state-dir DIR] (forget a fenced team so the next poll re-claims it)", ["state-dir", "@arg"]),
+        ("prfactory release", "prfactory release WORK_ITEM_ID [--state-dir DIR] (forget a fenced team, also of a server that is not connected)", ["state-dir", "@arg"]),
         ("prfactory status", "prfactory status [--state-dir DIR]", ["state-dir"]),
         ("worktrees prune", "worktrees prune [--job ID] [--dry-run] [--force (needs --job)] [--state-dir DIR]", ["job", "+dry-run", "+force", "state-dir"]),
         ("prune", "prune [--older-than 30d] [--dry-run] [--state-dir DIR]", ["older-than", "+dry-run", "state-dir"]),

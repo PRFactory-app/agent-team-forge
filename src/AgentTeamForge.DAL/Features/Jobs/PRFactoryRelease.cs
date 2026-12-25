@@ -10,8 +10,12 @@ public sealed partial class PRFactoryTeamStore
     /// <see cref="PRFactoryAuthorityStore.Set"/>). Jobs, worktrees, artefacts and logs are untouched; only the
     /// ownership and workspace identity rows that block a fresh re-claim go.
     /// </summary>
-    public PRFactoryReleaseResult ReleaseFenced(string server, Guid id)
+    public PRFactoryReleaseResult ReleaseFenced(string server, Guid id) => ReleaseFenced(server, id, out _);
+
+    /// <summary>As above, with every reason that blocks a fenced team; empty for all other results.</summary>
+    public PRFactoryReleaseResult ReleaseFenced(string server, Guid id, out IReadOnlyList<PRFactoryReleaseResult> blockers)
     {
+        blockers = [];
         using var connection = database.OpenConnection();
         Exec(connection, "BEGIN IMMEDIATE", null);
         try
@@ -32,11 +36,12 @@ public sealed partial class PRFactoryTeamStore
             // Ownership may only go once the daemon durably fenced the item AND acknowledged the stop of every owned
             // turn, retained session and external member (stopping=0 on a non-accepted authority row). A missing or
             // accepted row is the SetAcceptance-to-Observe gap: fail closed.
-            var blocked = Blocker(connection, server, id);
-            if (blocked is not null)
+            var blocked = Blockers(connection, server, id);
+            if (blocked.Count > 0)
             {
                 Exec(connection, "ROLLBACK", null);
-                return blocked.Value;
+                blockers = blocked;
+                return blocked[0];
             }
             Forget(connection, server, id);
             Exec(connection, "COMMIT", null);
@@ -108,7 +113,7 @@ public sealed partial class PRFactoryTeamStore
         }
     }
 
-    static PRFactoryReleaseResult? Blocker(Microsoft.Data.Sqlite.SqliteConnection connection, string server, Guid id)
+    static List<PRFactoryReleaseResult> Blockers(Microsoft.Data.Sqlite.SqliteConnection connection, string server, Guid id)
     {
         using var command = connection.CreateCommand();
         command.CommandText = """
@@ -127,9 +132,11 @@ public sealed partial class PRFactoryTeamStore
         command.Parameters.AddWithValue("$id", id.ToString("D"));
         using var reader = command.ExecuteReader();
         reader.Read();
-        return reader.GetInt32(0) != 0 ? PRFactoryReleaseResult.StopNotAcknowledged
-            : reader.GetInt32(1) != 0 ? PRFactoryReleaseResult.NeedsReconciliation
-            : reader.GetInt32(2) != 0 ? PRFactoryReleaseResult.ExternalMemberOpen : null;
+        List<PRFactoryReleaseResult> blockers = [];
+        if (reader.GetInt32(0) != 0) { blockers.Add(PRFactoryReleaseResult.StopNotAcknowledged); }
+        if (reader.GetInt32(1) != 0) { blockers.Add(PRFactoryReleaseResult.NeedsReconciliation); }
+        if (reader.GetInt32(2) != 0) { blockers.Add(PRFactoryReleaseResult.ExternalMemberOpen); }
+        return blockers;
     }
 
     static void Exec(Microsoft.Data.Sqlite.SqliteConnection connection, string sql, (string Server, Guid Id)? key)
