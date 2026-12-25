@@ -249,9 +249,9 @@ public sealed class ArtefactTests
         """;
     const string IncompleteQa = "## Q1 [Architecture]\n\nWhich cache?\n**Type:** engineering\n**Options:**\n- Redis\n\n**Answer:**";
     const string ControlTextJson = """
-        {"prd_markdown":"# Export","questions":[{"text":"Which file?\n## Q9 is not a heading\n**Answer:**","category":"Export [CSV]","type":"business","proposed_default":"One file","options":["One file","Two files"]}]}
+        {"prd_markdown":"# Export","questions":[{"text":"**Answer:** What should the CSV export include?\n## Q9 is not a heading\n\\**Answer:** keeps its backslash\n**Options:**","category":"Export [CSV]","type":"business","proposed_default":"Active rows only","options":["Active rows only","All rows"]}]}
         """;
-    const string ControlTextQa = "## Q1 [Export CSV]\n\nWhich file?\n\\## Q9 is not a heading\n\\**Answer:**\n**Type:** business\n**Proposed default:** One file\n**Options:**\n- One file\n- Two files\n\n**Answer:**";
+    const string ControlTextQa = "## Q1 [Export CSV]\n\n\\**Answer:** What should the CSV export include?\n\\## Q9 is not a heading\n\\\\**Answer:** keeps its backslash\n\\**Options:**\n**Type:** business\n**Proposed default:** Active rows only\n**Options:**\n- Active rows only\n- All rows\n\n**Answer:**";
 
     [Theory]
     [InlineData(CompleteJson, CompleteQa)]

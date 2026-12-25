@@ -165,8 +165,8 @@ internal static partial class PRFactoryArtefacts
                         { error = $"question {q} needs string text and category"; return false; }
                         // Keep each question inside PRFactory's "## Q<n> [<Category>]" / "**Answer:**" grammar.
                         var category = string.Join(' ', c.GetString()!.Split(['[', ']', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-                        var body = string.Join('\n', t.GetString()!.Trim().Replace("\r\n", "\n").Split('\n')
-                            .Select(line => QaControlLine().IsMatch(line) ? "\\" + line.TrimStart() : line));
+                        // PRFactory removes the added backslash again (QaMarkdownParser.EscapeQuestionText has the same rule).
+                        var body = QaControlLine().Replace(t.GetString()!.Trim().Replace("\r\n", "\n"), @"$1\$2");
                         if (category.Length == 0 || body.Length == 0) { error = $"question {q} has empty text or category"; return false; }
                         parsed.Add(QaSection(q, category, body, question));
                     }
@@ -211,7 +211,7 @@ internal static partial class PRFactoryArtefacts
     [GeneratedRegex(@"(<!doctype html|<html\b).*</html>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex HtmlDocument();
 
-    [GeneratedRegex(@"^\s*(##\s*Q|\*\*Answer:\*\*\s*$)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^([^\S\n]*)(\\*(?:##[^\S\n]*Q|\*\*(?:Answer|Type|Proposed default|Depends on|Options):\*\*))", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
     private static partial Regex QaControlLine();
 
     static string RepositoryName(PRFactoryWorkItem item, string cwd)
