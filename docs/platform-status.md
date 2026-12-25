@@ -93,6 +93,14 @@ on that machine. Defects found and fixed in that pass:
 - **Intel.** The private-file check only knew the arm64 `stat` layout and
   refused every state file on x86_64.
 
+## Windows model lists with npm installations (PRFACTORY-24, 2026-12-25)
+
+On Windows 11 with npm-installed Codex and no `codex.exe` on PATH, a
+self-contained build (not Native AOT: the machine has no C++ toolchain) listed
+9 Codex and 22 Pi models, and a headless `sol` job ran as a listed Sol model
+and completed. The same held with `codex.exe` on PATH. With neither on PATH,
+`sol` was refused with the reason. A slow Pi list is tracked in PRFACTORY-26.
+
 ## Windows results (v0.1.5, 2026-10-05)
 
 - **Claude native wake from an elevated host.** When Claude Code runs elevated
