@@ -336,7 +336,8 @@ public static class DaemonCommand
         var connectorHandovers = new PRFactoryHandoverStore(database);
         var connectorRepositorySets = new PRFactoryRepositorySet(new PRFactoryRepositorySetStore(database),
             connectorWorkspaces, connectorWorkspaceStore, connectorHandovers);
-        PRFactoryConnector? connector = null;
+        // One long-lived authority per connected server; ticks construct the adapter afresh.
+        PRFactoryAuthority? authority = null;
         var accounts = new AccountAdmission(new AccountWindowStore(database));
         dispatcher.LaunchGate = jobId =>
         {
@@ -345,7 +346,7 @@ public static class DaemonCommand
             if (!accounts.CanStart(job.Backend, PRFactoryWorkItems.DefaultAccount, DateTimeOffset.UtcNow)) { return false; }
             // Connector turns launch only under fresh server confirmation; unmapped ones wait for their mapping.
             var owner = authorityRows.OwnerOf(jobId);
-            var current = connector?.Authority;
+            var current = authority;
             return owner is { } o && current is not null && o.Server == current.Server && current.MayLaunch(o.WorkItemId);
         };
         dispatcher.AgentErrorObserved = (job, code, details) =>
@@ -368,25 +369,35 @@ public static class DaemonCommand
         var connectorFollowUp = new FollowUpJob(store, connectorPrincipal, connectorAccept, dispatcher.InterruptRunning,
             reconcileIdleInteractive: dispatcher.ReconcileIdleInteractive);
         var connectorInteraction = new PRFactoryInteraction(humanWaits, connectorTeams, store, connectorFollowUp.Execute, externalTeam);
-        connector = new PRFactoryConnector(state, connectorTeams,
-            server => new PRFactoryAuthority(server, authorityRows, connectorTeams,
-                connectorStopAgent.CancelAndClose, externalTeam.RevokeMember, dispatcher.ExecutionStopped),
-            (client, settings, authority, questions) => new PRFactoryWorkItems(settings.Url, settings.Repositories, connectorTeams, client,
-                connectorAccept.Execute, store.GetJob, dispatcher.Signal,
-                cwd => connectorSessions.Start(cwd, "prfactory:" + settings.Url).SessionId, Log, externalTeam,
-                connectorStop.Execute,
-                connectorFollowUp.Execute, jobLogs, authority, connectorWorkspaces, workspaceRoot, accounts,
-                publications: connectorPublications, interaction: connectorInteraction, humanWaits: humanWaits,
-                allowRepoLess: settings.TenantWideToken && settings.RepoLess,
-                handovers: connectorHandovers, repositorySets: connectorRepositorySets,
-                reconcileIdleInteractive: dispatcher.ReconcileIdleInteractive,
-                onLimit: limit => PRFactoryConnection.PublishLimit(state, limit),
-                sessionUsage: job => job.SessionId is null ? null : AgentTeamForge.Business.Features.Usage.SessionTokenUsage.ReadFinal(job.Backend, job.SessionId, null, job.Cwd),
-                sandboxDowngrade: backend => connectorAccept.SandboxDowngrade(backend, null),
-                cancelAndClose: connectorStopAgent.CancelAndClose,
-                pullRequests: new PRFactoryPullRequests(settings.Url, settings.Repositories, settings.GitHubUser, client,
-                    connectorPublications, Log), questions: questions));
-        var prfactory = connector.RunAsync(lifetime.Token, Log);
+        var prfactory = PRFactoryHeartbeat.RunAsync(state, lifetime.Token, log: Log,
+            onConnected: async (client, settings, machineId, intake, ct) =>
+            {
+                if (authority?.Server != settings.Url)
+                {
+                    authority?.Dispose();
+                    authority = new PRFactoryAuthority(settings.Url, authorityRows, connectorTeams,
+                        connectorStopAgent.CancelAndClose, externalTeam.RevokeMember, dispatcher.ExecutionStopped);
+                }
+                await new PRFactoryWorkItems(settings.Url, settings.Repositories, connectorTeams, client,
+                    connectorAccept.Execute, store.GetJob, dispatcher.Signal,
+                    cwd => connectorSessions.Start(cwd, "prfactory:" + settings.Url).SessionId, Log, externalTeam,
+                    connectorStop.Execute,
+                    connectorFollowUp.Execute, jobLogs, authority, connectorWorkspaces, workspaceRoot, accounts,
+                        publications: connectorPublications, interaction: connectorInteraction, humanWaits: humanWaits,
+                        allowRepoLess: settings.TenantWideToken && settings.RepoLess,
+                        handovers: connectorHandovers, repositorySets: connectorRepositorySets,
+                        reconcileIdleInteractive: dispatcher.ReconcileIdleInteractive,
+                        onLimit: limit => PRFactoryConnection.PublishLimit(state, limit),
+                        sessionUsage: job => job.SessionId is null ? null : AgentTeamForge.Business.Features.Usage.SessionTokenUsage.ReadFinal(job.Backend, job.SessionId, null, job.Cwd),
+                        sandboxDowngrade: backend => connectorAccept.SandboxDowngrade(backend, null),
+                        cancelAndClose: connectorStopAgent.CancelAndClose,
+                        pullRequests: new PRFactoryPullRequests(settings.Url, settings.Repositories, settings.GitHubUser, client,
+                            connectorPublications, Log)).TickAsync(machineId, ct, intake);
+                PRFactoryConnection.PublishJoinTickets(state, connectorTeams, settings.Url, client.Bearer);
+            },
+            onTokenRejected: ct => authority?.TransportFailureAsync(Guid.Empty, System.Net.HttpStatusCode.Unauthorized, ct) ?? Task.CompletedTask,
+            activeWork: () => authority is { } current && connectorTeams.Pending(current.Server).Count > 0,
+            onUnavailable: ct => authority?.SuspendAsync(ct) ?? Task.CompletedTask);
         var firstStopped = await Task.WhenAny(serving, dispatching);
 
         // Stop admission before tearing down either service. A serving fault
@@ -421,6 +432,7 @@ public static class DaemonCommand
         await pruning;
         await restoreSweep;
         await prfactory;
+        authority?.Dispose(); // Only after connector ticks have stopped.
         if (webConsole is not null)
         {
             await webConsole.StopAsync();

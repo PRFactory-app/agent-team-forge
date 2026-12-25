@@ -99,9 +99,7 @@ sealed class ChainServer(PRFactoryWorkItem item)
     }
 
     public PRFactoryClient Client() =>
-        new(PRFactoryClient.CreateHttpClient(Url, "fake-token", Handler()));
-
-    public HttpMessageHandler Handler() => new ReplyHandler(Reply, request => Hold?.Invoke(request));
+        new(PRFactoryClient.CreateHttpClient(Url, "fake-token", new Handler(Reply, request => Hold?.Invoke(request))));
 
     HttpResponseMessage Reply(HttpRequestMessage request)
     {
@@ -307,7 +305,7 @@ sealed class ChainServer(PRFactoryWorkItem item)
         Content = new StringContent(body, Encoding.UTF8, "application/json")
     };
 
-    sealed class ReplyHandler(Func<HttpRequestMessage, HttpResponseMessage> reply, Func<HttpRequestMessage, Task?> hold) : HttpMessageHandler
+    sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> reply, Func<HttpRequestMessage, Task?> hold) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {

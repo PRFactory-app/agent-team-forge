@@ -23,10 +23,9 @@ public sealed partial class PRFactoryWorkItems(
     PRFactoryRepositorySet? repositorySets = null, Action<PRFactoryServerLimit?>? onLimit = null,
     PRFactoryPullRequests? pullRequests = null, Func<JobRecord, bool>? reconcileIdleInteractive = null,
     Func<JobRecord, TokenUsage?>? sessionUsage = null, Func<string, string?>? sandboxDowngrade = null,
-    Func<string, JobResult>? cancelAndClose = null, PRFactoryQuestions? questions = null)
+    Func<string, JobResult>? cancelAndClose = null, TimeProvider? clock = null)
 {
-    // The daemon passes one instance to every adapter; without it the limit lasts as long as this adapter.
-    readonly PRFactoryQuestions questions = questions ?? new();
+    readonly TimeProvider clock = clock ?? TimeProvider.System;
 
     // Parked turns share one account binding per backend until configured accounts exist.
     public const string DefaultAccount = "default";
@@ -36,14 +35,13 @@ public sealed partial class PRFactoryWorkItems(
 
     public async Task TickAsync(Guid? machineId, CancellationToken ct, bool intake = true)
     {
-        questions.ThrowIfRejected(client);
         if (authority is not null)
         {
             // Unfinished stops survive terminal server dispositions and restarts.
             await authority.RetryStopsAsync(ct);
         }
         var claims = teams.Pending(server);
-        questions.Retire(server, claims);
+        RetireQuestions(claims);
         foreach (var pending in claims)
         {
             // Only an accepted item has a server hold that outlasts the backoff; a pending claim or a legacy lease can expire meanwhile.
@@ -171,8 +169,7 @@ public sealed partial class PRFactoryWorkItems(
                 }
 
                 var json = JsonSerializer.Serialize(claimed, PRFactoryWorkItemJson.Default.PRFactoryWorkItem);
-                // Commit identity before POST or dispatch, and never between the claim check and the write of a late answer.
-                await questions.ExclusiveAsync(() => Task.FromResult(teams.CreateIfAbsent(server, claimed.Id, json, machineId)), ct);
+                teams.CreateIfAbsent(server, claimed.Id, json, machineId); // Commit identity before POST or dispatch.
             }
             finally
             {
@@ -209,7 +206,7 @@ public sealed partial class PRFactoryWorkItems(
         {
             return false;
         }
-        questions.Forget(server, offered.Id);
+        lastQuestion.TryRemove(QuestionKey(offered.Id), out _);
         log?.Invoke($"PRFactory work item {offered.Id:D} attempt {offered.AttemptCount} offered after failed attempt {previous.AttemptCount}; previous team released");
         return true;
     }
@@ -230,92 +227,64 @@ public sealed partial class PRFactoryWorkItems(
     // Daemon-lived: the adapter is rebuilt every tick, and an unavailable server must not be retried every two seconds.
     static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, Guid), (int Failures, DateTimeOffset NextAt)> transportRetry = new();
 
-    /// <summary>For tests that simulate a daemon restart, which forgets the backoff.</summary>
-    internal static void ForgetTransportFailures(string server, Guid id) => transportRetry.TryRemove((server, id), out _);
+    // A fenced item is asked about only to observe a definitive disposition, so rarely.
+    static readonly TimeSpan FencedQuestionInterval = TimeSpan.FromMinutes(5);
 
-    /// <summary>Asks about each fenced item whose limit is over, without a wait for the answers. Safe beside a running tick.</summary>
-    public async Task AskFencedAsync(CancellationToken ct)
+    // Daemon-lived start (monotonic) of the last acceptance question per item; also kept for accepted items, because the question
+    // that causes a fence starts its interval. The ATF job id ends the interval when a released item is claimed again.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Database, string Server, Guid Id), (string JobId, long AskedAt)> lastQuestion = new();
+
+    // The interval plus this time stays below the six minutes in which a server change must close the item. A later answer is a failed question.
+    internal static readonly TimeSpan FencedAnswerBudget = TimeSpan.FromSeconds(45);
+
+    (string Database, string Server, Guid Id) QuestionKey(Guid id) => (teams.DatabasePath, server, id);
+
+    internal static bool RemembersQuestion(string server, Guid id) => lastQuestion.Keys.Any(k => k.Server == server && k.Id == id);
+
+    // The release command runs in another process, so only the missing claim shows that a time has no use any more.
+    void RetireQuestions(IReadOnlyList<PRFactoryTeamRecord> claims)
     {
-        foreach (var team in teams.Pending(server))
+        var open = claims.Select(team => (team.WorkItemId, team.AtfJobId)).ToHashSet();
+        foreach (var entry in lastQuestion.Where(q => q.Key.Database == teams.DatabasePath))
         {
-            // The tick handles a released handover, a legacy lease and a claim without an identity; none of them asks.
-            if (team is { MachineId: not null, AtfJobId.Length: > 0, AcceptanceState: not "legacy" }
-                && handovers?.Release(WorkspaceKey(team.WorkItemId)) is null)
+            if (clock.GetElapsedTime(entry.Value.AskedAt) >= FencedQuestionInterval
+                || entry.Key.Server == server && !open.Contains((entry.Key.Id, entry.Value.JobId)))
             {
-                await MayAskInlineAsync(team, ct);
+                lastQuestion.TryRemove(entry);
             }
         }
     }
 
-    /// <summary>
-    /// True when the claim is open and not fenced, so the tick asks and waits. A fenced claim gets its question here, off the
-    /// tick and at most once per interval.
-    /// </summary>
-    Task<bool> MayAskInlineAsync(PRFactoryTeamRecord snapshot, CancellationToken ct) => questions.ExclusiveAsync(() =>
+    /// <summary>For tests that simulate a daemon restart, which forgets the backoff and the last acceptance question.</summary>
+    internal static void ForgetTransportFailures(string server, Guid id)
     {
-        // A question may have closed the claim after the snapshot.
-        if (OpenClaim(snapshot) is not { AcceptanceState: not "legacy" } team) { return Task.FromResult(false); }
-        // A rejected worker token fences only the authority row.
-        if (team.AcceptanceState != "reconciliation_needed" && authority?.IsFenced(team.WorkItemId) != true) { return Task.FromResult(true); }
-        if (!questions.TooSoon(team)) { questions.Start(team, () => AskFencedAsync(team, ct)); }
-        return Task.FromResult(false);
-    }, ct);
-
-    async Task AskFencedAsync(PRFactoryTeamRecord team, CancellationToken ct)
-    {
-        try
-        {
-            using var budget = questions.Budget();
-            using var limited = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
-            await IsolateAsync(team.WorkItemId, async () =>
-            {
-                client.Protect(Lease(team));
-                try { await AskAsync(team, limited.Token, ct); }
-                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && OpenClaim(team) is null)
-                {
-                    // Released meanwhile: a failure of the old question says nothing about a new claim of the item.
-                }
-                catch (OperationCanceledException) when (budget.IsCancellationRequested && !ct.IsCancellationRequested)
-                {
-                    throw new HttpRequestException($"no answer about the fenced item within {PRFactoryQuestions.AnswerBudget.TotalSeconds:0} seconds");
-                }
-            }, ct);
-        }
-        catch (WorkerTokenRejectedException ex) { questions.Rejected(client, ex); }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            log?.Invoke($"PRFactory work item {team.WorkItemId:D} question failed ({ex.GetType().Name}): {ex.Message}");
-        }
+        transportRetry.TryRemove((server, id), out _);
+        foreach (var key in lastQuestion.Keys.Where(k => k.Server == server && k.Id == id)) { lastQuestion.TryRemove(key, out _); }
     }
 
-    /// <summary>The current record of this same claim, or null when it was closed, released or claimed again.</summary>
-    PRFactoryTeamRecord? OpenClaim(PRFactoryTeamRecord team) =>
-        teams.Get(server, team.WorkItemId) is { State: "claimed" } current && current.AtfJobId == team.AtfJobId ? current : null;
+    bool FencedQuestionTooSoon(PRFactoryTeamRecord team) =>
+        lastQuestion.TryGetValue(QuestionKey(team.WorkItemId), out var last) && last.JobId == team.AtfJobId
+        && clock.GetElapsedTime(last.AskedAt) < FencedQuestionInterval;
 
-    /// <summary>
-    /// Applies a server answer locally; false when the claim is gone. A failed write forgets the question, so the next tick
-    /// asks again and completes it.
-    /// </summary>
-    Task<bool> WriteAnswerAsync(PRFactoryTeamRecord team, Func<Task> write, CancellationToken ct) => questions.ExclusiveAsync(async () =>
+    // A rejected worker token fences only the authority row.
+    bool IsFenced(PRFactoryTeamRecord team) =>
+        team.AcceptanceState == "reconciliation_needed" || authority?.IsFenced(team.WorkItemId) == true;
+
+    /// <summary>Applies a server answer locally. A failed write forgets the question, so the next tick asks again and completes it.</summary>
+    async Task WriteAnswerAsync(Guid id, Func<Task> write)
     {
-        try
-        {
-            if (OpenClaim(team) is null) { return false; }
-            await write();
-            return true;
-        }
+        try { await write(); }
         catch (Exception ex) when (ex is StorageException or SqliteException)
         {
-            questions.Forget(server, team.WorkItemId);
+            lastQuestion.TryRemove(QuestionKey(id), out _);
             throw;
         }
-    }, ct);
+    }
 
     void FinishTeam(Guid id, string state)
     {
         teams.Finish(server, id, state);
-        questions.Forget(server, id);
+        lastQuestion.TryRemove(QuestionKey(id), out _);
     }
 
     /// <summary>The first failure retries on the next tick (a server restart is short); later ones wait 4, 8, 16 and then 30 seconds.</summary>
@@ -379,11 +348,8 @@ public sealed partial class PRFactoryWorkItems(
             client.Protect(Lease(team));
             if (handovers?.Release(WorkspaceKey(team.WorkItemId)) is not null)
             {
-                await WriteAnswerAsync(team, async () =>
-                {
-                    await Observe(team.WorkItemId, "revoked", "handover_released", ct);
-                    FinishTeam(team.WorkItemId, "completed");
-                }, ct);
+                await Observe(team.WorkItemId, "revoked", "handover_released", ct);
+                FinishTeam(team.WorkItemId, "completed");
                 return;
             }
             if (!await ConfirmAcceptanceAsync(team, ct))
@@ -397,7 +363,7 @@ public sealed partial class PRFactoryWorkItems(
         {
             if (team.AcceptanceState != "legacy")
             {
-                await FenceAsync(team, "lease_rejected", ct, answer: ex.Refusal);
+                await FenceAsync(team.WorkItemId, "lease_rejected", ct, answer: ex.Refusal);
                 return;
             }
             var externals = teams.ExternalMembers(server, team.WorkItemId);
@@ -426,17 +392,16 @@ public sealed partial class PRFactoryWorkItems(
             await Observe(team.WorkItemId, "accepted", null, ct);
             return true;
         }
-        if (team.MachineId is null || team.AtfJobId is not { Length: > 0 })
+        if (team.MachineId is not Guid machine || team.AtfJobId is not { Length: > 0 } jobId)
         {
             throw new InvalidDataException("PRFactory acceptance identity is missing");
         }
-        return await MayAskInlineAsync(team, ct) && await AskAsync(team, ct, ct);
-    }
+        var fenced = IsFenced(team);
+        if (fenced && FencedQuestionTooSoon(team)) { return false; }
+        using var budget = fenced ? new CancellationTokenSource(FencedAnswerBudget, clock) : null;
+        using var limited = CancellationTokenSource.CreateLinkedTokenSource(ct, budget?.Token ?? CancellationToken.None);
+        var http = limited.Token; // Limits the requests only; local writes use ct.
 
-    /// <summary>One acceptance question. <paramref name="http"/> limits the requests, <paramref name="ct"/> the local writes.</summary>
-    async Task<bool> AskAsync(PRFactoryTeamRecord team, CancellationToken http, CancellationToken ct)
-    {
-        var (machine, jobId) = (team.MachineId!.Value, team.AtfJobId!);
         var item = JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem)
             ?? throw new InvalidDataException("Invalid persisted PRFactory claim");
         // A claim made with sandbox-v1 proves the capability on every acceptance request and reports the enforced mode.
@@ -444,14 +409,14 @@ public sealed partial class PRFactoryWorkItems(
         if (team.AcceptanceState is "accepted" or "reconciliation_needed")
         {
             // A fenced team keeps polling only to observe a definitive server disposition.
-            questions.Asked(server, team.WorkItemId, jobId);
+            lastQuestion[QuestionKey(team.WorkItemId)] = (jobId, clock.GetTimestamp());
             var observed = await client.GetAtfAcceptanceAsync(team.WorkItemId, machine, jobId, http, sandboxV1);
             return await ApplyAcceptanceAsync(team, observed, ct);
         }
 
         if (item.LeaseToken is not Guid lease || lease == Guid.Empty)
         {
-            await FenceAsync(team, "lease_missing", ct);
+            await FenceAsync(team.WorkItemId, "lease_missing", ct);
             return false;
         }
         // The report is fixed once: saved with the claim before it is sent, so a retry or a restarted daemon reports the same mode.
@@ -466,7 +431,7 @@ public sealed partial class PRFactoryWorkItems(
             log?.Invoke($"PRFactory work item {team.WorkItemId:D} is Sandboxed but runs with full access here: {downgrade}");
         }
         // The GET after a 404 belongs to this same question.
-        questions.Asked(server, team.WorkItemId, jobId);
+        lastQuestion[QuestionKey(team.WorkItemId)] = (jobId, clock.GetTimestamp());
         var accepted = await client.AcceptAtfAsync(team.WorkItemId, machine, lease, jobId, http, report);
         if (accepted.Result == PRFactoryClient.AcceptanceResult.NotFound)
         {
@@ -479,15 +444,13 @@ public sealed partial class PRFactoryWorkItems(
             // heartbeat distinguishes a missing feature from a lost claim before dispatch.
             if (await client.ConfirmLegacyLeaseAsync(team.WorkItemId, lease, http) is { } refusal)
             {
-                await FenceAsync(team, "lease_lost_before_acceptance", ct, answer: refusal);
+                await FenceAsync(team.WorkItemId, "lease_lost_before_acceptance", ct, answer: refusal);
                 return false;
             }
-            return await WriteAnswerAsync(team, () =>
-            {
-                teams.SetAcceptance(server, team.WorkItemId, "legacy");
-                client.LogLegacyOnce(log);
-                return Observe(team.WorkItemId, "accepted", null, ct);
-            }, ct);
+            teams.SetAcceptance(server, team.WorkItemId, "legacy");
+            client.LogLegacyOnce(log);
+            await Observe(team.WorkItemId, "accepted", null, ct);
+            return true;
         }
         return await ApplyAcceptanceAsync(team, accepted, ct);
     }
@@ -505,46 +468,46 @@ public sealed partial class PRFactoryWorkItems(
                 || (claim.HandoverReleaseId is not null && (claim.StartFromBranch != acceptance.StartFromBranch
                     || !string.Equals(claim.StartCommitSha, acceptance.StartCommitSha, StringComparison.OrdinalIgnoreCase))))
             {
-                await FenceAsync(team, "handover_acceptance_mismatch", ct, answer: acceptance.Answer);
+                await FenceAsync(id, "handover_acceptance_mismatch", ct, answer: acceptance.Answer);
                 return false;
             }
         }
         switch (acceptance.Disposition)
         {
             case "accepted" when team.AcceptanceState != "reconciliation_needed":
-                return await WriteAnswerAsync(team, () =>
+                await WriteAnswerAsync(id, () =>
                 {
                     teams.SetAcceptance(server, id, "accepted");
                     return Observe(id, "accepted", null, ct);
-                }, ct);
+                });
+                return true;
             case "accepted":
                 return false; // Fencing is sticky; ordinary acceptance never reopens it.
             case "completed" or "cancelled" or "revoked":
                 // Definitive: stop owned execution (retried until quiescent) and close the local team.
-                if (!await WriteAnswerAsync(team, async () =>
+                await WriteAnswerAsync(id, async () =>
                 {
                     await Observe(id, acceptance.Disposition, acceptance.Reason, ct);
                     FinishTeam(id, acceptance.Disposition == "completed" ? "completed" : "failed");
-                }, ct)) { return false; }
+                });
                 log?.Invoke($"PRFactory work item {id:D} {acceptance.Disposition} by server; local execution stopped");
                 return false;
             default:
-                await FenceAsync(team, acceptance.Reason ?? "reconciliation_needed", ct, team.AcceptanceState == "reconciliation_needed", acceptance.Answer);
+                await FenceAsync(id, acceptance.Reason ?? "reconciliation_needed", ct, team.AcceptanceState == "reconciliation_needed", acceptance.Answer);
                 return false;
         }
     }
 
     // A repeat poll of an already fenced team still retries Observe (the authority write may have failed
     // after SetAcceptance committed) but neither re-sets the state nor logs again.
-    async Task FenceAsync(PRFactoryTeamRecord team, string reason, CancellationToken ct, bool alreadyFenced = false, string? answer = null)
+    async Task FenceAsync(Guid id, string reason, CancellationToken ct, bool alreadyFenced = false, string? answer = null)
     {
-        var id = team.WorkItemId;
-        var written = await WriteAnswerAsync(team, () =>
+        await WriteAnswerAsync(id, () =>
         {
             if (!alreadyFenced) { teams.SetAcceptance(server, id, "reconciliation_needed"); }
             return Observe(id, "reconciliation-needed", answer is null ? reason : $"{reason}; server answered {answer}", ct);
-        }, ct);
-        if (!written || alreadyFenced) { return; }
+        });
+        if (alreadyFenced) { return; }
         log?.Invoke($"PRFactory work item {id:D} reconciliation needed ({reason}); dispatch and publication fenced{(answer is null ? "" : "; server answered " + answer)}");
     }
 
