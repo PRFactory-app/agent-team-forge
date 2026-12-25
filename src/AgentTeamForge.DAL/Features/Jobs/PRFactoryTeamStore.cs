@@ -51,6 +51,17 @@ public sealed partial class PRFactoryTeamStore(JobDatabase database)
         return Convert.ToInt32(command.ExecuteScalar());
     }
 
+    /// <summary>The server that has a team for this item: the connected one if it does, else another; null if none.</summary>
+    public string? ServerOf(Guid id, string? connected)
+    {
+        using var connection = database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT server FROM prfactory_teams WHERE work_item_id=$id ORDER BY server IS $connected DESC LIMIT 1";
+        command.Parameters.AddWithValue("$id", id.ToString("D"));
+        command.Parameters.AddWithValue("$connected", (object?)connected ?? DBNull.Value);
+        return command.ExecuteScalar() as string;
+    }
+
     public bool CreateIfAbsent(string server, Guid id, string claimedJson, Guid? machineId = null)
     {
         using var connection = database.OpenConnection();
@@ -102,23 +113,23 @@ public sealed partial class PRFactoryTeamStore(JobDatabase database)
             reader.IsDBNull(offset + 3) ? null : Guid.Parse(reader.GetString(offset + 3)),
             reader.IsDBNull(offset + 4) ? null : reader.GetString(offset + 4), reader.GetString(offset + 5));
 
-    /// <summary>Fenced teams with the reason their fence stored, if any.</summary>
-    public IReadOnlyList<PRFactoryTeamRecord> ReconciliationNeeded(string server)
+    /// <summary>Fenced teams with the reason their fence stored, if any; a null server means every server.</summary>
+    public IReadOnlyList<PRFactoryTeamRecord> ReconciliationNeeded(string? server)
     {
         var rows = new List<PRFactoryTeamRecord>();
         using var connection = database.OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            SELECT t.work_item_id, t.claimed_json, t.state, t.uploaded, t.machine_id, t.atf_job_id, t.acceptance_state, a.reason
+            SELECT t.work_item_id, t.claimed_json, t.state, t.uploaded, t.machine_id, t.atf_job_id, t.acceptance_state, a.reason, t.server
             FROM prfactory_teams t LEFT JOIN prfactory_authority a
                 ON a.server=t.server AND a.work_item_id=t.work_item_id AND a.disposition='reconciliation-needed'
-            WHERE t.server=$server AND t.state='claimed' AND t.acceptance_state='reconciliation_needed' ORDER BY t.created_at
+            WHERE ($server IS NULL OR t.server=$server) AND t.state='claimed' AND t.acceptance_state='reconciliation_needed' ORDER BY t.created_at
             """;
-        command.Parameters.AddWithValue("$server", server);
+        command.Parameters.AddWithValue("$server", (object?)server ?? DBNull.Value);
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            rows.Add(ReadTeam(server, Guid.Parse(reader.GetString(0)), reader, 1) with { FenceReason = reader.IsDBNull(7) ? null : reader.GetString(7) });
+            rows.Add(ReadTeam(reader.GetString(8), Guid.Parse(reader.GetString(0)), reader, 1) with { FenceReason = reader.IsDBNull(7) ? null : reader.GetString(7) });
         }
         return rows;
     }
