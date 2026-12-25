@@ -31,6 +31,8 @@ public sealed class PRFactoryWorkItem
     public string? HandoverReleaseId { get; set; }
     public Guid? HandoverRepositoryId { get; set; }
     public string? HandoverBaseCommitSha { get; set; }
+    // Sent only for a Retry of a failed publication: the earlier work item whose finished commit this one publishes.
+    public Guid? PublishFromWorkItemId { get; set; }
     public string? Disposition { get; set; }
     public string? DispositionReason { get; set; }
     public PRFactoryWorkspaceRevision? Continuation { get; set; }
