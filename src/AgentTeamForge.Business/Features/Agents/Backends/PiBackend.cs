@@ -34,6 +34,7 @@ public sealed class PiBackend(string executable = "pi") : IJobBackend
             info.WorkingDirectory = cwd;
         }
         ManagedChildContext.ClearInheritedIdentity(info);
+        if (request.LongPaths) { GitLongPaths.Apply(info.Environment); }
         if (request.ManagedMcpConfig is not null) { info.Environment["PI_MCP_CONFIG_MODE"] = "exclusive"; }
         OrphanedBackendProcess.Mark(info, request.Correlation);
 

@@ -11,6 +11,9 @@ public sealed record BackendRequest(string JobId, string Correlation, string Ins
     /// <summary>Working directory for the agent; null uses the daemon default.</summary>
     public string? WorkingDirectory { get; init; }
 
+    /// <summary>The agent's git commands get core.longpaths through the environment (Windows, PRFactory workspaces).</summary>
+    public bool LongPaths { get; init; }
+
     /// <summary>The sandboxed launch (ADR 0013); null launches with the bypass flags of ADR 0006.</summary>
     public SandboxLaunch? Sandbox { get; init; }
 

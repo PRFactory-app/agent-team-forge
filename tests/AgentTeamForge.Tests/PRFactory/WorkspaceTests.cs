@@ -363,7 +363,7 @@ public sealed class WorkspaceTests
         var firstInit = await f.Workspaces.PrepareAsync(f.Request with { Key = "new-init", ProjectInit = true, PublishBranch = "new-ticket" });
         Assert.Equal(f.BaseSha, firstInit.StartingSha);
         var localOnly = Commit(f.Repo, "local.txt", "never pushed");
-        await Assert.ThrowsAsync<InvalidOperationException>(() => f.Workspaces.PrepareAsync(request with { Key = "bad", PriorSha = localOnly }));
+        await Assert.ThrowsAsync<WorkspacePreparationException>(() => f.Workspaces.PrepareAsync(request with { Key = "bad", PriorSha = localOnly }));
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Workspaces.PrepareAsync(request with { Key = "missing", PriorSha = null }));
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Workspaces.PrepareAsync(request with { Key = "missing-handover", PriorBranch = null, StartCommitSha = null }));
         await Assert.ThrowsAsync<InvalidOperationException>(() => f.Workspaces.PrepareAsync(f.Request with { Key = "remote", Remote = f.Remote + "-wrong" }));

@@ -29,6 +29,7 @@ those machines).
 | External members (Codex Desktop) | Tested | Untested | Untested |
 | Web console | Tested | Tested (v0.0.3) | Tested (follow-up, stop, new agent, settings, token rotation) |
 | Login autostart | systemd user unit | Run key + hidden launcher; untested | LaunchAgent: load, unload, `launchctl kickstart` lazy start; tested in an isolated HOME |
+| Long paths in PRFactory workspaces and job worktrees | Not applicable: no setting is added | Untested: `WindowsLongPathTests` and a real work item must run on a Windows machine where `core.longpaths` is off | Not applicable: no setting is added |
 | Native AOT release build | CI + local | CI (`windows-latest`) | CI (`osx-arm64`, `osx-x64`) + local; Intel bundle confirmed on real hardware for v0.1.7 |
 
 ## v0.1.7 platform validation (2026-10-07)
@@ -181,6 +182,7 @@ locked; `atf stop` printed raw `taskkill` output.
 - Windows: validate `install.ps1` upgrade and uninstall end to end, and Windows Terminal launches with `;`, quotes, spaces, non-ASCII characters and `%VAR%` in the title and state path.
 - Windows: custom-home client restart and lead resume for Codex wake; pipe ACLs, server PID proof and stalled-reader cancellation for Claude wake.
 - Windows: fix the unit tests that fail there on Unix-only assumptions.
+- Windows: run `WindowsLongPathTests`, and one PRFactory work item with a member on the published binary with Claude Code and with Codex. Compare the global, system and repository git configuration before and after the run.
 - Validate specific Claude Desktop channel exports; sessions without an exported channel or recognizable host retain manual `external_read`.
 - macOS: native wake (Claude, Codex and Pi leads) and external members.
 - win-agent-teams parity gaps: see the

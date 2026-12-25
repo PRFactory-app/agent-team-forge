@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using AgentTeamForge.Business.Features.Jobs;
 
 namespace AgentTeamForge.Business.Features.Agents.Backends;
 
@@ -39,6 +40,7 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
             info.WorkingDirectory = cwd;
         }
         ManagedChildContext.ClearInheritedIdentity(info);
+        if (request.LongPaths) { GitLongPaths.Apply(info.Environment); }
         OrphanedBackendProcess.Mark(info, request.Correlation);
         WindowsCliLaunch.Configure(info, "claude", executable == "claude");
 

@@ -276,6 +276,34 @@ completion. Completion sends that branch/SHA plus a verified `publication`
 block so PRFactory can open the PR without a server checkout. Dirty trees and
 push failures fail the phase; read-only phases never push.
 
+### When git cannot prepare the workspace
+
+The item fails before an agent starts, and the ticket shows
+`workspace preparation failed:` and the reason from git. This applies to the
+checkout, the fetch and each remote query of the preparation.
+
+- The text names the team member whose workspace failed. If the item has more
+  than one repository, it also names the repository.
+- If a workspace from an earlier step or daemon run exists but fails a check,
+  the text gives its path and the check. ATF keeps the files.
+- If git gives no reason, the text names the git operation and says that it could
+  not start or did not finish in time.
+- ATF removes credentials: the user information, the query and the fragment of a
+  URL, authorization headers, values with a name such as `token` or `password`,
+  and known token forms. It can also remove harmless text next to them. Local
+  paths stay visible to everyone who can read the ticket.
+- The reason has a maximum of 2000 characters. A longer reason keeps its start
+  and the final error line, and shows where text was removed.
+
+### Long paths on Windows
+
+ATF sets `core.longpaths=true` for its own git commands, and for the git commands
+of agents that work under `<state>/prfactory-workspaces`. It uses command
+arguments and the `GIT_CONFIG_PARAMETERS` variable of the agent process. It does
+not write a git configuration file. A Codex `shell_environment_policy` that
+removes inherited variables also removes the setting for that agent's git
+commands. Other tools than git can still refuse a long path.
+
 ## Account limits and backlog
 
 A headless connector turn that reports a usage or spend limit fails with
