@@ -239,7 +239,7 @@ public sealed class ArtefactTests
         Assert.Equal("agent prd", Content(Artefacts(fileRun), "prd"));
     }
 
-    // The two examples of the qa.md contract. PrdQuestionOptionsFlowTests in PRFactory has the same texts; change both together.
+    // The examples of the qa.md contract. PrdQuestionOptionsFlowTests in PRFactory has the same texts; change both together.
     const string CompleteJson = """
         {"prd_markdown":"# Export","questions":[{"text":"Which rows?","category":"Scope","type":"business","proposed_default":"Active rows only","options":["Active rows only","All rows"]}]}
         """;
@@ -248,10 +248,15 @@ public sealed class ArtefactTests
         {"prd_markdown":"# Cache","questions":[{"text":"Which cache?","category":"Architecture","type":"engineering","proposed_default":7,"options":["Redis",3," "]}]}
         """;
     const string IncompleteQa = "## Q1 [Architecture]\n\nWhich cache?\n**Type:** engineering\n**Options:**\n- Redis\n\n**Answer:**";
+    const string ControlTextJson = """
+        {"prd_markdown":"# Export","questions":[{"text":"Which file?\n## Q9 is not a heading\n**Answer:**","category":"Export [CSV]","type":"business","proposed_default":"One file","options":["One file","Two files"]}]}
+        """;
+    const string ControlTextQa = "## Q1 [Export CSV]\n\nWhich file?\n\\## Q9 is not a heading\n\\**Answer:**\n**Type:** business\n**Proposed default:** One file\n**Options:**\n- One file\n- Two files\n\n**Answer:**";
 
     [Theory]
     [InlineData(CompleteJson, CompleteQa)]
     [InlineData(IncompleteJson, IncompleteQa)]
+    [InlineData(ControlTextJson, ControlTextQa)]
     public async Task Prd_draft_json_result_keeps_type_default_and_options(string result, string expected)
     {
         using var run = new Run(Claim("TicketRefinement", context: PrdContext)) { ResultText = result };
