@@ -566,12 +566,12 @@ public sealed class ModelSelectionTests
         File.WriteAllText(list, SolList);
         if (OperatingSystem.IsWindows())
         {
-            File.WriteAllText(clis.File("codex.cmd"), $"@echo off\r\nif \"%~1\"==\"debug\" goto list\r\n>\"{args}.tmp\" echo %*\r\n"
+            File.WriteAllText(clis.File("codex.cmd"), $"@echo off\r\nif \"%~1\"==\"debug\" goto list\r\nif not \"%~1\"==\"exec\" exit /b 0\r\n>\"{args}.tmp\" echo %*\r\n"
                 + $"move /y \"{args}.tmp\" \"{args}\" >nul\r\nexit /b 0\r\n:list\r\ntype \"{list}\"\r\n");
         }
         else
         {
-            WriteScript(clis.File("codex"), $"if [ \"$1\" = debug ]; then cat '{list}'; exit 0; fi\ncat >/dev/null\nprintf '%s\\n' \"$@\" > '{args}.tmp'\nmv '{args}.tmp' '{args}'\n");
+            WriteScript(clis.File("codex"), $"if [ \"$1\" = debug ]; then cat '{list}'; exit 0; fi\n[ \"$1\" = exec ] || exit 0\ncat >/dev/null\nprintf '%s\\n' \"$@\" > '{args}.tmp'\nmv '{args}.tmp' '{args}'\n");
         }
         using var rig = await StartDaemonWithFakeClis(clis);
 
@@ -600,7 +600,9 @@ public sealed class ModelSelectionTests
     [InlineData("pi", "slow", UnreadableModelCollection.NoAnswer)]
     [InlineData("codex", "empty", UnreadableModelCollection.NoModels)]
     [InlineData("pi", "empty", UnreadableModelCollection.NoModels)]
+    [InlineData("pi", "no-models-message", UnreadableModelCollection.NoModels)]
     [InlineData("codex", "garbage", UnreadableModelCollection.Unreadable)]
+    [InlineData("pi", "garbage", UnreadableModelCollection.Unreadable)]
     public void Unreadable_list_is_logged_with_backend_and_reason(string backend, string fault, string reason)
     {
         using var dir = new TempStateDir();
@@ -612,7 +614,8 @@ public sealed class ModelSelectionTests
                 "HEAD-MARK " + string.Concat(Enumerable.Repeat("filler ", 430)) + "\ntoken=SENTINEL-SECRET TAIL-MARK", "  \n \n", exit: 3),
             "slow" => FakeCli(dir, "cli", delaySeconds: 30),
             "empty" => FakeCli(dir, "cli", backend == "pi" ? "provider model context\n" : NoCodexModels),
-            _ => FakeCli(dir, "cli", "not json"),
+            "no-models-message" => FakeCli(dir, "cli", "No models available. Use /login to log into a provider.\n"),
+            _ => FakeCli(dir, "cli", backend == "pi" ? "Please sign in\n" : "not json"),
         };
         var log = new List<string>();
         var discovery = new BackendModelDiscovery(fault == "slow" ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(20), _ => cli, log: log.Add);
