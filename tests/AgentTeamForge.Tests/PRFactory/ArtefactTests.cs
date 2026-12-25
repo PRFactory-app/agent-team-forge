@@ -240,6 +240,7 @@ public sealed class ArtefactTests
     }
 
     // The examples of the qa.md contract. PrdQuestionOptionsFlowTests in PRFactory has the same texts; change both together.
+    const string WorkerHeader = "<!-- prfactory:escaped-question-text -->\n# Product-owner questions\n\n";
     const string CompleteJson = """
         {"prd_markdown":"# Export","questions":[{"text":"Which rows?","category":"Scope","type":"business","proposed_default":"Active rows only","options":["Active rows only","All rows"]}]}
         """;
@@ -262,7 +263,7 @@ public sealed class ArtefactTests
         using var run = new Run(Claim("TicketRefinement", context: PrdContext)) { ResultText = result };
         await run.Tick();
         Assert.Empty(run.Failures);
-        Assert.Equal("# Product-owner questions\n\n" + expected + "\n", Content(Artefacts(run), "qa-po"));
+        Assert.Equal(WorkerHeader + expected + "\n", Content(Artefacts(run), "qa-po"));
     }
 
     [Theory]
@@ -278,7 +279,7 @@ public sealed class ArtefactTests
         await run.Tick();
         Assert.Empty(run.Failures);
         var artefacts = Artefacts(run);
-        Assert.Equal(jsonWins ? "# Product-owner questions\n\n" + CompleteQa + "\n" : agentQa, Content(artefacts, "qa-po"));
+        Assert.Equal(jsonWins ? WorkerHeader + CompleteQa + "\n" : agentQa, Content(artefacts, "qa-po"));
         Assert.Equal(expectedPrd, Content(artefacts, "prd"));
     }
 

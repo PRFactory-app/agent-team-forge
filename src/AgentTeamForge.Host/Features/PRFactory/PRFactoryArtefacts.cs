@@ -58,7 +58,7 @@ internal static partial class PRFactoryArtefacts
             if (questions.Count > 0)
             {
                 files.RemoveAll(f => f.Kind == "qa-po");
-                files.Add(new("qa.md", "# Product-owner questions\n\n" + string.Join("\n\n", questions) + "\n", "qa-po"));
+                files.Add(new("qa.md", EscapedTextMarker + "\n# Product-owner questions\n\n" + string.Join("\n\n", questions) + "\n", "qa-po"));
             }
         }
         var required = RequiredKinds(item);
@@ -106,6 +106,10 @@ internal static partial class PRFactoryArtefacts
         }
         return files;
     }
+
+    // PRFactory removes the escape of the question text only from a document that starts with this line
+    // (QaMarkdownParser.EscapedTextMarker). A qa.md that the agent wrote has no marker.
+    const string EscapedTextMarker = "<!-- prfactory:escaped-question-text -->";
 
     const string NoHtml = "no HTML in the final message";
 
