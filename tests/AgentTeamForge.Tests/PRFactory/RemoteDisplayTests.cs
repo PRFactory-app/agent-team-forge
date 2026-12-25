@@ -16,6 +16,10 @@ public sealed class RemoteDisplayTests
     [InlineData("https://u:SEC?RET@h/r.git", "https://[redacted]?[redacted]")]
     [InlineData("https://u:SEC/RET@h/r.git?t=SECRET@x", "https://[redacted]?[redacted]")]
     [InlineData("https://u:SEC/RET@h/r.git", "https://[redacted]@h/r.git")]
+    [InlineData("https://h:8443/r.git?contact=a@b", "https://h:8443/r.git?[redacted]")]
+    [InlineData("ssh://[::1]:22/r.git#contact=a@b", "ssh://[::1]:22/r.git#[redacted]")]
+    [InlineData("https://u:12/SEC?RET@h/r.git", "https://[redacted]?[redacted]")]
+    [InlineData("https://u:12/SEC?RET@h/r.git?t=a@b", "https://[redacted]?[redacted]")]
     public void Redaction_preserves_spelling_outside_URI_userinfo(string remote, string expected)
     {
         var display = RemoteDisplay.Redact(remote);

@@ -87,6 +87,24 @@ public sealed partial class WorkspaceFailureTests : IDisposable
     }
 
     [Theory]
+    [InlineData("?contact=a@b")]
+    [InlineData("#contact=a@b")]
+    public async Task Remote_mismatch_shows_the_host_the_port_and_the_path_of_both_endpoints(string suffix)
+    {
+        using var h = new ChainHarness(Item());
+        h.AddSecondary(Guid.NewGuid());
+        h.Server.Item.ContextJson = h.Server.Item.ContextJson!.Replace(h.SecondaryRemote!,
+            "https://git.example:8443/team/repo" + suffix, StringComparison.Ordinal);
+        ChainHarness.Git(h.SecondaryRepo!, "remote", "set-url", "origin", "https://git.example:9443/team/repo" + suffix);
+
+        var error = await FailureAsync(h);
+
+        Assert.Contains($"expected 'https://git.example:8443/team/repo{suffix[0]}[redacted]'", error);
+        Assert.Contains($"actual 'https://git.example:9443/team/repo{suffix[0]}[redacted]'", error);
+        Assert.DoesNotContain("a@b", error);
+    }
+
+    [Theory]
     [InlineData("primary")]
     [InlineData("secondary")]
     public async Task Secondary_repository_failure_names_the_repository_and_the_reason(string failing)
@@ -246,6 +264,7 @@ public sealed partial class WorkspaceFailureTests : IDisposable
     [Theory]
     [InlineData(600, 1600, 1400)]
     [InlineData(600, 1900, 1400)]
+    [InlineData(600, 1930, 1400)]
     [InlineData(0, 1950, 1400)]
     [InlineData(600, 1950, 0)]
     public async Task Long_final_error_line_is_complete_when_it_fits(int before, int length, int after)
