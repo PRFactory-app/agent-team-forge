@@ -28,6 +28,8 @@ public sealed class PRFactoryAuthority(
         lock (confirmed) { return confirmed.Contains(id); }
     }
 
+    public bool IsFenced(Guid id) => store.Disposition(server, id) == "reconciliation-needed";
+
     public async Task SuspendAsync(CancellationToken ct = default)
     {
         await gate.WaitAsync(ct);

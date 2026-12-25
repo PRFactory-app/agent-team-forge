@@ -212,7 +212,12 @@ every owned turn (including deferred follow-ups and retained interactive
 sessions) and revokes external members without touching their processes. Stops
 retry every tick and after restart until the dispatcher proves the run has
 unwound. Reconciliation pauses and quiesces work but keeps polling for a
-definitive disposition; fencing is sticky. Local files are never deleted. A
+definitive disposition; fencing is sticky. ATF asks about a fenced item at most
+every 5 minutes, counted from the start of the last question. This limit applies
+to every fence reason and also after a question that failed. ATF keeps the time
+in memory only, so a restart of the daemon permits one immediate question. The
+stop of agents does not wait for the limit. If ATF cannot write the server's
+answer to its database, it asks one more time on the next tick. Local files are never deleted. A
 push that was already admitted cannot be undone; its receipt is kept and the
 completion is still refused. A rejected token fences all owned work.
 
