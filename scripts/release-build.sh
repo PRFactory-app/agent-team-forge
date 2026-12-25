@@ -54,6 +54,12 @@ cp -R extensions/pi-wake/src "$work/package/extensions/pi-wake/"
 for license in LICENSE LICENSE.md COPYING; do
   if [[ -f "$license" ]]; then cp "$license" "$work/package/"; fi
 done
+cp THIRD-PARTY-NOTICES.md "$work/package/"
+# The runtime notices come from the runtime packs that the publish used; a missing file fails the build.
+packages="$("$DOTNET" msbuild src/AgentTeamForge.Host/AgentTeamForge.Host.csproj -nodeReuse:false -getProperty:NuGetPackageRoot)"
+runtime="$("$DOTNET" msbuild src/AgentTeamForge.Host/AgentTeamForge.Host.csproj -nodeReuse:false -getProperty:BundledNETCoreAppPackageVersion)"
+cp "${packages%/}/microsoft.netcore.app.runtime.nativeaot.$RID/$runtime/THIRD-PARTY-NOTICES.TXT" "$work/package/dotnet-ThirdPartyNotices.txt"
+cp "${packages%/}/microsoft.aspnetcore.app.runtime.$RID/$runtime/THIRD-PARTY-NOTICES.TXT" "$work/package/aspnetcore-ThirdPartyNotices.txt"
 "$work/package/atf" --version | grep -Fx "atf $VERSION"
 archive="atf-$VERSION-$RID.tar.gz"
 # macOS bsdtar otherwise records the build host's extended attributes (com.apple.provenance) as pax headers.

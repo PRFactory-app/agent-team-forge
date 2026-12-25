@@ -126,6 +126,13 @@ jobs:
           foreach ($license in 'LICENSE','LICENSE.md','COPYING') {
             if (Test-Path $license) { Copy-Item $license $bundle }
           }
+          Copy-Item THIRD-PARTY-NOTICES.md $bundle
+          # The runtime notices come from the runtime packs that the publish used; a missing file fails the build.
+          $project = 'src/AgentTeamForge.Host/AgentTeamForge.Host.csproj'
+          $packages = dotnet msbuild $project -getProperty:NuGetPackageRoot
+          $runtime = dotnet msbuild $project -getProperty:BundledNETCoreAppPackageVersion
+          Copy-Item (Join-Path $packages "microsoft.netcore.app.runtime.nativeaot.win-x64/$runtime/THIRD-PARTY-NOTICES.TXT") (Join-Path $bundle 'dotnet-ThirdPartyNotices.txt')
+          Copy-Item (Join-Path $packages "microsoft.aspnetcore.app.runtime.win-x64/$runtime/THIRD-PARTY-NOTICES.TXT") (Join-Path $bundle 'aspnetcore-ThirdPartyNotices.txt')
           $archive = "atf-$version-win-x64.zip"
           Compress-Archive -Path (Join-Path $bundle '*') -DestinationPath (Join-Path $release $archive)
           Copy-Item install.ps1 $release

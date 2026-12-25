@@ -29,8 +29,9 @@ a defect. Reopening one needs a new ADR.
 Source License, version 1.1, MIT future license) for the full repository,
 skills included. The licensor is PRFactory. The text is in
 [`LICENSE`](../../LICENSE), and release bundles copy that file. FSL is a
-source-available license, not an OSI open source license. Third-party notices
-are still to do.
+source-available license, not an OSI open source license. Third-party licence
+texts are in [`THIRD-PARTY-NOTICES.md`](../../THIRD-PARTY-NOTICES.md), and
+release bundles copy that file.
 
 ## Consequences
 
