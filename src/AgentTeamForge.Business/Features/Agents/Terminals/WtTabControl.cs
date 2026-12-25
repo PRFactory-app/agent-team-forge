@@ -15,6 +15,18 @@ internal sealed class WtTabControl : IWtTabControl
     readonly ConcurrentDictionary<string, OwnedTab> _tabs = [];
     readonly string? _codexHome = CodexPaths.LaunchHome(Environment.GetEnvironmentVariable, Environment.CurrentDirectory);
 
+    // Launch seams: tests substitute real, windowless processes for wt.exe and the console.
+    readonly Func<string?> _findWt;
+    readonly Func<string, IEnumerable<string>, WindowsConsoleProcess> _startTab;
+    readonly Func<string, WindowsConsoleProcess> _startConsole;
+
+    public WtTabControl() : this(() => FindExecutable("wt.exe"),
+        (wt, args) => WindowsConsoleProcess.Start(wt, args, newConsole: false), WindowsConsoleProcess.StartConsole)
+    { }
+
+    internal WtTabControl(Func<string?> findWt, Func<string, IEnumerable<string>, WindowsConsoleProcess> startTab,
+        Func<string, WindowsConsoleProcess> startConsole) => (_findWt, _startTab, _startConsole) = (findWt, startTab, startConsole);
+
     public void Preflight(InteractiveAgentKind kind)
     {
         if (!OperatingSystem.IsWindows())
@@ -50,6 +62,7 @@ internal sealed class WtTabControl : IWtTabControl
             File.Delete(sidecar);
         }
         if (File.Exists(startError)) { File.Delete(startError); }
+        File.Delete(Path.ChangeExtension(wrapper, ".claim"));
 
         if (launch.JobId is { } jobId)
         {
@@ -63,7 +76,7 @@ internal sealed class WtTabControl : IWtTabControl
         }
         await File.WriteAllBytesAsync(wrapper, WrapperBytes(launch, prompt, sidecar, _codexHome), cancellationToken);
 
-        var wt = FindExecutable("wt.exe");
+        var wt = _findWt();
         var args = WtCommandLine.Arguments(
             ["-w", "wt-atf", "nt", "--title", launch.TabLabel ?? launch.AgentName, "--suppressApplicationTitle"],
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", wrapper]);
@@ -82,17 +95,20 @@ internal sealed class WtTabControl : IWtTabControl
         WindowsConsoleProcess? launcher = null;
         try
         {
-            try { launcher = WindowsConsoleProcess.Start(wt, args, newConsole: false); }
+            try { launcher = _startTab(wt, args); }
             catch (System.ComponentModel.Win32Exception) { }
             if (launcher is not null)
             {
-                await AwaitTabAsync(launch, wrapper, sidecar, () => (launcher.HasExited, launcher.HasExited ? launcher.ExitCode : 0), cancellationToken);
-                return;
+                if (await AwaitTabAsync(launch, wrapper, sidecar, () => (launcher.HasExited, launcher.HasExited ? launcher.ExitCode : 0), cancellationToken) is null)
+                {
+                    return;
+                }
             }
         }
         finally { launcher?.Dispose(); }
-        // Keep the existing console fallback when wt.exe did not return a launcher.
-        // A wrapper whose PID was seen is never retried; its agent may have started.
+        // Keep the existing console fallback when wt.exe did not return a launcher or
+        // failed before any wrapper claimed the launch. A tab that shows up late
+        // loses that claim, so only one copy ever starts the agent.
         // A fresh console remains interactive; never switch to a pipe/headless run.
         await StartConsoleAsync(launch, wrapper, sidecar, cancellationToken);
     }
@@ -100,20 +116,24 @@ internal sealed class WtTabControl : IWtTabControl
     async Task StartConsoleAsync(InteractiveLaunch launch, string wrapper, string sidecar, CancellationToken token)
     {
         WindowsConsoleProcess started;
-        try { started = WindowsConsoleProcess.StartConsole(wrapper); }
+        try { started = _startConsole(wrapper); }
         catch (System.ComponentModel.Win32Exception ex) { throw new IOException("interactive console could not start", ex); }
         using var process = started;
-        await AwaitTabAsync(launch, wrapper, sidecar, () => (process.HasExited, process.ExitCode), token);
+        if (await AwaitTabAsync(launch, wrapper, sidecar, () => (process.HasExited, process.ExitCode), token) is { } code)
+        {
+            throw new IOException($"interactive launcher exited {code}");
+        }
     }
 
-    async Task AwaitTabAsync(InteractiveLaunch launch, string wrapper, string sidecar, Func<(bool Exited, int Code)> status, CancellationToken cancellationToken)
+    /// <summary>Null when the wrapper reported; otherwise the exit code of a launcher that failed with the launch unclaimed.</summary>
+    async Task<int?> AwaitTabAsync(InteractiveLaunch launch, string wrapper, string sidecar, Func<(bool Exited, int Code)> status, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var timeout = InteractiveStartup.Timeout;
         deadline.CancelAfter(timeout);
         try
         {
-            await PollTabAsync(launch, wrapper, sidecar, status, deadline.Token);
+            return await PollTabAsync(launch, wrapper, sidecar, status, deadline.Token);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -121,27 +141,28 @@ internal sealed class WtTabControl : IWtTabControl
         }
     }
 
-    async Task PollTabAsync(InteractiveLaunch launch, string wrapper, string sidecar, Func<(bool Exited, int Code)> status, CancellationToken token)
+    async Task<int?> PollTabAsync(InteractiveLaunch launch, string wrapper, string sidecar, Func<(bool Exited, int Code)> status, CancellationToken token)
     {
         while (true)
         {
             if (TryReadOwned(sidecar, wrapper) is { } tab)
             {
-                if (TryIdentity(tab.Pid) != tab.Created) { return; }
+                if (TryIdentity(tab.Pid) != tab.Created) { return null; }
                 _tabs[launch.AgentName] = tab;
                 await Task.Delay(TimeSpan.FromSeconds(2), token);
                 if (!IsAlive(launch))
                 {
                     // The wrapper ran. A retry could launch the agent twice; evidence
                     // distinguishes its proven pre-ack exit from an uncertain handoff.
-                    return;
+                    return null;
                 }
-                return;
+                return null;
             }
             var (exited, code) = status();
-            if (exited && code != 0)
+            // Checked after seeing the exit: a claimed launch may still report, so keep polling.
+            if (exited && code != 0 && !File.Exists(sidecar) && !File.Exists(Path.ChangeExtension(wrapper, ".claim")))
             {
-                throw new IOException($"interactive launcher exited {code}");
+                return code;
             }
             await Task.Delay(100, token);
         }
@@ -230,6 +251,7 @@ internal sealed class WtTabControl : IWtTabControl
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".prompt.txt")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".job")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".agent")); } catch (IOException) { }
+        try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".claim")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".hook.ps1")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".hook.cmd")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".start-error")); } catch (IOException) { }
@@ -305,6 +327,8 @@ internal sealed class WtTabControl : IWtTabControl
             "Get-ChildItem Env: | Where-Object { $_.Name -in @(" + identityNames + ") -or " + identityPrefixes
                 + " } | ForEach-Object { Remove-Item -LiteralPath ('Env:' + $_.Name) }",
             "Set-Location -LiteralPath " + Quote(launch.WorkingDirectory),
+            // One wrapper owns a launch: a second copy (late tab or fallback console) leaves quietly.
+            "try { [System.IO.File]::Open(" + Quote(Path.ChangeExtension(sidecar, ".claim")) + ", [System.IO.FileMode]::CreateNew).Dispose() } catch { exit 0 }",
             "($PID.ToString() + '|' + (Get-Process -Id $PID).StartTime.ToUniversalTime().Ticks) | Out-File -FilePath " + Quote(sidecar) + " -Encoding ascii",
             // Windows PowerShell 5.1 does not escape embedded double quotes when it
             // passes arguments to a native program, which splits or rewrites the
