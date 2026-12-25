@@ -93,6 +93,7 @@ public sealed class AuthorityWiringTests
         teams.SetAcceptance(ChainServer.Url, server.Item.Id, "reconciliation_needed");
         Assert.Equal("accepted", Assert.Single(rows.Read(ChainServer.Url)).Disposition);
 
+        PRFactoryWorkItems.ForgetTransportFailures(ChainServer.Url, server.Item.Id); // The crash in that gap restarts the daemon.
         server.Status = 6;
         await Adapter().TickAsync(Machine, TestContext.Current.CancellationToken);
         Assert.Equal("reconciliation-needed", Assert.Single(rows.Read(ChainServer.Url)).Disposition);

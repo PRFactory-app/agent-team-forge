@@ -105,11 +105,16 @@ public sealed class AcceptanceTests
         var teams = new PRFactoryTeamStore(JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(2)));
         var server = new FakeServer(NewItem());
         var logs = new List<string>();
-        var adapter = Adapter(dir, teams, server, () => { }, log: logs.Add);
+        var clock = new ManualClock();
+        var adapter = Adapter(dir, teams, server, () => { }, log: logs.Add, clock: clock);
         server.Status = 1;
         await adapter.TickAsync(Machine, CancellationToken.None);
         server.Status = 6;
-        for (var i = 0; i < 3; i++) { await adapter.TickAsync(Machine, CancellationToken.None); }
+        for (var i = 0; i < 3; i++)
+        {
+            await adapter.TickAsync(Machine, CancellationToken.None);
+            clock.Second += 300; // A fenced item is asked about once per five minutes.
+        }
         Assert.Equal("reconciliation_needed", teams.Get(ServerUrl, server.Item.Id)!.AcceptanceState);
         Assert.Single(logs, l => l.Contains("reconciliation needed", StringComparison.Ordinal));
     }
@@ -609,13 +614,13 @@ public sealed class AcceptanceTests
 
     static PRFactoryWorkItems Adapter(TempStateDir dir, PRFactoryTeamStore teams, FakeServer server,
         Action onSubmit, Func<JobRecord>? job = null, Action<string>? log = null,
-        PRFactoryAuthority? authority = null, Func<JobResult>? submit = null)
+        PRFactoryAuthority? authority = null, Func<JobResult>? submit = null, TimeProvider? clock = null)
     {
         var local = job ?? NewJob;
         var client = new PRFactoryClient(PRFactoryClient.CreateHttpClient(ServerUrl, "fake-token", new FakeHandler(server.Reply)));
         return new PRFactoryWorkItems(ServerUrl, [new RepositoryMapping(server.Item.RepositoryId!.Value, dir.Path)], teams, client,
             _ => { onSubmit(); return submit?.Invoke() ?? JobResult.Ok(new JobView("local-job", JobStatus.Queued, null, null, 0), "accepted"); },
-            _ => local(), () => { }, log: log, authority: authority);
+            _ => local(), () => { }, log: log, authority: authority, clock: clock);
     }
 
     static PRFactoryWorkItems RealJobsAdapter(TempStateDir dir, PRFactoryTeamStore teams, FakeServer server, JobFixture jobs)

@@ -56,6 +56,8 @@ sealed class ChainServer(PRFactoryWorkItem item)
     public List<JsonElement> Releases { get; } = [];
     public List<JsonElement> RepositoryResults { get; } = [];
     public Action? OnBlobUpload { get; set; }
+    /// <summary>Sees every request first; a non-null answer replaces the server's own.</summary>
+    public Func<HttpRequestMessage, HttpResponseMessage?>? Intercept { get; set; }
 
     public sealed record BlobRequest(string ContentType, byte[] Payload, Dictionary<string, string> Fields, byte[] File);
 
@@ -100,6 +102,7 @@ sealed class ChainServer(PRFactoryWorkItem item)
     {
         lock (this)
         {
+            if (Intercept?.Invoke(request) is { } intercepted) { return intercepted; }
             var path = request.RequestUri!.AbsolutePath;
             if (path == "/api/worker/capabilities")
             {
