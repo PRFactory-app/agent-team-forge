@@ -31,14 +31,21 @@ public static partial class GitReason
     {
         if (NetworkUrl().Match(word) is not { Success: true } url) { return word; }
         var rest = url.Index + url.Length;
-        // A password with a raw '/', '?' or '#' is still there.
-        if (word.LastIndexOf('@') is var at && at >= rest)
-        {
-            word = word[..rest] + Removed + word[at..];
-            rest += Removed.Length;
-        }
         var query = word.AsSpan(rest).IndexOfAny('?', '#');
-        return query < 0 || rest + query + 1 == word.Length ? word : word[..(rest + query + 1)] + Removed;
+        var end = query < 0 ? word.Length : rest + query;
+        var location = word[rest..end];
+        if (word.IndexOf('@', end) >= 0 && location.Contains(':'))
+        {
+            // The '@' can be a part of the query, or end a password with a raw '?' or '#'. The colon can be before that password.
+            location = Removed;
+        }
+        else if (location.LastIndexOf('@') is var at and >= 0)
+        {
+            // A password with a raw '/' is still there.
+            location = Removed + location[at..];
+        }
+        var suffix = word.Length - end > 1 ? word[end] + Removed : word[end..];
+        return word[..rest] + location + suffix;
     }
 
     /// <summary>At most 2000 characters: the start, the end and always the final error line. Redact first: a cut can divide a credential.</summary>
@@ -51,10 +58,13 @@ public static partial class GitReason
         var tailEnd = text.Length;
         if (errorStart < tailStart && errorEnd > headEnd)
         {
-            // The line is not completely in the start or in the end: the last part begins with it.
-            headEnd = Math.Min(headEnd, errorStart);
+            // The line is not completely in the start or in the end: the last part begins with it, and the start gets what it leaves.
+            var length = errorEnd - errorStart;
+            var room = Limit - (errorStart > 0 ? MarkerRoom : 0) - (errorEnd < text.Length ? MarkerRoom : 0);
+            if (length > room) { room = Limit - 2 * MarkerRoom; }
+            headEnd = Math.Clamp(room - length, 0, Math.Min(headEnd, errorStart));
             tailStart = errorStart;
-            tailEnd = Math.Min(text.Length, errorStart + Limit - headEnd - 2 * MarkerRoom);
+            tailEnd = Math.Min(text.Length, errorStart + room - headEnd);
         }
         if (DividesPair(text, headEnd)) { headEnd--; }
         if (DividesPair(text, tailStart)) { tailStart++; }

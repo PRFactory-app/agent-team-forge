@@ -8,6 +8,9 @@ using AgentTeamForge.Tests.Support;
 namespace AgentTeamForge.Tests.PRFactory;
 
 /// <summary>The failure text that the ticket shows, from a real git process to the body of POST api/worker/fail.</summary>
+// Not parallel: a test replaces the error stream of the full process to read the daemon log.
+[CollectionDefinition(nameof(WorkspaceFailureTests), DisableParallelization = true)]
+[Collection(nameof(WorkspaceFailureTests))]
 public sealed partial class WorkspaceFailureTests : IDisposable
 {
     // The quote is a part of the secret; each half is examined alone, because JSON escapes the quote.
@@ -45,12 +48,16 @@ public sealed partial class WorkspaceFailureTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Url_credential_is_not_in_the_failure_payload_or_the_log(bool mismatch)
+    [InlineData(false, "?token=pa7Qx'ss9Zk")]
+    [InlineData(true, "?token=pa7Qx'ss9Zk")]
+    [InlineData(false, "?token=pa7Qx@ss9Zk")]
+    [InlineData(true, "?token=pa7Qx@ss9Zk")]
+    [InlineData(false, "#token=pa7Qx@ss9Zk")]
+    [InlineData(true, "#token=pa7Qx@ss9Zk")]
+    public async Task Url_credential_is_not_in_the_failure_payload_or_the_log(bool mismatch, string suffix)
     {
         const string userInfo = "https://user:" + Secret + "@host/repo";
-        const string query = "https://host/repo?token=" + Secret;
+        var query = "https://host/repo" + suffix;
         using var h = new ChainHarness(Item());
         if (mismatch)
         {
@@ -60,14 +67,22 @@ public sealed partial class WorkspaceFailureTests : IDisposable
         }
         else { FailCheckout(h.Repo, $"cannot read '{userInfo}': refused\ncannot read '{query}': refused\n"); }
 
-        var error = await FailureAsync(h);
+        var console = Console.Error;
+        using var daemonLog = new StringWriter();
+        Console.SetError(daemonLog);
+        string error;
+        try { error = await FailureAsync(h); }
+        finally { Console.SetError(console); }
 
+        if (!mismatch) { Assert.Contains("fatal: base.txt: smudge filter", daemonLog.ToString()); }
+        Assert.Contains("https://host/repo" + suffix[0] + "[redacted]", error);
         Assert.Contains(mismatch ? "Set origin and the mapping to exactly the PRFactory clone URL" : "fatal: base.txt: smudge filter", error);
         foreach (var half in SecretHalves)
         {
             Assert.DoesNotContain(half, error);
             Assert.DoesNotContain(half, h.Server.Failures[0]);
             Assert.All(h.Logs, line => Assert.DoesNotContain(half, line));
+            Assert.DoesNotContain(half, daemonLog.ToString());
         }
     }
 
@@ -147,6 +162,31 @@ public sealed partial class WorkspaceFailureTests : IDisposable
         Assert.DoesNotContain("is not on remote branch", error);
     }
 
+    [Fact]
+    public async Task Refused_login_is_reported_when_the_fetch_of_the_commit_does_not_finish()
+    {
+        SkipWithoutShell();
+        using var h = new ChainHarness(Item());
+        h.Server.Item.BaseSnapshot = new("main", h.BaseSha);
+        JobWorktree.GitProgram.Value = Script($"""
+            case " $* " in *" --refetch "*) exec sleep 60;; esac
+            if [ "$3" = fetch ]; then echo "fatal: Authentication failed for 'https://user:{Secret}@host/repo'" >&2; exit 128; fi
+            """);
+        TeamWorkspace.GitTimeoutOverride.Value = TimeSpan.FromSeconds(3);
+
+        string error;
+        try { error = await FailureAsync(h); }
+        finally
+        {
+            JobWorktree.GitProgram.Value = null;
+            TeamWorkspace.GitTimeoutOverride.Value = null;
+        }
+
+        Assert.Contains("git fetch failed: fatal: Authentication failed for 'https://host/repo'", error);
+        Assert.Contains($"commit {h.BaseSha}: git fetch did not finish within 3 seconds", error);
+        foreach (var half in SecretHalves) { Assert.DoesNotContain(half, error); }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -194,22 +234,32 @@ public sealed partial class WorkspaceFailureTests : IDisposable
         text.Append(url).Append('\n');
         Assert.InRange(captureLimit, text.Length - url.Length + "https://user:".Length, text.Length - "@host/repo\n".Length - 1);
         text.Append(fatal).Append('\n').Insert(text.Length, "later text ", 300).Append('\n');
-        File.WriteAllText(_tools.File("stderr.txt"), text.ToString());
-        using var h = new ChainHarness(Item());
-        JobWorktree.GitProgram.Value = Script(
-            $"if [ \"$3 $4\" = 'worktree add' ]; then cat '{_tools.File("stderr.txt")}' >&2; exit 128; fi");
 
-        string error;
-        try { error = await FailureAsync(h); }
-        finally { JobWorktree.GitProgram.Value = null; }
+        var reason = await CheckoutReasonAsync(text.ToString());
 
-        const string operation = "git worktree add failed: ";
-        Assert.Contains(operation, error);
-        var reason = error[(error.IndexOf(operation, StringComparison.Ordinal) + operation.Length)..];
         Assert.InRange(reason.Length, 1, 2000);
         Assert.Contains(fatal, reason.Split('\n'));
         Assert.Contains(reason.Split('\n'), line => RemovedLine().IsMatch(line));
-        foreach (var half in SecretHalves) { Assert.DoesNotContain(half, error); }
+        foreach (var half in SecretHalves) { Assert.DoesNotContain(half, reason); }
+    }
+
+    [Theory]
+    [InlineData(600, 1600, 1400)]
+    [InlineData(600, 1900, 1400)]
+    [InlineData(0, 1950, 1400)]
+    [InlineData(600, 1950, 0)]
+    public async Task Long_final_error_line_is_complete_when_it_fits(int before, int length, int after)
+    {
+        SkipWithoutShell();
+        const string end = "/the/path/that/failed";
+        var fatal = "fatal: " + new string('e', length - "fatal: ".Length - end.Length) + end;
+        static string Lines(char fill, int count) => string.Concat(Enumerable.Repeat(new string(fill, 99) + "\n", count / 100));
+
+        var reason = await CheckoutReasonAsync(Lines('b', before) + fatal + "\n" + Lines('a', after));
+
+        Assert.InRange(reason.Length, 1, 2000);
+        Assert.Contains(fatal, reason.Split('\n'));
+        Assert.Contains(reason.Split('\n'), line => RemovedLine().IsMatch(line));
     }
 
     [Fact]
@@ -321,6 +371,21 @@ public sealed partial class WorkspaceFailureTests : IDisposable
         Assert.Contains("cannot write " + windows, error);
         Assert.Contains("[redacted]", error);
         Assert.Contains("fatal: base.txt: smudge filter atf-test failed", error);
+    }
+
+    /// <summary>The reason on the ticket when git worktree add prints this text and fails.</summary>
+    async Task<string> CheckoutReasonAsync(string stderr)
+    {
+        File.WriteAllText(_tools.File("stderr.txt"), stderr);
+        using var h = new ChainHarness(Item());
+        JobWorktree.GitProgram.Value = Script(
+            $"if [ \"$3 $4\" = 'worktree add' ]; then cat '{_tools.File("stderr.txt")}' >&2; exit 128; fi");
+        string error;
+        try { error = await FailureAsync(h); }
+        finally { JobWorktree.GitProgram.Value = null; }
+        const string operation = "git worktree add failed: ";
+        Assert.Contains(operation, error);
+        return error[(error.IndexOf(operation, StringComparison.Ordinal) + operation.Length)..];
     }
 
     /// <summary>One tick that must fail in the preparation: one report, no job and no completion.</summary>
