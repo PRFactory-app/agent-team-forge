@@ -142,7 +142,7 @@ public sealed partial class PRFactoryWorkItems(
                 log?.Invoke($"PRFactory work item {item.Id:D} not claimed: {blocked} default account is blocked by a usage limit");
                 continue;
             }
-            var reservation = accounts?.ReserveClaim(maxAcceptedTeams, DateTimeOffset.UtcNow);
+            var reservation = accounts?.ReserveClaim(server, maxAcceptedTeams, DateTimeOffset.UtcNow);
             if (accounts is not null && reservation is null)
             {
                 log?.Invoke("PRFactory intake paused: accepted-team admission is full (active or account-parked teams)");

@@ -451,11 +451,7 @@ public sealed class FencedQuestionTests
         }
 
         /// <summary>The lines that <c>atf prfactory status</c> prints.</summary>
-        public string[] StatusLines()
-        {
-            PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(status.Path), H.Teams, ChainServer.Url, "fake-token");
-            return JsonSerializer.Deserialize(File.ReadAllText(status.File("prfactory-joins.json")), PRFactorySettingsJson.Default.StringArray)!;
-        }
+        public string[] StatusLines() => PRFactoryConnection.FenceLines(H.Teams, ChainServer.Url, "fake-token");
 
         public void AssertStatusNamesFence()
         {

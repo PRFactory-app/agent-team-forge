@@ -89,6 +89,7 @@ public sealed record IpcResponse(bool Ok, string? Error = null, string? Outcome 
     public string? FencingJobId { get; init; }
     public JobRecovery? Recovery { get; init; }
     public string? OwnerLead { get; init; }
+    public IReadOnlyList<string>? Fences { get; init; }
     public DateTimeOffset? ReachExpiresAt { get; init; }
 
     // Flat aliases keep the external MCP replies usable by win-agent-teams skills.
@@ -171,6 +172,7 @@ public static class IpcProtocol
     public const string ExternalOperatorSend = "external_operator_send";
     public const string ExternalLeadRead = "external_lead_read";
     public const string HumanInputRequest = "human_input_request";
+    public const string PRFactoryFences = "prfactory_fences";
 
     public const string UnsupportedVersion = "unsupported_version";
     public const string Unauthenticated = "unauthenticated";

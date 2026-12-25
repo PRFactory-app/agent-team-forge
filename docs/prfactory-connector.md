@@ -60,11 +60,19 @@ server rejects the token (revoked), run `atf login` again.
    replaces the members of that repository. To remove a mapping or the CA
    file, run `atf prfactory disconnect` and connect again.
 3. `atf prfactory status` shows the URL, the CA file, mappings, pending join prompts and
-   whether the token was rejected. `atf prfactory disconnect` removes the
-   settings and token.
+   whether the token was rejected. It also lists every fenced work item, with its
+   release command, including items of a server that is not connected (with that
+   server's address, and without the fence reason), also when PRFactory is
+   disabled. The running daemon answers this list from its database; if it cannot
+   (for example when the daemon is not running), `status` says so and exits
+   non-zero. `atf prfactory disconnect` removes the settings and token.
 4. A work item the connector fenced (`reconciliation needed` in the status
    output) is never re-claimed on its own. `atf prfactory release WORK_ITEM_ID`
-   forgets that team, so the next poll can claim the item afresh. It works while
+   forgets that team, so the next poll can claim the item afresh. It finds the
+   item of any server, also when none is connected, and names the server. ATF
+   finishes the stop of a fenced item's agents and external members only while it
+   is connected to that item's server; until then such an item cannot be released.
+   Release works while
    the daemon runs (one database transaction; a late authority write for the
    released item is ignored) and refuses an unfenced or unknown team. It also
    refuses until the daemon has acknowledged the stop of every agent and
@@ -281,7 +289,8 @@ blocks the account, and the TUI's later native completion settles the job; its
 turn deadline restarts at the reset (at most 24 hours when unknown), so a TUI
 that never resumes is still quarantined.
 Accepted-but-unfinished teams are capped (10) and polling asks only for free
-slots. Pruning never removes turns of accepted teams or unresumed parks.
+slots. Only the connected server's teams count; teams of another server use no
+slot until that server is connected again. Pruning never removes turns of accepted teams or unresumed parks.
 One connection works several work items at once, up to the worker token's
 `MaxConcurrentWorkItems` on the server. When the server advertises that cap
 (`maxConcurrentWorkItems`/`activeWorkItems` on poll) and it is reached,

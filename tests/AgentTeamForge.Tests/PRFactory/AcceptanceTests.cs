@@ -88,14 +88,13 @@ public sealed class AcceptanceTests
         var state = StateDirectory.Open(dir.Path);
         PRFactoryConnection.PublishJoinTickets(state, teams, ServerUrl, "fake-token");
         var snapshot = File.ReadAllText(dir.File("prfactory-joins.json"));
-        Assert.Contains("reconciliation needed", snapshot, StringComparison.Ordinal);
+        Assert.Contains("reconciliation needed", string.Join('\n', PRFactoryConnection.FenceLines(teams, ServerUrl, "fake-token")), StringComparison.Ordinal);
         Assert.DoesNotContain("external member reviewer", snapshot, StringComparison.Ordinal);
 
         // Once the server confirms the item terminal and the local team is closed, the fence notice drops out.
         teams.Finish(ServerUrl, server.Item.Id, "failed");
         Assert.Empty(teams.ReconciliationNeeded(ServerUrl));
-        PRFactoryConnection.PublishJoinTickets(state, teams, ServerUrl, "fake-token");
-        Assert.DoesNotContain("reconciliation needed", File.ReadAllText(dir.File("prfactory-joins.json")), StringComparison.Ordinal);
+        Assert.Empty(PRFactoryConnection.FenceLines(teams, ServerUrl, "fake-token"));
     }
 
     [Fact]
@@ -147,9 +146,8 @@ public sealed class AcceptanceTests
 
         await adapter.TickAsync(Machine, CancellationToken.None);
 
-        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl, "fake-token");
         var log = Assert.Single(logs, l => l.Contains("acceptance_conflict", StringComparison.Ordinal));
-        foreach (var text in new[] { log, File.ReadAllText(dir.File("prfactory-joins.json")) })
+        foreach (var text in new[] { log, string.Join('\n', PRFactoryConnection.FenceLines(teams, ServerUrl, "fake-token")) })
         {
             Assert.Contains("GET", text, StringComparison.Ordinal);
             Assert.Contains($"/api/worker/work-items/{server.Item.Id:D}/atf-acceptance", text, StringComparison.Ordinal);
@@ -228,10 +226,9 @@ public sealed class AcceptanceTests
         };
 
         await adapter.TickAsync(Machine, CancellationToken.None);
-        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl, "fake-token");
 
         var log = string.Join('\n', logs);
-        var status = File.ReadAllText(dir.File("prfactory-joins.json"));
+        var status = string.Join('\n', PRFactoryConnection.FenceLines(teams, ServerUrl, "fake-token"));
         foreach (var secret in new[] { lease.ToString("D"), lease.ToString("N"), "fake-token", "probe=1" })
         {
             Assert.DoesNotContain(secret, log, StringComparison.OrdinalIgnoreCase);
@@ -270,9 +267,7 @@ public sealed class AcceptanceTests
         teams.SetAcceptance(ServerUrl, server.Item.Id, "reconciliation_needed");
         new PRFactoryAuthorityStore(database).Set(ServerUrl, server.Item.Id, "reconciliation-needed", $"old_reason {server.Item.LeaseToken:D} fake-token");
 
-        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl, "fake-token");
-
-        var status = File.ReadAllText(dir.File("prfactory-joins.json"));
+        var status = string.Join('\n', PRFactoryConnection.FenceLines(teams, ServerUrl, "fake-token"));
         Assert.Contains("old_reason", status, StringComparison.Ordinal);
         Assert.DoesNotContain(server.Item.LeaseToken!.Value.ToString("D"), status, StringComparison.Ordinal);
         Assert.DoesNotContain("fake-token", status, StringComparison.Ordinal);
@@ -587,8 +582,7 @@ public sealed class AcceptanceTests
         await adapter.TickAsync(Machine, CancellationToken.None);
         server.Status = 6;
         await adapter.TickAsync(Machine, CancellationToken.None);
-        PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(dir.Path), teams, ServerUrl, "fake-token");
-        Assert.Contains($"atf prfactory release {server.Item.Id:D}", File.ReadAllText(dir.File("prfactory-joins.json")), StringComparison.Ordinal);
+        Assert.Contains($"atf prfactory release {server.Item.Id:D}", string.Join('\n', PRFactoryConnection.FenceLines(teams, ServerUrl, "fake-token")), StringComparison.Ordinal);
     }
 
     static PRFactoryAuthority Authority(JobDatabase database, PRFactoryTeamStore teams) => new(ServerUrl,
