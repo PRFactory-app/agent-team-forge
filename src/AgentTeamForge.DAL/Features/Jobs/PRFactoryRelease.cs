@@ -56,7 +56,7 @@ public sealed partial class PRFactoryTeamStore
 
     /// <summary>
     /// Forgets a failed or cancelled team so a higher attempt of the same item can be claimed with a fresh team and
-    /// session. Same scope as <see cref="ReleaseFenced"/>: the old jobs, worktrees, artefacts and logs stay. A team
+    /// session. Same scope as <see cref="ReleaseFenced(string, Guid)"/>: the old jobs, worktrees, artefacts and logs stay. A team
     /// with a live turn or an unacknowledged stop is kept, so it still blocks the claim.
     /// </summary>
     public bool ReleaseFailed(string server, Guid id)
