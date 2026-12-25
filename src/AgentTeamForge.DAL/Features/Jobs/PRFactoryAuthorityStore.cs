@@ -22,6 +22,16 @@ public sealed class PRFactoryAuthorityStore(JobDatabase database)
         return rows;
     }
 
+    public string? Disposition(string server, Guid id)
+    {
+        using var connection = database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT disposition FROM prfactory_authority WHERE server=$server AND work_item_id=$id";
+        command.Parameters.AddWithValue("$server", server);
+        command.Parameters.AddWithValue("$id", id.ToString("D"));
+        return command.ExecuteScalar() as string;
+    }
+
     public void Set(string server, Guid id, string disposition, string? reason)
     {
         if (disposition is not ("accepted" or "completed" or "cancelled" or "revoked" or "reconciliation-needed"))

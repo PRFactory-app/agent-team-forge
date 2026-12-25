@@ -4,6 +4,8 @@ using AgentTeamForge.Business.Features.Jobs.Publication;
 using AgentTeamForge.Business.Features.External;
 using AgentTeamForge.Business.Features.Usage;
 using AgentTeamForge.DAL.Features.Jobs;
+using AgentTeamForge.DAL.Sqlite;
+using Microsoft.Data.Sqlite;
 
 namespace AgentTeamForge.Host.Features.PRFactory;
 
@@ -21,8 +23,10 @@ public sealed partial class PRFactoryWorkItems(
     PRFactoryRepositorySet? repositorySets = null, Action<PRFactoryServerLimit?>? onLimit = null,
     PRFactoryPullRequests? pullRequests = null, Func<JobRecord, bool>? reconcileIdleInteractive = null,
     Func<JobRecord, TokenUsage?>? sessionUsage = null, Func<string, string?>? sandboxDowngrade = null,
-    Func<string, JobResult>? cancelAndClose = null)
+    Func<string, JobResult>? cancelAndClose = null, TimeProvider? clock = null)
 {
+    readonly TimeProvider clock = clock ?? TimeProvider.System;
+
     // Parked turns share one account binding per backend until configured accounts exist.
     public const string DefaultAccount = "default";
 
@@ -36,7 +40,9 @@ public sealed partial class PRFactoryWorkItems(
             // Unfinished stops survive terminal server dispositions and restarts.
             await authority.RetryStopsAsync(ct);
         }
-        foreach (var pending in teams.Pending(server))
+        var claims = teams.Pending(server);
+        RetireQuestions(claims);
+        foreach (var pending in claims)
         {
             // Only an accepted item has a server hold that outlasts the backoff; a pending claim or a legacy lease can expire meanwhile.
             var backoff = pending.AcceptanceState == "accepted";
@@ -200,6 +206,7 @@ public sealed partial class PRFactoryWorkItems(
         {
             return false;
         }
+        lastQuestion.TryRemove(QuestionKey(offered.Id), out _);
         log?.Invoke($"PRFactory work item {offered.Id:D} attempt {offered.AttemptCount} offered after failed attempt {previous.AttemptCount}; previous team released");
         return true;
     }
@@ -220,8 +227,62 @@ public sealed partial class PRFactoryWorkItems(
     // Daemon-lived: the adapter is rebuilt every tick, and an unavailable server must not be retried every two seconds.
     static readonly System.Collections.Concurrent.ConcurrentDictionary<(string, Guid), (int Failures, DateTimeOffset NextAt)> transportRetry = new();
 
-    /// <summary>For tests that simulate a daemon restart, which forgets the backoff.</summary>
-    internal static void ForgetTransportFailures(string server, Guid id) => transportRetry.TryRemove((server, id), out _);
+    // A fenced item is asked about only to observe a definitive disposition, so rarely.
+    static readonly TimeSpan FencedQuestionInterval = TimeSpan.FromMinutes(5);
+
+    // Daemon-lived start (monotonic) of the last acceptance question per item; also kept for accepted items, because the question
+    // that causes a fence starts its interval. The ATF job id ends the interval when a released item is claimed again.
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Database, string Server, Guid Id), (string JobId, long AskedAt)> lastQuestion = new();
+
+    (string Database, string Server, Guid Id) QuestionKey(Guid id) => (teams.DatabasePath, server, id);
+
+    internal static bool RemembersQuestion(string server, Guid id) => lastQuestion.Keys.Any(k => k.Server == server && k.Id == id);
+
+    // The release command runs in another process, so only the missing claim shows that a time has no use any more.
+    void RetireQuestions(IReadOnlyList<PRFactoryTeamRecord> claims)
+    {
+        var open = claims.Select(team => (team.WorkItemId, team.AtfJobId)).ToHashSet();
+        foreach (var entry in lastQuestion.Where(q => q.Key.Database == teams.DatabasePath))
+        {
+            if (clock.GetElapsedTime(entry.Value.AskedAt) >= FencedQuestionInterval
+                || entry.Key.Server == server && !open.Contains((entry.Key.Id, entry.Value.JobId)))
+            {
+                lastQuestion.TryRemove(entry);
+            }
+        }
+    }
+
+    /// <summary>For tests that simulate a daemon restart, which forgets the backoff and the last acceptance question.</summary>
+    internal static void ForgetTransportFailures(string server, Guid id)
+    {
+        transportRetry.TryRemove((server, id), out _);
+        foreach (var key in lastQuestion.Keys.Where(k => k.Server == server && k.Id == id)) { lastQuestion.TryRemove(key, out _); }
+    }
+
+    bool FencedQuestionTooSoon(PRFactoryTeamRecord team) =>
+        lastQuestion.TryGetValue(QuestionKey(team.WorkItemId), out var last) && last.JobId == team.AtfJobId
+        && clock.GetElapsedTime(last.AskedAt) < FencedQuestionInterval;
+
+    // A rejected worker token fences only the authority row.
+    bool IsFenced(PRFactoryTeamRecord team) =>
+        team.AcceptanceState == "reconciliation_needed" || authority?.IsFenced(team.WorkItemId) == true;
+
+    /// <summary>Applies a server answer locally. A failed write forgets the question, so the next tick asks again and completes it.</summary>
+    async Task WriteAnswerAsync(Guid id, Func<Task> write)
+    {
+        try { await write(); }
+        catch (Exception ex) when (ex is StorageException or SqliteException)
+        {
+            lastQuestion.TryRemove(QuestionKey(id), out _);
+            throw;
+        }
+    }
+
+    void FinishTeam(Guid id, string state)
+    {
+        teams.Finish(server, id, state);
+        lastQuestion.TryRemove(QuestionKey(id), out _);
+    }
 
     /// <summary>The first failure retries on the next tick (a server restart is short); later ones wait 4, 8, 16 and then 30 seconds.</summary>
     internal static TimeSpan TransportDelay(int failures) =>
@@ -285,7 +346,7 @@ public sealed partial class PRFactoryWorkItems(
             if (handovers?.Release(WorkspaceKey(team.WorkItemId)) is not null)
             {
                 await Observe(team.WorkItemId, "revoked", "handover_released", ct);
-                teams.Finish(server, team.WorkItemId, "completed");
+                FinishTeam(team.WorkItemId, "completed");
                 return;
             }
             if (!await ConfirmAcceptanceAsync(team, ct))
@@ -309,7 +370,7 @@ public sealed partial class PRFactoryWorkItems(
                 teams.MarkExternalClosed(server, team.WorkItemId);
             }
             StopManagedJobs(team.WorkItemId);
-            teams.Finish(server, team.WorkItemId, "failed");
+            FinishTeam(team.WorkItemId, "failed");
             log?.Invoke($"PRFactory work item {team.WorkItemId:D} lease_lost; local team closed; server answered {ex.Refusal}");
         }
         catch (PRFactoryStreamRejectedException ex)
@@ -332,6 +393,7 @@ public sealed partial class PRFactoryWorkItems(
         {
             throw new InvalidDataException("PRFactory acceptance identity is missing");
         }
+        if (IsFenced(team) && FencedQuestionTooSoon(team)) { return false; }
 
         var item = JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem)
             ?? throw new InvalidDataException("Invalid persisted PRFactory claim");
@@ -340,6 +402,7 @@ public sealed partial class PRFactoryWorkItems(
         if (team.AcceptanceState is "accepted" or "reconciliation_needed")
         {
             // A fenced team keeps polling only to observe a definitive server disposition.
+            lastQuestion[QuestionKey(team.WorkItemId)] = (jobId, clock.GetTimestamp());
             var observed = await client.GetAtfAcceptanceAsync(team.WorkItemId, machine, jobId, ct, sandboxV1);
             return await ApplyAcceptanceAsync(team, observed, ct);
         }
@@ -360,6 +423,8 @@ public sealed partial class PRFactoryWorkItems(
         {
             log?.Invoke($"PRFactory work item {team.WorkItemId:D} is Sandboxed but runs with full access here: {downgrade}");
         }
+        // The GET after a 404 belongs to this same question.
+        lastQuestion[QuestionKey(team.WorkItemId)] = (jobId, clock.GetTimestamp());
         var accepted = await client.AcceptAtfAsync(team.WorkItemId, machine, lease, jobId, ct, report);
         if (accepted.Result == PRFactoryClient.AcceptanceResult.NotFound)
         {
@@ -403,15 +468,21 @@ public sealed partial class PRFactoryWorkItems(
         switch (acceptance.Disposition)
         {
             case "accepted" when team.AcceptanceState != "reconciliation_needed":
-                teams.SetAcceptance(server, id, "accepted");
-                await Observe(id, "accepted", null, ct);
+                await WriteAnswerAsync(id, () =>
+                {
+                    teams.SetAcceptance(server, id, "accepted");
+                    return Observe(id, "accepted", null, ct);
+                });
                 return true;
             case "accepted":
                 return false; // Fencing is sticky; ordinary acceptance never reopens it.
             case "completed" or "cancelled" or "revoked":
                 // Definitive: stop owned execution (retried until quiescent) and close the local team.
-                await Observe(id, acceptance.Disposition, acceptance.Reason, ct);
-                teams.Finish(server, id, acceptance.Disposition == "completed" ? "completed" : "failed");
+                await WriteAnswerAsync(id, async () =>
+                {
+                    await Observe(id, acceptance.Disposition, acceptance.Reason, ct);
+                    FinishTeam(id, acceptance.Disposition == "completed" ? "completed" : "failed");
+                });
                 log?.Invoke($"PRFactory work item {id:D} {acceptance.Disposition} by server; local execution stopped");
                 return false;
             default:
@@ -424,8 +495,11 @@ public sealed partial class PRFactoryWorkItems(
     // after SetAcceptance committed) but neither re-sets the state nor logs again.
     async Task FenceAsync(Guid id, string reason, CancellationToken ct, bool alreadyFenced = false, string? answer = null)
     {
-        if (!alreadyFenced) { teams.SetAcceptance(server, id, "reconciliation_needed"); }
-        await Observe(id, "reconciliation-needed", answer is null ? reason : $"{reason}; server answered {answer}", ct);
+        await WriteAnswerAsync(id, () =>
+        {
+            if (!alreadyFenced) { teams.SetAcceptance(server, id, "reconciliation_needed"); }
+            return Observe(id, "reconciliation-needed", answer is null ? reason : $"{reason}; server answered {answer}", ct);
+        });
         if (alreadyFenced) { return; }
         log?.Invoke($"PRFactory work item {id:D} reconciliation needed ({reason}); dispatch and publication fenced{(answer is null ? "" : "; server answered " + answer)}");
     }
@@ -1234,7 +1308,7 @@ public sealed partial class PRFactoryWorkItems(
             });
             await coordinator.ReleaseAsync(item, workspace, machine, atfJob, request.Reason, Quiescent, ct, Preserve);
             await Observe(item.Id, "revoked", "handover_released", ct);
-            teams.Finish(server, item.Id, "completed");
+            FinishTeam(item.Id, "completed");
             heldReasons.TryRemove((server, item.Id), out _);
             try
             {
@@ -1692,7 +1766,7 @@ public sealed partial class PRFactoryWorkItems(
                         .Concat(repositoryResults?.Select(r => r.BranchName) ?? []), log, ct);
             }
             StopManagedJobs(item.Id);
-            teams.Finish(server, item.Id, "completed");
+            FinishTeam(item.Id, "completed");
             await Observe(item.Id, "completed", null, ct); // Also closes retained interactive sessions.
         }
         else
@@ -1702,7 +1776,7 @@ public sealed partial class PRFactoryWorkItems(
             await Guard(item.Id, () => client.FailAsync(item.Id, item.LeaseToken, error, ct,
                 rateLimited || retryable, rateLimited ? RateLimitDetails(error) : ""), ct);
             StopManagedJobs(item.Id);
-            teams.Finish(server, item.Id, error.StartsWith("multi-repository", StringComparison.Ordinal) ? "refused" : "failed");
+            FinishTeam(item.Id, error.StartsWith("multi-repository", StringComparison.Ordinal) ? "refused" : "failed");
             await Observe(item.Id, "completed", "failure_reported", ct);
         }
     }

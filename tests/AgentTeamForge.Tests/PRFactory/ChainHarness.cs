@@ -45,7 +45,7 @@ sealed class ChainHarness : IDisposable
             executionStopped: ExecutionStopped);
         cancelAndClose = stopAgent.CancelAndClose;
         Authority = new PRFactoryAuthority(ChainServer.Url, Authorities, Teams, stopAgent.CancelAndClose,
-            (_, _) => true, id => Store.GetJob(id)?.Status is not (JobStatus.Queued or JobStatus.Running));
+            (_, _) => true, id => !HoldStops && Store.GetJob(id)?.Status is not (JobStatus.Queued or JobStatus.Running));
     }
 
     /// <summary>A second daemon on its own database and clone, sharing the peer's server and remote.</summary>
@@ -71,7 +71,7 @@ sealed class ChainHarness : IDisposable
             executionStopped: ExecutionStopped);
         cancelAndClose = stopAgent.CancelAndClose;
         Authority = new PRFactoryAuthority(ChainServer.Url, Authorities, Teams, stopAgent.CancelAndClose,
-            (_, _) => true, id => Store.GetJob(id)?.Status is not (JobStatus.Queued or JobStatus.Running));
+            (_, _) => true, id => !HoldStops && Store.GetJob(id)?.Status is not (JobStatus.Queued or JobStatus.Running));
     }
 
     public string Remote { get; }
@@ -94,6 +94,8 @@ sealed class ChainHarness : IDisposable
     public string WorkspaceRoot => root.File("workspaces");
     /// <summary>What the dispatcher's StopReconciled reports: NoRecord is the proof that no owned pane or marked process is left.</summary>
     public ReconcileStop Reconcile { get; set; } = ReconcileStop.Refused;
+    /// <summary>The authority never sees an owned turn unwind, as with an agent that ignores its stop.</summary>
+    public bool HoldStops { get; set; }
     bool ExecutionStopped(string id) => Store.GetJob(id)?.Status is { } status
         && (status is not (JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation)
             || status == JobStatus.NeedsReconciliation && Reconcile != ReconcileStop.Refused);
@@ -123,7 +125,7 @@ sealed class ChainHarness : IDisposable
     }
 
     public PRFactoryWorkItems Adapter(bool baseWip = false, Func<SubmitJobRequest, JobResult>? submit = null,
-        Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null) => new(ChainServer.Url,
+        Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null, TimeProvider? clock = null) => new(ChainServer.Url,
         Server.Item.RepositoryId is { } repositoryId
             ? SecondaryId is { } secondary ? [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch), new RepositoryMapping(secondary, SecondaryRepo!)]
                 : [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch)] : [], Teams, client ?? Server.Client(),
@@ -134,7 +136,7 @@ sealed class ChainHarness : IDisposable
         handovers: baseWip ? new PRFactoryHandoverStore(Database) : null,
         repositorySets: SecondaryId is null ? null : new PRFactoryRepositorySet(new PRFactoryRepositorySetStore(Database),
             new PRFactoryWorkspace(Workspaces), new PRFactoryWorkspaceStore(Database), new PRFactoryHandoverStore(Database)),
-        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose);
+        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, clock: clock);
 
     public Task TickAsync() => Adapter().TickAsync(Machine, CancellationToken.None);
 
