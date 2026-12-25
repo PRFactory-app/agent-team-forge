@@ -31,9 +31,9 @@ public sealed class HelperConsoleTests
     }
 
     /// <summary>Records every helper that this flow, and flows started from it, start.</summary>
-    static ConcurrentQueue<HelperStart> Record()
+    static ConcurrentQueue<HelperStart> Record(ConcurrentQueue<HelperStart>? into = null)
     {
-        var starts = new ConcurrentQueue<HelperStart>();
+        var starts = into ?? new ConcurrentQueue<HelperStart>();
         HelperConsole.Starting.Value = info => starts.Enqueue(new([.. info.ArgumentList], info.CreateNoWindow));
         return starts;
     }
@@ -113,18 +113,81 @@ public sealed class HelperConsoleTests
         AssertAll(starts, noWindow: true);
     }
 
-    [Fact]
-    public async Task Pull_request_helpers_start_without_a_console_window()
+    [Theory]
+    [InlineData("github")]
+    [InlineData("bitbucket")]
+    public async Task Pull_request_helpers_start_without_a_console_window(string host)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Console windows exist only on Windows.");
-        var starts = Record();
+        var github = host == "github";
+        using var f = github ? new PullRequestTests.Fixture() : new PullRequestTests.Fixture(remote: PullRequestTests.BbRemote);
+        using var stubs = new TempStateDir();
+        var teams = new PRFactoryTeamStore(JobDatabase.Create(stubs.File("teams.db"), TimeSpan.FromSeconds(2)));
+        var client = f.Client();
+        var adapter = new PRFactoryWorkItems(PullRequestTests.Url, [new RepositoryMapping(f.Repo, stubs.Path)], teams, client,
+            _ => throw new InvalidOperationException("no team job expected"), _ => null, () => { },
+            pullRequests: f.DefaultRunnerExecutor(github ? "mikaelliljedahl" : null));
 
-        var result = await Marked(() => PRFactoryPullRequests.RunProcessAsync(
-            new ProcessSpec("git", ["--version"]), TestContext.Current.CancellationToken));
+        var starts = new ConcurrentQueue<HelperStart>();
+        var unexpected = new ConcurrentQueue<string>();
+        var created = false;
+        var replies = 0;
+        await RunConnectorAsync(async (_, ct) =>
+        {
+            // Set here, so that only starts of the connector step are seen, not those of the test setup.
+            Record(starts);
+            var record = HelperConsole.Starting.Value!;
+            // Every helper is redirected to a local script, so no real gh or git credential is ever reached.
+            HelperConsole.Starting.Value = info =>
+            {
+                record(info);
+                var args = string.Join(' ', info.ArgumentList);
+                var reply = args switch
+                {
+                    "credential fill" when !github => "password=" + PullRequestTests.BbToken,
+                    _ when !github => null,
+                    _ when args.StartsWith("auth token ", StringComparison.Ordinal) => PullRequestTests.Token,
+                    _ when args.StartsWith("api ", StringComparison.Ordinal) => PullRequestTests.Sha,
+                    _ when args.StartsWith("pr list ", StringComparison.Ordinal) =>
+                        "[" + (created ? PullRequestTests.Fixture.Entry(7, PullRequestTests.Sha) : "") + "]",
+                    _ when args.StartsWith("pr create ", StringComparison.Ordinal) => "https://github.com/x/y/pull/7",
+                    _ => null,
+                };
+                if (reply is null)
+                {
+                    unexpected.Enqueue(info.FileName + " " + args);
+                    throw new InvalidOperationException("unexpected helper: " + info.FileName + " " + args);
+                }
+                created |= args.StartsWith("pr create ", StringComparison.Ordinal);
+                var name = $"reply{++replies}";
+                File.WriteAllText(stubs.File(name + ".txt"), reply + "\n");
+                // stdin is read to the end, or the parent's write can hit a broken pipe.
+                File.WriteAllText(stubs.File(name + ".cmd"), "@echo off\r\n"
+                    + (info.RedirectStandardInput ? "findstr \"^\" >nul\r\n" : "") + $"type \"%~dp0{name}.txt\"\r\n");
+                info.FileName = "cmd.exe";
+                info.ArgumentList.Clear();
+                info.ArgumentList.Add("/d");
+                info.ArgumentList.Add("/c");
+                info.ArgumentList.Add(stubs.File(name + ".cmd"));
+            };
+            await client.SupportsBaseWipAsync(ct);
+            await adapter.TickAsync(null, ct);
+            return f.Completions.Count + f.Failures.Count > 0;
+        });
 
-        Assert.Equal(0, result.ExitCode);
-        Assert.StartsWith("git version", result.Stdout);
-        Assert.True(Assert.Single(starts).NoWindow);
+        Assert.Empty(unexpected);
+        Assert.Empty(f.Failures);
+        Assert.Single(f.Completions);
+        if (github)
+        {
+            Assert.Contains(starts, s => s.Runs("auth", "token", "--user", "mikaelliljedahl"));
+            var create = Assert.Single(starts, s => s.Runs("pr", "create"));
+            Assert.True(create.Runs("--repo", "mikaelliljedahl/atf-demo"), create.ToString());
+            Assert.True(create.Runs("--head", "prfactory/PRF-1"), create.ToString());
+            Assert.True(create.Runs("--base", "main"), create.ToString());
+        }
+        else { Assert.Contains(starts, s => s.Runs("credential", "fill")); }
+        AssertAll(starts, noWindow: true);
     }
 
     [Fact]

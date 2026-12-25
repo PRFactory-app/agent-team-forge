@@ -395,7 +395,7 @@ public sealed partial class PRFactoryPullRequests(
 
     static bool BranchName(string name) => BranchPattern().IsMatch(name) && !name.Contains("..", StringComparison.Ordinal);
 
-    internal static async Task<ProcessResult> RunProcessAsync(ProcessSpec spec, CancellationToken ct)
+    static async Task<ProcessResult> RunProcessAsync(ProcessSpec spec, CancellationToken ct)
     {
         var info = new ProcessStartInfo(spec.File)
         {

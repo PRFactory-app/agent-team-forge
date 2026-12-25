@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using System.Globalization;
@@ -125,7 +126,11 @@ internal static class PRFactoryAttachments
         foreach (var arg in args) { start.ArgumentList.Add(arg); }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        using var process = NonInteractiveProcess.Start(start) ?? throw new InvalidDataException("Cannot generate attachment diff");
+        Process? started;
+        try { started = NonInteractiveProcess.Start(start); }
+        // The raw message names the executable and working directory; only the error number is safe to report.
+        catch (Win32Exception ex) { throw new InvalidDataException($"Cannot generate attachment diff: git could not start (error {ex.NativeErrorCode})"); }
+        using var process = started ?? throw new InvalidDataException("Cannot generate attachment diff");
         try
         {
             var error = ReadCapped(process.StandardError.BaseStream, 2000, timeout.Token);

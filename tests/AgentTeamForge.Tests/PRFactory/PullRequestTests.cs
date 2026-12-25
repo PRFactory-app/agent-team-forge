@@ -11,16 +11,16 @@ namespace AgentTeamForge.Tests.PRFactory;
 /// <summary>pull-request-v1: the worker opens the pull request with gh; fake gh, no network.</summary>
 public sealed class PullRequestTests
 {
-    const string Url = "https://pullrequest.example.test";
-    const string Sha = "0123456789abcdef0123456789abcdef01234567";
-    const string Token = "gho_FAKEFAKEFAKEFAKEFAKEFAKEFAKE0123";
+    internal const string Url = "https://pullrequest.example.test";
+    internal const string Sha = "0123456789abcdef0123456789abcdef01234567";
+    internal const string Token = "gho_FAKEFAKEFAKEFAKEFAKEFAKEFAKE0123";
     const string Remote = "https://github.com/mikaelliljedahl/atf-demo.git";
-    const string BbRemote = "https://x-token-auth@bitbucket.org/ws/atf-demo.git";
-    const string BbToken = "ATCTT3xFfGN0FAKEFAKEFAKEFAKEFAKEFAKE0123";
+    internal const string BbRemote = "https://x-token-auth@bitbucket.org/ws/atf-demo.git";
+    internal const string BbToken = "ATCTT3xFfGN0FAKEFAKEFAKEFAKEFAKEFAKE0123";
     const string AzRemote = "https://mliljedahl@dev.azure.com/mliljedahl/Sandbox/_git/GitSandbox";
     static readonly string AzToken = new string('f', 76) + "AZDO" + "abcd";
 
-    sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         readonly TempStateDir dir = new();
         public Guid Repo = Guid.NewGuid();
@@ -208,6 +208,10 @@ public sealed class PullRequestTests
 
         public PRFactoryPullRequests Executor(string? user = "mikaelliljedahl") =>
             new(Url, [new RepositoryMapping(Repo, dir.Path)], user, Client(), Publications, Logs.Add, Gh, new Handler(Rest));
+
+        /// <summary>The adapter with its own process runner, so helpers really start.</summary>
+        public PRFactoryPullRequests DefaultRunnerExecutor(string? user) =>
+            new(Url, [new RepositoryMapping(Repo, dir.Path)], user, Client(), Publications, Logs.Add, http: new Handler(Rest));
 
         public Task Handle(string? user = "mikaelliljedahl") => Executor(user).HandleAsync(Item, CancellationToken.None);
 

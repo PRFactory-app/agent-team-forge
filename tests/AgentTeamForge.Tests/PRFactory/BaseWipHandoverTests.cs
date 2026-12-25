@@ -164,6 +164,36 @@ public sealed class BaseWipHandoverTests
         Assert.Empty(h.Server.Completions);
     }
 
+    [Fact]
+    public async Task A_local_pre_push_hook_that_prints_an_authorization_header_does_not_leak_it()
+    {
+        using var h = new ChainHarness(Work("Implementation"));
+        h.Server.BaseWipSupported = true;
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        var (lead, _) = h.StartOne();
+        var head = ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
+        // Ask git where the linked lead worktree resolves its hooks.
+        var hooks = ChainHarness.Git(lead.Cwd!, "rev-parse", "--path-format=absolute", "--git-path", "hooks");
+        Directory.CreateDirectory(hooks);
+        var hook = Path.Combine(hooks, "pre-push");
+        File.WriteAllText(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\nAuthorization: Bearer SYNTHETICTOKEN\nEOT\nexit 1\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+
+        var report = Assert.Single(h.Server.WipReports, r => r.GetProperty("headSha").GetString() == head);
+        Assert.Contains("ATF-HOOK-REFUSAL", report.GetProperty("failureMessage").GetString());
+        Assert.Contains(h.Logs, line => line.Contains("ATF-HOOK-REFUSAL"));
+        foreach (var output in h.Server.WipReports.Select(r => r.GetRawText()).Concat(h.Logs))
+        {
+            Assert.DoesNotContain("SYNTHETICTOKEN", output);
+        }
+        Assert.Equal(JobStatus.Running, h.Store.GetJob(lead.JobId)!.Status);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

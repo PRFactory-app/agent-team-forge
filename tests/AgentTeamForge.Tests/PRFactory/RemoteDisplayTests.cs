@@ -20,4 +20,15 @@ public sealed class RemoteDisplayTests
         Assert.DoesNotContain("SECRET", display);
         Assert.DoesNotContain("%53%45%43%52%45%54", display, StringComparison.OrdinalIgnoreCase);
     }
+
+    [Theory]
+    [InlineData("> Authorization: Bearer SECRET\nrefused", "> Authorization: ***\nrefused")]
+    [InlineData("Authorization: Basic SECRET==\r\nrefused", "Authorization: ***\r\nrefused")]
+    [InlineData("authorization=bearer SECRET", "authorization= ***")]
+    [InlineData("Proxy-Authorization: Basic SECRET", "Proxy-Authorization: ***")]
+    [InlineData("{\"Authorization\": \"Bearer SECRET\"}", "{\"Authorization\": ***")]
+    [InlineData("Authorization:\nBearer SECRET\nrefused", "Authorization: ***\nrefused")]
+    [InlineData("authorization failed for the bearer\nrefused", "authorization failed for the bearer\nrefused")]
+    public void Output_redaction_drops_authorization_header_values(string output, string expected) =>
+        Assert.Equal(expected, RemoteDisplay.RedactOutput(output));
 }

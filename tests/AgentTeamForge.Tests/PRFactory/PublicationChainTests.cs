@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using AgentTeamForge.Business.Features.Jobs;
+using AgentTeamForge.Business.Features.Processes;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
 
@@ -146,6 +148,28 @@ public sealed class PublicationChainTests
             Assert.Contains("Invalid regexp", failure);
             Assert.Empty(h.Server.Blobs);
         }
+    }
+
+    [Fact]
+    public async Task A_refused_git_launch_for_the_attachment_diff_reaches_PRFactory()
+    {
+        using var h = new ChainHarness(Implementation());
+        h.Server.BlobsSupported = true;
+        await h.TickAsync();
+        Assert.Single(h.RunQueued(job => ChainHarness.Commit(job.Cwd!, "base.txt", "changed\n")));
+        // Windows can deny execution of git after the branch is already published.
+        HelperConsole.Starting.Value = info =>
+        {
+            if (info.ArgumentList.Contains("--no-textconv")) { throw new Win32Exception(5); }
+        };
+        try { await h.TickAsync(); }
+        finally { HelperConsole.Starting.Value = null; }
+
+        Assert.NotNull(h.RemoteHead("prfactory/" + h.Server.Item.Id));
+        Assert.Contains("Cannot upload attachments: Cannot generate attachment diff: git could not start (error 5)",
+            Assert.Single(h.Server.Failures));
+        Assert.Empty(h.Server.Completions);
+        Assert.Empty(h.Server.Blobs);
     }
 
     [Fact]
