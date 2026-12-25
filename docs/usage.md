@@ -141,6 +141,22 @@ Other `submit_job` options:
   at minimal, low, medium and high effort respectively. A Codex short name
   (`sol`, `luna`, `terra`, `astra`) needs a readable model list; otherwise the
   job is refused, and the reason is in `daemon.log`.
+
+  Pi can answer `pi --list-models` slowly, so ATF reads the Pi list in the
+  background and a submit never waits for it:
+
+  - ATF stops a Pi lookup after 60 seconds (Codex, Cursor and Antigravity: 20
+    seconds).
+  - With no Pi list yet, ATF accepts a job that names a Pi model or tier without
+    a model check.
+  - ATF uses the last known Pi list, whatever its age, until a new read
+    succeeds. The list is not kept across a daemon restart.
+  - Settings and `list_backends` (`model_catalog_status`) show why the list is
+    missing or may be out of date.
+
+  A wrong model name that ATF did not check fails when the job runs. A headless
+  job ends as `failed` with Pi's error. For an interactive job, read the error
+  in the Pi terminal.
 - `effort`: for Claude or a raw Codex/Pi model; a tier sets its own effort.
   Claude takes `low` to `max`, Pi `off` to `max`. Codex takes the levels its
   model catalog (`codex debug models`) reports for that model, or its full
@@ -172,8 +188,9 @@ Other `submit_job` options:
 MCP tools for managed jobs: `submit_job`, `get_job`, `get_job_output`,
 `get_job_activity`, `follow_up`, `list_jobs`, `list_backends`, `stop_job`,
 `stop_agent`, `interrupt_job`, `revive_agent`, `session_info`, `set_session_name`, `resume_session`,
-`register_codex_wake`. `list_backends` reports executable availability and
-model/tier choices. `get_job.delivery` exposes durable delivery evidence. Coming from win-agent-teams? See the
+`register_codex_wake`. `list_backends` reports executable availability,
+model/tier choices and, in `model_catalog_status`, the state of the Pi model
+list. `get_job.delivery` exposes durable delivery evidence. Coming from win-agent-teams? See the
 [migration guide](migrating-from-win-agent-teams.md).
 
 ### Sandbox settings

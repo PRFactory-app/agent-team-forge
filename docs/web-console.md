@@ -110,6 +110,14 @@ A changed tier in Settings never falls back.
   Otherwise enter a model slug; admission checks it once a catalog is known.
   The Pi dropdown lists every provider/model `pi --list-models` reports, so a
   Pi tier can map to a Claude model such as `anthropic/claude-opus-5-6`.
+- The Pi list is read in the background, and ATF stops a lookup after 60
+  seconds. With no Pi list, ATF accepts a tier save, and a job that names a Pi
+  model or tier, without a model check. ATF uses the last known list until a
+  new read succeeds. A headless job with a wrong model ends as `failed` with
+  Pi's error; for an interactive job, read the error in the Pi terminal.
+- A note under the Pi heading shows that the first read still runs, that Pi
+  reported no models, or why the last read failed. `list_backends` shows the
+  same reason.
 - The effort list is the one the daemon validates against. For Codex it is
   the reasoning levels the catalog reports for the row's model (so `ultra`
   is offered only where the model supports it); a rejected save marks the
@@ -118,7 +126,8 @@ A changed tier in Settings never falls back.
   existing session).
 
 API: `GET /api/settings/tiers` returns effective and default tables plus cached
-catalogs. `PUT /api/settings/tiers` accepts
+catalogs, and `model_catalog_status` when there is something to report about the
+Pi list (`GET /api/config` does the same). `PUT /api/settings/tiers` accepts
 `{ "backend": "codex", "tier": "xhigh", "model": "…", "effort": "xhigh" }`;
 omit `model` to reset one tier, or send `{ "reset_all": true }`.
 

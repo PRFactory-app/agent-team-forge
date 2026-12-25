@@ -37,6 +37,23 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
         && jobStore.GetJob(callerJobId) is { } caller && JobSafety.Read(caller.Options).RequestedSandboxed
             ? SafetyMode.Sandboxed : null;
 
+    /// <summary>The cached model lists, and why the Pi list is missing or old. Each pair comes from one snapshot.</summary>
+    (Dictionary<string, IReadOnlyCollection<string>> Models, Dictionary<string, ModelCatalogStatus>? Status) ModelCatalog()
+    {
+        var models = new Dictionary<string, IReadOnlyCollection<string>>();
+        Dictionary<string, ModelCatalogStatus>? status = null;
+        foreach (var backend in new[] { "codex", "pi", "cursor" })
+        {
+            var snapshot = modelDiscovery?.Snapshot(backend);
+            models[backend] = snapshot?.Models ?? [];
+            if (snapshot?.Status is { } reason && configuredBackends?.Contains(backend) == true)
+            {
+                (status ??= [])[backend] = reason;
+            }
+        }
+        return (models, status);
+    }
+
     public IpcResponse Handle(IpcRequest request)
     {
         // Relay requests must not acquire WakeRoutingGate: the coordinator holds it while awaiting this receipt.
@@ -219,16 +236,13 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
             case IpcProtocol.JobCapabilities:
                 _ = modelDiscovery?.Warm(configuredBackends ?? []);
                 var installed = BackendAvailability.ReadInstalled(configuredBackends ?? []);
+                var (capabilityModels, capabilityStatus) = ModelCatalog();
                 return new IpcResponse(true, Outcome: "capabilities", Backends: configuredBackends ?? [],
                     BackendAvailability: BackendAvailability.Read(configuredBackends ?? [], launchMode), BackendInstalled: installed,
                     BackendSignIn: BackendAvailability.ReadSignIn(installed), LaunchMode: launchMode, ModelOptions: ModelSelection.ConsoleOptions,
-                    ModelCatalog: new Dictionary<string, IReadOnlyCollection<string>>
-                    {
-                        ["codex"] = modelDiscovery?.CachedModels("codex") ?? [],
-                        ["pi"] = modelDiscovery?.CachedModels("pi") ?? [],
-                        ["cursor"] = modelDiscovery?.CachedModels("cursor") ?? []
-                    },
-                    Tiers: tierMap?.Settings(), HerdrPlacement: herdrPlacement?.Default, HerdrMode: herdrPlacement is not null);
+                    ModelCatalog: capabilityModels,
+                    Tiers: tierMap?.Settings(), HerdrPlacement: herdrPlacement?.Default, HerdrMode: herdrPlacement is not null)
+                { ModelCatalogStatus = capabilityStatus };
             case IpcProtocol.HerdrPlacementGet:
                 return herdrPlacement is null ? new IpcResponse(false, JobErrors.InvalidRequest)
                     : new IpcResponse(true, Outcome: "herdr_placement", HerdrPlacement: herdrPlacement.Default, HerdrMode: true);
@@ -244,14 +258,10 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
                 return retentionSettings?.Handle(request) ?? new IpcResponse(false, JobErrors.InvalidRequest);
             case IpcProtocol.TierSettingsGet:
                 _ = modelDiscovery?.Warm(configuredBackends ?? []);
-                return tierMap is null ? new IpcResponse(false, JobErrors.InvalidRequest)
-                    : new IpcResponse(true, Outcome: "tiers", Tiers: tierMap.Settings(), ModelCatalog:
-                        new Dictionary<string, IReadOnlyCollection<string>>
-                        {
-                            ["codex"] = modelDiscovery?.CachedModels("codex") ?? [],
-                            ["pi"] = modelDiscovery?.CachedModels("pi") ?? [],
-                            ["cursor"] = modelDiscovery?.CachedModels("cursor") ?? []
-                        }, ModelEfforts: tierMap.ModelEfforts());
+                if (tierMap is null) { return new IpcResponse(false, JobErrors.InvalidRequest); }
+                var (tierModels, tierStatus) = ModelCatalog();
+                return new IpcResponse(true, Outcome: "tiers", Tiers: tierMap.Settings(), ModelCatalog: tierModels, ModelEfforts: tierMap.ModelEfforts())
+                { ModelCatalogStatus = tierStatus };
             case IpcProtocol.TierSettingsPut:
                 if (tierMap is null)
                 {
