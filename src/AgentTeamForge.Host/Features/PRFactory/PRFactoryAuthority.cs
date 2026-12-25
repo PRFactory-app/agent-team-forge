@@ -15,12 +15,20 @@ public sealed class PRFactoryAuthority(
     Func<string, string, bool> revokeMember, Func<string, bool> executionStopped) : IDisposable
 {
     readonly SemaphoreSlim gate = new(1, 1);
+    // One stop pass at a time. A slow agent stop holds this and not the gate, so it delays no answer of the server.
+    readonly SemaphoreSlim stops = new(1, 1);
     readonly HashSet<Guid> confirmed = [];
     readonly Dictionary<Guid, int> inFlight = [];
+    // A rejected token fences every owned claim one by one; true until each one has its durable stop intent.
+    bool tokenFencePending;
     public bool IntakeBlocked { get; private set; }
     public string Server => server;
 
-    public void Dispose() => gate.Dispose();
+    public void Dispose()
+    {
+        gate.Dispose();
+        stops.Dispose();
+    }
 
     /// <summary>Dispatcher admission for a queued owned turn: only while this instance holds fresh confirmation.</summary>
     public bool MayLaunch(Guid id)
@@ -69,9 +77,17 @@ public sealed class PRFactoryAuthority(
 
     public async Task ObserveAsync(Guid id, string disposition, string? reason = null, CancellationToken ct = default)
     {
+        await RecordAsync(id, disposition, reason, ct);
+        await RetryStopsAsync(ct);
+    }
+
+    /// <summary>Writes the disposition and its durable stop intent only; the caller runs the stops with <see cref="RetryStopsAsync"/>.</summary>
+    public async Task RecordAsync(Guid id, string disposition, string? reason = null, CancellationToken ct = default)
+    {
         await gate.WaitAsync(ct);
         try
         {
+            WriteTokenFence(); // An answer must not confirm a claim that an unfinished token fence still covers.
             store.Set(server, id, disposition, reason);
             lock (confirmed)
             {
@@ -83,7 +99,6 @@ public sealed class PRFactoryAuthority(
             }
         }
         finally { gate.Release(); }
-        await RetryStopsAsync(ct);
     }
 
     public async Task TransportFailureAsync(Guid id, HttpStatusCode? status, CancellationToken ct = default)
@@ -96,12 +111,7 @@ public sealed class PRFactoryAuthority(
             {
                 IntakeBlocked = true;
                 lock (confirmed) { confirmed.Clear(); }
-                var owned = teams.Pending(server).Select(t => t.WorkItemId)
-                    .Concat(store.Read(server).Where(r => r.Disposition == "accepted").Select(r => r.WorkItemId)).Distinct();
-                foreach (var item in owned)
-                {
-                    store.Set(server, item, "reconciliation-needed", "token_rejected");
-                }
+                tokenFencePending = true; // Written with the stops below, and by each later pass until it succeeds.
             }
             else if (status == HttpStatusCode.NotFound)
             {
@@ -112,40 +122,69 @@ public sealed class PRFactoryAuthority(
         await RetryStopsAsync(ct);
     }
 
-    public async Task RetryStopsAsync(CancellationToken ct = default)
+    // Under the gate. Blocked intake keeps the set of claims stable, and a claim that is already fenced keeps its row.
+    void WriteTokenFence()
     {
-        await gate.WaitAsync(ct);
-        try
+        if (!tokenFencePending) { return; }
+        var owned = teams.Pending(server).Select(t => t.WorkItemId)
+            .Concat(store.Read(server).Where(r => r.Disposition == "accepted").Select(r => r.WorkItemId)).Distinct();
+        foreach (var item in owned)
         {
-            foreach (var row in store.Read(server).Where(r => r.Stopping))
-            {
-                var complete = !inFlight.ContainsKey(row.WorkItemId);
-                // Enumerate descendants too: deferred deliveries may not yet have a member mapping.
-                foreach (var job in store.OwnedTurns(server, row.WorkItemId))
-                {
-                    try
-                    {
-                        var closed = cancelAndClose(job);
-                        complete &= closed.Error is null && executionStopped(job);
-                    }
-                    catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
-                    {
-                        complete = false;
-                    }
-                }
-                foreach (var member in teams.ExternalMembers(server, row.WorkItemId).Where(m => !m.Closed))
-                {
-                    // Existing revocation invalidates tickets/mailbox access; never touches a human PID.
-                    if (revokeMember(member.TeamId, member.ActualName))
-                    {
-                        teams.MarkExternalClosed(server, row.WorkItemId, member.Member);
-                    }
-                    else { complete = false; }
-                }
-                if (complete) { store.Stopped(server, row.WorkItemId); }
-            }
+            store.Set(server, item, "reconciliation-needed", "token_rejected");
         }
-        finally { gate.Release(); }
+        tokenFencePending = false;
     }
 
+    public async Task RetryStopsAsync(CancellationToken ct = default)
+    {
+        await stops.WaitAsync(ct);
+        try
+        {
+            // Each tick comes here first, so a reconnect cannot continue a claim whose token fence was not written.
+            // The stops that are already recorded do not wait for that write.
+            try
+            {
+                await gate.WaitAsync(ct);
+                try { WriteTokenFence(); }
+                finally { gate.Release(); }
+            }
+            finally { await StopFencedAsync(ct); }
+        }
+        finally { stops.Release(); }
+    }
+
+    async Task StopFencedAsync(CancellationToken ct)
+    {
+        foreach (var row in store.Read(server).Where(r => r.Stopping))
+        {
+            // Read before the scan: a recorded fence admits no new effect, and a finished one has persisted its turns.
+            await gate.WaitAsync(ct);
+            bool complete;
+            try { complete = !inFlight.ContainsKey(row.WorkItemId); }
+            finally { gate.Release(); }
+            // Enumerate descendants too: deferred deliveries may not yet have a member mapping.
+            foreach (var job in store.OwnedTurns(server, row.WorkItemId))
+            {
+                try
+                {
+                    var closed = cancelAndClose(job);
+                    complete &= closed.Error is null && executionStopped(job);
+                }
+                catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                {
+                    complete = false;
+                }
+            }
+            foreach (var member in teams.ExternalMembers(server, row.WorkItemId).Where(m => !m.Closed))
+            {
+                // Existing revocation invalidates tickets/mailbox access; never touches a human PID.
+                if (revokeMember(member.TeamId, member.ActualName))
+                {
+                    teams.MarkExternalClosed(server, row.WorkItemId, member.Member);
+                }
+                else { complete = false; }
+            }
+            if (complete) { store.Stopped(server, row.WorkItemId); }
+        }
+    }
 }

@@ -84,8 +84,9 @@ public sealed class AuthorityWiringTests
             (_, _) => true, id => store.GetJob(id)?.Status is not (JobStatus.Queued or JobStatus.Running));
         var client = server.Client();
         var logs = new List<string>();
+        var questions = new PRFactoryQuestions();
         PRFactoryWorkItems Adapter() => new(ChainServer.Url, [new RepositoryMapping(server.Item.RepositoryId!.Value, dir.Path)], teams, client,
-            accept.Execute, store.GetJob, () => { }, stopJob: stop.Execute, authority: authority, log: logs.Add);
+            accept.Execute, store.GetJob, () => { }, stopJob: stop.Execute, authority: authority, log: logs.Add, questions: questions);
 
         await Adapter().TickAsync(Machine, TestContext.Current.CancellationToken);
         Assert.True(authority.MayLaunch(server.Item.Id));
@@ -93,9 +94,11 @@ public sealed class AuthorityWiringTests
         teams.SetAcceptance(ChainServer.Url, server.Item.Id, "reconciliation_needed");
         Assert.Equal("accepted", Assert.Single(rows.Read(ChainServer.Url)).Disposition);
 
-        PRFactoryWorkItems.ForgetTransportFailures(ChainServer.Url, server.Item.Id); // The crash in that gap restarts the daemon.
+        // The crash in that gap restarts the daemon, which has no memory of the last question.
+        questions = new();
         server.Status = 6;
         await Adapter().TickAsync(Machine, TestContext.Current.CancellationToken);
+        await questions.IdleAsync();
         Assert.Equal("reconciliation-needed", Assert.Single(rows.Read(ChainServer.Url)).Disposition);
         Assert.False(authority.MayLaunch(server.Item.Id));
         Assert.DoesNotContain(logs, l => l.Contains("reconciliation needed", StringComparison.Ordinal));
