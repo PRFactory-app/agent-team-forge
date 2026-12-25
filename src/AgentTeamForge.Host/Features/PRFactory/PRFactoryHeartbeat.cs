@@ -14,8 +14,7 @@ public static class PRFactoryHeartbeat
         Action<string>? log = null,
         Func<PRFactoryClient, PRFactorySettings, Guid, bool, CancellationToken, Task>? onConnected = null,
         Func<CancellationToken, Task>? onTokenRejected = null, Func<bool>? activeWork = null,
-        Func<CancellationToken, Task>? onUnavailable = null,
-        Func<PRFactoryClient, PRFactorySettings, CancellationToken, Task>? onWaiting = null)
+        Func<CancellationToken, Task>? onUnavailable = null)
     {
         delay ??= Task.Delay;
         log ??= _ => { };
@@ -97,20 +96,15 @@ public static class PRFactoryHeartbeat
                         interval = TimeSpan.FromSeconds(Math.Clamp(registration.HeartbeatIntervalSeconds, 1, 3600));
                         log($"PRFactory machine registered: {machineId}");
                     }
-                    else
+                    else if (!await client!.HeartbeatMachineAsync(machineId.Value, ct))
                     {
-                        var beat = client!.HeartbeatMachineAsync(machineId.Value, ct);
-                        await BesideAsync(beat, client, settings);
-                        if (!await beat)
-                        {
-                            machineId = null; // Server forgot this registration: register again.
-                            throw new HttpRequestException("PRFactory machine registration expired");
-                        }
+                        machineId = null; // Server forgot this registration: register again.
+                        throw new HttpRequestException("PRFactory machine registration expired");
                     }
                     failures = 0;
                     if (onConnected is not null)
                     {
-                        await BesideAsync(Task.Run(() => onConnected(client!, settings, machineId!.Value, true, ct), ct), client!, settings);
+                        await onConnected(client!, settings, machineId!.Value, true, ct);
                     }
 
                     // While teams are active, commands/answers/waits tick every ~2 s between machine heartbeats.
@@ -126,7 +120,7 @@ public static class PRFactoryHeartbeat
                             remaining = TimeSpan.Zero;
                             break;
                         }
-                        await BesideAsync(Task.Run(() => onConnected(client!, settings, machineId!.Value, false, ct), ct), client!, settings);
+                        await onConnected(client!, settings, machineId!.Value, false, ct);
                     }
                     await delay(remaining, ct);
                 }
@@ -173,25 +167,6 @@ public static class PRFactoryHeartbeat
             }
         }
         finally { http?.Dispose(); }
-
-        // One slow request can hold this loop for minutes; fenced questions that become due meanwhile get their own pass.
-        // The tick runs on the pool, because an agent stop can block its thread.
-        async Task BesideAsync(Task work, PRFactoryClient client, PRFactorySettings settings)
-        {
-            while (onWaiting is not null && !work.IsCompleted && !ct.IsCancellationRequested)
-            {
-                using var finished = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var won = await Task.WhenAny(work, delay(FastTick, finished.Token));
-                finished.Cancel();
-                if (won == work || ct.IsCancellationRequested) { break; }
-                try { await onWaiting(client, settings, ct); }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    log($"PRFactory fenced questions deferred ({StorageException.Describe(ex)})");
-                }
-            }
-            await work;
-        }
     }
 
     static bool StillConfigured(StateDirectory state, string? connection)
