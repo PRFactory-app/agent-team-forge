@@ -193,6 +193,9 @@ licence. It is not an OSI open source licence.
 
 This is a summary. The [LICENSE](LICENSE) file has the full terms.
 
+The licences of redistributed third-party components are in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 ## Learn more
 
 - [Usage guide](docs/usage.md) and [install, upgrade, uninstall](docs/install.md)

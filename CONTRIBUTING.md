@@ -184,6 +184,9 @@ This is the "inbound=outbound" rule in
 [GitHub's Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service#6-contributions-under-repository-license).
 You do not have to sign a separate document or add a sign-off line.
 
+When a redistributed package changes, update
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
 ## Documentation map
 
 | Document | Contents |
