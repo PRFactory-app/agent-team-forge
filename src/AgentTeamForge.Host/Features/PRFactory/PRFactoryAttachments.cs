@@ -16,7 +16,7 @@ internal static class PRFactoryAttachments
     internal const int MaxAttemptBytes = 50 * 1024 * 1024;
 
     public static async Task<List<PRFactoryAttachment>> CollectAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item,
-        string cwd, PublicationReceipt? publication, CancellationToken ct)
+        string cwd, PublicationReceipt? publication, CancellationToken ct, IReadOnlyList<PRFactoryAttachmentFile>? kept = null)
     {
         var uploads = new List<PRFactoryAttachment>();
         long total = 0;
@@ -94,27 +94,34 @@ internal static class PRFactoryAttachments
             if (summary.Length > 2000) { summary = summary[..1980] + "\nSummary truncated."; }
             await Add("diff", "changes.patch", "text/x-diff", patch, intent.BaseSha, intent.HeadSha, summary, truncated);
         }
-        if (!string.IsNullOrWhiteSpace(item.TicketArtefactFolder))
+        foreach (var file in kept ?? await ReadFilesAsync(item, cwd, total, ct))
         {
-            var relative = Path.Combine(item.TicketArtefactFolder, "attachments");
-            var folder = PRFactoryArtefacts.SafePath(cwd, relative);
-            if (Directory.Exists(folder))
-            {
-                foreach (var path in Directory.EnumerateFiles(folder).Order(StringComparer.Ordinal))
-                {
-                    var media = AttachmentFiles.MediaType(path);
-                    if (media is null) { continue; }
-                    PRFactoryArtefacts.SafePath(cwd, Path.GetRelativePath(cwd, path));
-                    await using var stream = File.OpenRead(path);
-                    if (stream.Length > MaxFileBytes || total + stream.Length > MaxAttemptBytes)
-                    { throw new InvalidDataException($"Attachment limit exceeded at {Path.GetFileName(path)} (10 MiB/file, 50 MiB/attempt)"); }
-                    var (bytes, oversized) = await ReadCapped(stream, MaxFileBytes, ct);
-                    if (oversized) { throw new InvalidDataException($"Attachment exceeds 10 MiB: {Path.GetFileName(path)}"); }
-                    await Add("attachment", Path.GetFileName(path), media, bytes);
-                }
-            }
+            await Add("attachment", file.FileName, file.MediaType, file.Content);
         }
         return uploads;
+    }
+
+    /// <summary>The attachment files of the checkout. <paramref name="used"/> counts against the limit of one attempt.</summary>
+    internal static async Task<List<PRFactoryAttachmentFile>> ReadFilesAsync(PRFactoryWorkItem item, string cwd, long used, CancellationToken ct)
+    {
+        var files = new List<PRFactoryAttachmentFile>();
+        if (string.IsNullOrWhiteSpace(item.TicketArtefactFolder)) { return files; }
+        var folder = PRFactoryArtefacts.SafePath(cwd, Path.Combine(item.TicketArtefactFolder, "attachments"));
+        if (!Directory.Exists(folder)) { return files; }
+        foreach (var path in Directory.EnumerateFiles(folder).Order(StringComparer.Ordinal))
+        {
+            var media = AttachmentFiles.MediaType(path);
+            if (media is null) { continue; }
+            PRFactoryArtefacts.SafePath(cwd, Path.GetRelativePath(cwd, path));
+            await using var stream = File.OpenRead(path);
+            if (stream.Length > MaxFileBytes || used + stream.Length > MaxAttemptBytes)
+            { throw new InvalidDataException($"Attachment limit exceeded at {Path.GetFileName(path)} (10 MiB/file, 50 MiB/attempt)"); }
+            var (bytes, oversized) = await ReadCapped(stream, MaxFileBytes, ct);
+            if (oversized) { throw new InvalidDataException($"Attachment exceeds 10 MiB: {Path.GetFileName(path)}"); }
+            used += bytes.Length;
+            files.Add(new(Path.GetFileName(path), media, bytes));
+        }
+        return files;
     }
 
     static async Task<(byte[] Bytes, bool Truncated)> GitOutput(string cwd, int cap, CancellationToken ct, params string[] args)

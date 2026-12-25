@@ -1252,7 +1252,7 @@ public sealed partial class PRFactoryWorkItems(
         && source != Guid.Empty && source != item.Id && publications is not null && workspaceRoot is not null
         && !PRFactoryRepositorySet.HasSecondaries(item);
 
-    // True only when the work is complete and origin no longer names the recorded remote, so publication must fail.
+    // True only when the work is complete and origin is gone or names another remote, so publication must fail.
     async Task<bool> FinishedButRedirectedAsync(PRFactoryWorkItem item, int managedMembers)
     {
         var jobs = teams.ManagedMembers(server, item.Id).GroupBy(m => m.Member).Select(g => getJob(g.Last().JobId)).ToArray();
@@ -1263,7 +1263,7 @@ public sealed partial class PRFactoryWorkItems(
             return false;
         }
         try { return await TeamWorkspace.OriginAsync(repository) != remote; }
-        catch (InvalidOperationException) { return false; }
+        catch (InvalidOperationException) { return true; } // No origin. Publication makes the same branch and cleanliness checks.
     }
 
     PublicationReceipt? PublicationOf(Guid workItemId, Guid repositoryId) => publications?.Get($"{server}|{workItemId:D}|{repositoryId:D}");
@@ -1695,6 +1695,11 @@ public sealed partial class PRFactoryWorkItems(
         if (retry) { result = job?.ResultText; }
         cwd = job is null ? cwd : JobWorktree.WorkingDirectory(job) ?? cwd;
         var workspace = workspaces?.Get(WorkspaceKey(item.Id));
+        // What the source item kept when its push failed. Its checkout can have changed or be gone since then.
+        var kept = retry && publications?.Documents($"{server}|{item.PublishFromWorkItemId:D}|{item.RepositoryId:D}") is { } documents
+            ? JsonSerializer.Deserialize(documents, PRFactoryWorkItemJson.Default.PRFactoryRetainedOutput)
+            : null;
+        if (kept is not null) { result = kept.ResultText; }
         PublicationReceipt? receipt = null;
         List<PRFactoryRepositoryFreshnessRequest>? repositoryResults = null;
         var failureKind = "";
@@ -1735,6 +1740,7 @@ public sealed partial class PRFactoryWorkItems(
                 if (unverified && !retry && item.Type == "Implementation" && repositorySets?.Get(WorkspaceKey(item.Id)) is null)
                 {
                     failureKind = PublicationFailure;
+                    await KeepOutputAsync(item, row!.Intent.PublicationId, cwd, job?.ResultText, ct);
                 }
             }
         }
@@ -1754,7 +1760,7 @@ public sealed partial class PRFactoryWorkItems(
                         ? planSet.Members.Select(entry => (Guid.Parse(entry.Id), entry.Name,
                             workspaces!.Get(entry.WorkspaceKey)!.LeadPath,
                             workspaces.Get(entry.WorkspaceKey)!.BaseSha, workspaces.Get(entry.WorkspaceKey)!.BaseBranch)).ToArray() : null;
-                    var artefacts = await PRFactoryArtefacts.CollectAsync(item,
+                    var artefacts = kept?.Artefacts ?? await PRFactoryArtefacts.CollectAsync(item,
                         cwd ?? throw new InvalidDataException("Missing lead worktree"), job?.ResultText, ct, planRepositories,
                         workspace?.BaseSha, workspace?.BaseBranch);
                     payload = JsonSerializer.Serialize(new PRFactoryArtefactRequest(artefacts, item.LeaseToken), PRFactoryWorkItemJson.Default.PRFactoryArtefactRequest);
@@ -1803,7 +1809,7 @@ public sealed partial class PRFactoryWorkItems(
                 if (pending is null)
                 {
                     var uploads = await PRFactoryAttachments.CollectAsync(team, item,
-                        cwd ?? throw new InvalidDataException("Missing attachment workspace"), receipt, ct);
+                        cwd ?? throw new InvalidDataException("Missing attachment workspace"), receipt, ct, kept?.Attachments);
                     teams.FreezeAttachments(server, item.Id, uploads);
                     pending = teams.PendingAttachments(server, item.Id)!;
                 }
@@ -1868,6 +1874,23 @@ public sealed partial class PRFactoryWorkItems(
             StopManagedJobs(item.Id);
             FinishTeam(item.Id, error.StartsWith("multi-repository", StringComparison.Ordinal) ? "refused" : "failed");
             await Observe(item.Id, "completed", "failure_reported", ct);
+        }
+    }
+
+    /// <summary>Saves the documents of a finished commit whose push failed, so a Retry uploads what the agent left.</summary>
+    async Task KeepOutputAsync(PRFactoryWorkItem item, string publicationId, string? cwd, string? result, CancellationToken ct)
+    {
+        if (cwd is null) { return; }
+        try
+        {
+            var output = new PRFactoryRetainedOutput(result, await PRFactoryArtefacts.CollectAsync(item, cwd, result, ct),
+                await PRFactoryAttachments.ReadFilesAsync(item, cwd, 0, ct));
+            publications!.SaveDocuments(publicationId, JsonSerializer.Serialize(output, PRFactoryWorkItemJson.Default.PRFactoryRetainedOutput));
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            // The push failure stays the reported one. The Retry then reads the checkout and reports what is wrong there.
+            log?.Invoke($"PRFactory work item {item.Id:D} documents not kept for Retry: {ex.Message}");
         }
     }
 

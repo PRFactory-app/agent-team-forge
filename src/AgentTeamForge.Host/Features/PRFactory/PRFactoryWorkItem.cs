@@ -112,6 +112,9 @@ public sealed record PRFactoryAtfAcceptanceResponse(string? AtfJobId, System.Tex
 public sealed record PRFactoryLeaseHeartbeatRequest(Guid LeaseToken);
 public sealed record PRFactoryArtefactFile(string FileName, string Content, string? Kind);
 public sealed record PRFactoryArtefactRequest(List<PRFactoryArtefactFile> Artefacts, Guid? LeaseToken);
+// Local only: what a Retry uploads for a finished commit.
+public sealed record PRFactoryAttachmentFile(string FileName, string MediaType, byte[] Content);
+public sealed record PRFactoryRetainedOutput(string? ResultText, List<PRFactoryArtefactFile> Artefacts, List<PRFactoryAttachmentFile> Attachments);
 public sealed record PRFactoryCompletionRequest(bool Success, string? ResultMarkdown, string? ResultBranch, string? ResultCommitSha, string Metadata, Guid? LeaseToken,
     PRFactoryRemotePublication? Publication = null, List<PRFactoryRepositoryFreshnessRequest>? RepositoryResults = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PRFactoryUsageReport? Usage = null);
@@ -154,6 +157,7 @@ public sealed record PRFactoryStreamResponse(bool Accepted, Dictionary<string, l
 [JsonSerializable(typeof(PRFactoryAtfAcceptanceResponse))]
 [JsonSerializable(typeof(PRFactoryLeaseHeartbeatRequest))]
 [JsonSerializable(typeof(PRFactoryArtefactRequest))]
+[JsonSerializable(typeof(PRFactoryRetainedOutput))]
 [JsonSerializable(typeof(PRFactoryPlanBasis))]
 [JsonSerializable(typeof(PRFactoryCompletionRequest))]
 [JsonSerializable(typeof(PRFactoryUsageReport))]

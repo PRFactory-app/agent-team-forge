@@ -26,7 +26,7 @@ public static partial class RemoteDisplay
     [GeneratedRegex(@"([A-Za-z][A-Za-z0-9+.-]*://[^\s'""?#]*)[?#][^\s'""]*")]
     private static partial Regex UrlQuery();
 
-    [GeneratedRegex(@"((?:password|passwd|pwd|token|secret|api[_-]?key|authorization:\s*(?:basic|bearer))(?:\s*[=:]\s*|\s+(?<=(?:basic|bearer)\s+)))[^\s'""&;,]+", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"((?:password|passwd|pwd|token|secret|api[_-]?key|authorization:\s*(?:basic|bearer))(?:\s*[=:]\s*|\s+(?<=(?:basic|bearer)\s+)))(?:""(?:\\.|[^""\\\n])*""?|'(?:\\.|[^'\\\n])*'?|[^\s'""&;,]+)", RegexOptions.IgnoreCase)]
     private static partial Regex SecretPair();
 
     // GitHub, GitLab, Atlassian (Bitbucket) and Azure DevOps token formats.

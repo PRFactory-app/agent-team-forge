@@ -281,7 +281,9 @@ single-repository Implementation item, the failure report also carries
 
 A Retry can then send `publishFromWorkItemId` with the ID of that work item. ATF
 pushes the recorded commit to the earlier publish branch without an agent, and
-completes the new item with the earlier documents, result and patch. If the
+completes the new item with the earlier documents, result and patch. ATF saves
+the documents, attachments and result when the push fails, so a later change to
+the lead checkout does not change them. If the
 commit is provably gone, the failure carries
 `{"kind":"finished-work-missing"}`. A repository that ATF cannot read is an
 ordinary failure. If the earlier lead checkout is gone, ATF creates one in

@@ -1,7 +1,6 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using AgentTeamForge.Business;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
@@ -97,6 +96,25 @@ public sealed class PublishRetryTests
         Assert.Equal(("main", h.BaseSha), (details.GetProperty("baseBranch").GetString(), details.GetProperty("baseSha").GetString()));
     }
 
+    [Theory]
+    [InlineData('"')]
+    [InlineData('\'')]
+    public async Task A_quoted_password_is_not_in_the_saved_failure_or_the_ticket_message(char quote)
+    {
+        using var h = new ChainHarness(Implementation());
+        RefusePush(h, $"MARKER password={quote}sample private value{quote}");
+
+        await FailSource(h, refuse: false);
+
+        var saved = h.Teams.ArtefactDelivery(ChainServer.Url, h.Server.Item.Id)!.Failure!;
+        foreach (var text in new[] { saved, Message(h, 0) })
+        {
+            Assert.Contains("MARKER", text);
+            Assert.DoesNotContain("sample", text);
+            Assert.DoesNotContain("private value", text);
+        }
+    }
+
     [Fact]
     public async Task A_long_credential_url_is_not_in_the_saved_failure_or_the_ticket_message()
     {
@@ -137,18 +155,21 @@ public sealed class PublishRetryTests
         AssertNoQueuedJob(h);
     }
 
-    [Fact]
-    public async Task Retry_after_a_wrong_remote_pushes_the_same_commit_without_an_agent()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Retry_after_a_wrong_remote_pushes_the_same_commit_without_an_agent(bool removed)
     {
         using var h = new ChainHarness(Implementation());
         await h.TickAsync();
         var lead = Assert.Single(h.RunQueued(job => ChainHarness.Commit(job.Cwd!, "src/feature.txt", "implemented")));
         var source = new Source(h.Server.Item.Id, lead.Cwd!, ChainHarness.Git(lead.Cwd!, "rev-parse", "HEAD"));
-        ChainHarness.Git(h.Repo, "remote", "set-url", "origin", h.Remote + "-wrong");
+        if (removed) { ChainHarness.Git(h.Repo, "remote", "remove", "origin"); }
+        else { ChainHarness.Git(h.Repo, "remote", "set-url", "origin", h.Remote + "-wrong"); }
         await h.TickAsync();
         Assert.Equal("publication-failed", Kind(h, 0));
         var sourceRow = Row(h, source.Id);
-        ChainHarness.Git(h.Repo, "remote", "set-url", "origin", h.Remote);
+        ChainHarness.Git(h.Repo, "remote", removed ? "add" : "set-url", "origin", h.Remote);
 
         var retry = OfferRetry(h, source.Id);
         await h.TickAsync();
@@ -359,8 +380,12 @@ public sealed class PublishRetryTests
         AssertNoQueuedJob(h);
     }
 
-    [Fact]
-    public async Task Retry_uploads_the_earlier_documents_result_and_changes_patch()
+    [Theory]
+    [InlineData("kept")]
+    [InlineData("head-moved")]
+    [InlineData("lead-removed")]
+    [InlineData("released")]
+    public async Task Retry_uploads_the_earlier_documents_result_and_changes_patch(string lead)
     {
         using var h = new ChainHarness(Implementation());
         h.Server.BlobsSupported = true;
@@ -368,9 +393,18 @@ public sealed class PublishRetryTests
         {
             ChainHarness.Commit(job.Cwd!, "docs/PRF-16/committed.md", "# Committed");
             File.WriteAllText(Path.Combine(job.Cwd!, "docs/PRF-16/uncommitted.md"), "# Uncommitted");
+            Directory.CreateDirectory(Path.Combine(job.Cwd!, "docs/PRF-16/attachments"));
+            File.WriteAllText(Path.Combine(job.Cwd!, "docs/PRF-16/attachments/notes.txt"), "ATTACHED");
         }, reply: "RESULT of the implementation");
         AllowPush(h);
         Assert.Empty(h.Server.Artefacts);
+        if (lead == "head-moved")
+        {
+            ChainHarness.Git(h.Repo, "branch", "keep", source.Head);
+            ChainHarness.Git(source.Lead, "reset", "--hard", h.BaseSha);
+        }
+        if (lead is "lead-removed" or "released") { Directory.Delete(source.Lead, recursive: true); }
+        if (lead == "released") { Release(h, source.Id); }
 
         OfferRetry(h, source.Id);
         await h.TickAsync();
@@ -379,7 +413,9 @@ public sealed class PublishRetryTests
         Assert.Contains("# Committed", artefacts);
         Assert.Contains("# Uncommitted", artefacts);
         Assert.Equal("RESULT of the implementation", Assert.Single(h.Server.Completions).GetProperty("resultMarkdown").GetString());
-        var patch = Assert.Single(h.Server.Blobs);
+        var attached = Assert.Single(h.Server.Blobs, b => b.Fields["FileName"] == "notes.txt");
+        Assert.Equal("ATTACHED", Encoding.UTF8.GetString(attached.File));
+        var patch = Assert.Single(h.Server.Blobs, b => b.Fields["FileName"] == "changes.patch");
         Assert.Equal(("changes.patch", source.Head), (patch.Fields["FileName"], patch.Fields["HeadCommitSha"]));
         Assert.Contains("+implemented", Encoding.UTF8.GetString(patch.File));
     }
@@ -458,7 +494,8 @@ public sealed class PublishRetryTests
             if (name == "publication.after-intent") { throw new IOException("simulated crash"); }
         });
         await h.TickAsync();
-        Assert.Contains($"\"publishFromWorkItemId\":\"{source.Id}\"", h.Teams.Get(ChainServer.Url, retry)!.ClaimedJson);
+        var claimed = JsonElement.Parse(h.Teams.Get(ChainServer.Url, retry)!.ClaimedJson);
+        Assert.Equal(source.Id, claimed.GetProperty("publishFromWorkItemId").GetGuid());
         h.Checkpoints = null;
 
         await h.TickAsync();

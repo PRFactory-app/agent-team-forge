@@ -328,12 +328,13 @@ public sealed class BranchPublisherTests
             case "changed": await Git(cwd, "remote", "set-url", "--push", "origin", other); break;
             default: await Git(cwd, "config", $"url.{other}.pushInsteadOf", rig.Request.Remote); break;
         }
-        using var publisher = rig.Publisher();
+        var authorized = 0;
+        using var publisher = new BranchPublisher(rig.Store, async (_, effect, _) => { authorized++; await effect(); return true; });
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
             publisher.PublishRetainedAsync(rig.Request, rig.Head, TestContext.Current.CancellationToken));
 
-        Assert.Contains("identity mismatch", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, authorized); // Refused before the publisher asks to push.
         Assert.Equal("", await Git(cwd, "ls-remote", rig.Request.Remote));
         Assert.Equal("", await Git(cwd, "ls-remote", other));
     }
