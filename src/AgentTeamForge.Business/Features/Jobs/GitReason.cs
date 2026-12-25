@@ -8,7 +8,7 @@ public static partial class GitReason
 {
     const int Limit = 2000;
     const int Head = 600;
-    // Room for one line that shows a removal, with its line ends.
+    // Room for the marker between the start and the end, with its line ends.
     const int MarkerRoom = 40;
     const string Removed = "[redacted]";
 
@@ -34,9 +34,10 @@ public static partial class GitReason
         var query = word.AsSpan(rest).IndexOfAny('?', '#');
         var end = query < 0 ? word.Length : rest + query;
         var location = word[rest..end];
-        if (word.IndexOf('@', end) >= 0 && location.Contains(':'))
+        if (word.IndexOf('@', end) >= 0 && location.Contains(':') && (!Authority().IsMatch(location) || HostPath().IsMatch(word, end)))
         {
             // The '@' can be a part of the query, or end a password with a raw '?' or '#'. The colon can be before that password.
+            // It is a port or a part of the path only if the location is valid and no path follows the '@', as it does after a host.
             location = Removed;
         }
         else if (location.LastIndexOf('@') is var at and >= 0)
@@ -59,12 +60,21 @@ public static partial class GitReason
         if (errorStart < tailStart && errorEnd > headEnd)
         {
             // The line is not completely in the start or in the end: the last part begins with it, and the start gets what it leaves.
-            var length = errorEnd - errorStart;
-            var room = Limit - (errorStart > 0 ? MarkerRoom : 0) - (errorEnd < text.Length ? MarkerRoom : 0);
-            if (length > room) { room = Limit - 2 * MarkerRoom; }
-            headEnd = Math.Clamp(room - length, 0, Math.Min(headEnd, errorStart));
+            // Text that is not longer than its marker stays. A marker only gets shorter when more text stays.
+            var after = text.Length - errorEnd;
+            var beforeCost = Math.Min(errorStart, Marker(errorStart, before: true).Length);
+            var afterCost = Math.Min(after, Marker(after, before: false).Length);
+            var spare = Limit - beforeCost - (errorEnd - errorStart) - afterCost;
             tailStart = errorStart;
-            tailEnd = Math.Min(text.Length, errorStart + room - headEnd);
+            if (errorStart == beforeCost) { headEnd = errorStart; }
+            else
+            {
+                headEnd = Math.Clamp(spare, 0, Math.Min(headEnd, errorStart));
+                spare -= headEnd;
+            }
+            tailEnd = spare < 0 ? errorStart + Limit - beforeCost - Marker(text.Length - errorStart, before: false).Length
+                : after == afterCost ? text.Length
+                : Math.Min(text.Length, errorEnd + spare);
         }
         if (DividesPair(text, headEnd)) { headEnd--; }
         if (DividesPair(text, tailStart)) { tailStart++; }
@@ -130,6 +140,14 @@ public static partial class GitReason
 
     [GeneratedRegex(@"(?<!(?<![A-Za-z0-9+.-])file)://", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NetworkUrl();
+
+    // A host name or an IPv6 address, then an optional port and an optional path.
+    [GeneratedRegex(@"^(?:[\w.-]+|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?(?:/[^@]*)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex Authority();
+
+    // Git adds a slash and a quote after a URL, and that is not a path.
+    [GeneratedRegex(@"@[^@/]*/+[^/'""]")]
+    private static partial Regex HostPath();
 
     [GeneratedRegex(@"(\b(?:Proxy-)?Authorization[""']?[ \t]*[:=][ \t]*)[^\r\n]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AuthorizationHeader();
