@@ -240,7 +240,12 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
             expected + ":refs/atf/workspace-start/" + Guid.NewGuid().ToString("N")];
         var exact = await Run(repo, args);
         if (exact.Result is { ExitCode: 0 }) { return expected; }
-        // The first fetch can have the real cause, for example the network, while the second one is only refused.
+        // The first fetch can have the real cause, for example the login, while the second one is only refused or gives no reason.
+        if (exact.Result is null && fetched.Result.ExitCode != 0)
+        {
+            throw new WorkspacePreparationException(
+                $"{GitReason.Describe(args, fetched)}\nThen, for the commit {expected}: {GitReason.Describe(args, exact)}");
+        }
         if (exact.Result is { } refused && fetched.Result is { ExitCode: not 0 } first && first.Error.Trim() != refused.Error.Trim())
         {
             exact = exact with { Result = refused with { Error = first.Error.TrimEnd() + "\n" + refused.Error } };

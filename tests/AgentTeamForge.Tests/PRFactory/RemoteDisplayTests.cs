@@ -11,13 +11,17 @@ public sealed class RemoteDisplayTests
     [InlineData("https://u:prefix@SECRET:tail@h/r.git", "https://h/r.git")]
     [InlineData("A1+.-://u:SECRET@h/r.git?next=ssh://u:SECRET@other/r#end", "A1+.-://h/r.git?[redacted]")]
     [InlineData("git@host:team/repo.git", "git@host:team/repo.git")]
-    [InlineData("ssh://u:SECRET@h?email=a@b#end", "ssh://[redacted]@b#[redacted]")]
-    [InlineData("ssh://u:SECRET@h#email=a@b", "ssh://[redacted]@b")]
+    [InlineData("ssh://u:SECRET@h?email=a@b#end", "ssh://h?[redacted]")]
+    [InlineData("ssh://u:SECRET@h#email=a@b", "ssh://h#[redacted]")]
+    [InlineData("https://u:SEC?RET@h/r.git", "https://[redacted]?[redacted]")]
+    [InlineData("https://u:SEC/RET@h/r.git?t=SECRET@x", "https://[redacted]?[redacted]")]
+    [InlineData("https://u:SEC/RET@h/r.git", "https://[redacted]@h/r.git")]
     public void Redaction_preserves_spelling_outside_URI_userinfo(string remote, string expected)
     {
         var display = RemoteDisplay.Redact(remote);
         Assert.Equal(expected, display);
-        Assert.DoesNotContain("SECRET", display);
+        Assert.DoesNotContain("SEC", display);
+        Assert.DoesNotContain("RET", display);
         Assert.DoesNotContain("%53%45%43%52%45%54", display, StringComparison.OrdinalIgnoreCase);
     }
 }
