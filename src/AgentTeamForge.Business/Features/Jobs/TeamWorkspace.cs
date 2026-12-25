@@ -13,12 +13,27 @@ public sealed record WorkspaceRequest(string Key, string OwnedRoot, string? Repo
 public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
 {
     readonly SemaphoreSlim gate = new(1);
-    static readonly TimeSpan GitTimeout = TimeSpan.FromMinutes(10);
+    static TimeSpan GitTimeout => GitTimeoutOverride.Value ?? TimeSpan.FromMinutes(10);
+
+    /// <summary>Test seam: the deadline of a git command, shorter than a real fetch or checkout needs.</summary>
+    internal static readonly AsyncLocal<TimeSpan?> GitTimeoutOverride = new();
+
     public void Dispose() => gate.Dispose();
 
     public static async Task<string> Git(string cwd, params string[] args) =>
         await JobWorktree.GitAsync(cwd, GitTimeout, CancellationToken.None, args) ??
         throw new InvalidOperationException($"Git {args[0]} failed; workspace retained.");
+
+    /// <summary>A git command that prepares a workspace: its failure says why, for the ticket.</summary>
+    public static async Task<string> PreparationGit(string cwd, params string[] args)
+    {
+        var outcome = await Run(cwd, args);
+        return outcome.Result is { ExitCode: 0 } result ? result.Output.Trim() : throw Failed(args, outcome);
+    }
+
+    static Task<JobWorktree.GitOutcome> Run(string cwd, string[] args) => JobWorktree.RunCoreAsync(cwd, GitTimeout, CancellationToken.None, args);
+
+    static WorkspacePreparationException Failed(string[] args, JobWorktree.GitOutcome outcome) => new(GitReason.Describe(args, outcome));
 
     public WorkspaceSnapshot? Get(string key) => store.Get(key);
 
@@ -48,12 +63,12 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
     }
 
     /// <summary>The mapped checkout's configured origin; recorded once, then required to stay identical.</summary>
-    public static Task<string> OriginAsync(string repository) => Git(repository, "remote", "get-url", "origin");
+    public static Task<string> OriginAsync(string repository) => PreparationGit(repository, "remote", "get-url", "origin");
 
     /// <summary>The remote's default branch (its HEAD symref), used when the mapping names no base branch.</summary>
     public static async Task<string> DefaultBranchAsync(string repository)
     {
-        var symref = await Git(repository, "ls-remote", "--symref", "origin", "HEAD");
+        var symref = await PreparationGit(repository, "ls-remote", "--symref", "origin", "HEAD");
         var line = symref.Split('\n').FirstOrDefault(l => l.StartsWith("ref: refs/heads/", StringComparison.Ordinal));
         return line?["ref: refs/heads/".Length..].Split('\t')[0]
             ?? throw new InvalidOperationException("Remote default branch unknown; configure the mapping's base branch.");
@@ -87,7 +102,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
             if (request.RepositoryId is not null)
             {
                 var repo = request.RepositoryPath ?? throw new InvalidOperationException("Repository mapping missing.");
-                await ValidateRemote(repo, request.Remote);
+                await ValidateRemote(PreparationGit, repo, request.Remote);
                 selected = request.BaseBranch ?? throw new InvalidOperationException("Base branch missing.");
                 baseSha = await Fetch(repo, selected, request.ExpectedBaseSha, request.BaseFromItem);
                 start = baseSha;
@@ -102,7 +117,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
                 else if (request.ProjectInit && request.PublishBranch is not null)
                 {
                     await CheckBranch(repo, request.PublishBranch);
-                    var remote = await Git(repo, "ls-remote", "--heads", "origin", "refs/heads/" + request.PublishBranch);
+                    var remote = await PreparationGit(repo, "ls-remote", "--heads", "origin", "refs/heads/" + request.PublishBranch);
                     if (remote.Length > 0) { start = await Fetch(repo, request.PublishBranch, request.StartCommitSha); }
                     VerifySha(request.StartCommitSha, start);
                 }
@@ -134,24 +149,28 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
             foreach (var member in snapshot.Members) { PrivateFiles.CreateDirectory(member.Path); }
             return;
         }
-        await ValidateRemote(snapshot.RepositoryPath, snapshot.Remote);
-        if (!JobWorktree.Prepare(snapshot.RepositoryPath, snapshot.LeadPath, snapshot.InternalBranch!, snapshot.StartingSha!))
+        await ValidateRemote(PreparationGit, snapshot.RepositoryPath, snapshot.Remote);
+        if (JobWorktree.PrepareCheckout(snapshot.RepositoryPath, snapshot.LeadPath, snapshot.InternalBranch!, snapshot.StartingSha!) is { } lead)
         {
-            throw new InvalidOperationException("Lead workspace could not be recovered.");
+            throw new WorkspacePreparationException(lead.Existing
+                ? $"The existing lead workspace {snapshot.LeadPath} cannot be used: {lead.Detail}"
+                : $"The lead workspace could not be created: {lead.Detail}");
         }
         foreach (var member in snapshot.Members)
         {
-            if (!JobWorktree.Prepare(snapshot.RepositoryPath, member.Path, member.Branch!, snapshot.StartingSha!))
+            if (JobWorktree.PrepareCheckout(snapshot.RepositoryPath, member.Path, member.Branch!, snapshot.StartingSha!) is { } refusal)
             {
-                throw new InvalidOperationException("Child workspace could not be recovered.");
+                throw new WorkspacePreparationException(refusal.Existing
+                    ? $"The existing workspace {member.Path} of team member '{member.Name}' cannot be used: {refusal.Detail}"
+                    : $"The workspace of team member '{member.Name}' could not be created: {refusal.Detail}");
             }
         }
     }
 
-    static async Task ValidateRemote(string repo, string? expected)
+    static async Task ValidateRemote(Func<string, string[], Task<string>> git, string repo, string? expected)
     {
         // Strict identity is intentional: aliases must be approved in the mapping, not guessed.
-        var actual = await Git(repo, "remote", "get-url", "origin");
+        var actual = await git(repo, ["remote", "get-url", "origin"]);
         if (string.IsNullOrWhiteSpace(expected) || actual != expected)
         {
             throw new InvalidOperationException($"Repository '{repo}': mapped remote expected '{RemoteDisplay.Redact(expected)}'; checkout origin actual '{RemoteDisplay.Redact(actual)}'. Set origin to the mapping URL (git remote set-url origin <url>) or approve the alias in the mapping.");
@@ -159,7 +178,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
     }
 
     static async Task CheckBranch(string repo, string branch) =>
-        _ = await Git(repo, "check-ref-format", "refs/heads/" + branch);
+        _ = await PreparationGit(repo, "check-ref-format", "refs/heads/" + branch);
 
     static async Task<string> FetchRequired(string repo, string branch, string? expected, bool exactWipTip)
     {
@@ -171,7 +190,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
         if (exactWipTip && branch.StartsWith("wip/", StringComparison.Ordinal))
         {
             // base-wip-v1 handover adoption is tied to the remote branch's exact verified tip.
-            var remote = await Git(repo, "ls-remote", "--heads", "origin", "refs/heads/" + branch);
+            var remote = await PreparationGit(repo, "ls-remote", "--heads", "origin", "refs/heads/" + branch);
             var fields = remote.Split('\t');
             if (fields.Length != 2 || !fields[0].Equals(expected, StringComparison.OrdinalIgnoreCase))
             {
@@ -191,11 +210,11 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
         // FETCH_HEAD is shared with the user's checkout and other fetches.
         // Keep an owned ref as both an unambiguous result and a recovery object pin.
         var fetchedRef = "refs/atf/workspace-start/" + Guid.NewGuid().ToString("N");
-        string? tip = null;
-        try
+        string[] args = ["fetch", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch + ":" + fetchedRef];
+        var fetched = await Run(repo, args);
+        if (fetched.Result is not { ExitCode: 0 })
         {
-            try { await Git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "origin", "refs/heads/" + branch + ":" + fetchedRef); }
-            catch (InvalidOperationException) when (nameMissing)
+            if (nameMissing)
             {
                 // ls-remote also matches a ref that only ends with the name. Null means the remote did not answer.
                 var name = "refs/heads/" + branch;
@@ -204,30 +223,43 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
                 {
                     throw new InvalidOperationException($"Base branch '{branch}' does not exist in the remote repository.");
                 }
-                throw;
             }
-            tip = await Git(repo, "rev-parse", "--verify", fetchedRef + "^{commit}");
+            // A deleted branch does not matter while the remote still has the commit; a git that gave no answer does.
+            if (expected is null || fetched.Result is null) { throw Failed(args, fetched); }
         }
-        catch (InvalidOperationException) when (expected is not null) { }
-        if (expected is null) { return tip!; }
+        else
+        {
+            var tip = await PreparationGit(repo, "rev-parse", "--verify", fetchedRef + "^{commit}");
+            if (expected is null) { return tip; }
+        }
         expected = expected.ToLowerInvariant();
-        if (tip is not null && await IsAncestor(repo, expected, fetchedRef)) { return expected; }
+        if (fetched.Result.ExitCode == 0 && await IsAncestor(repo, expected, fetchedRef)) { return expected; }
         // Branch moved, was force-pushed or deleted: fetch the exact commit from the remote. --refetch
         // skips the local-object shortcut, so a commit that exists only in the user's checkout is refused.
-        try
+        args = ["fetch", "--no-tags", "--no-write-fetch-head", "--refetch", "origin",
+            expected + ":refs/atf/workspace-start/" + Guid.NewGuid().ToString("N")];
+        var exact = await Run(repo, args);
+        if (exact.Result is { ExitCode: 0 }) { return expected; }
+        // The first fetch can have the real cause, for example the network, while the second one is only refused.
+        if (exact.Result is { } refused && fetched.Result is { ExitCode: not 0 } first && first.Error.Trim() != refused.Error.Trim())
         {
-            await Git(repo, "fetch", "--no-tags", "--no-write-fetch-head", "--refetch", "origin",
-                expected + ":refs/atf/workspace-start/" + Guid.NewGuid().ToString("N"));
+            exact = exact with { Result = refused with { Error = first.Error.TrimEnd() + "\n" + refused.Error } };
         }
-        catch (InvalidOperationException)
-        {
-            throw new InvalidOperationException($"Expected workspace SHA {expected} is not on remote branch {branch}.");
-        }
-        return expected;
+        throw Failed(args, exact);
     }
 
-    static async Task<bool> IsAncestor(string repo, string commit, string of) =>
-        await JobWorktree.GitAsync(repo, GitTimeout, CancellationToken.None, "merge-base", "--is-ancestor", commit, of) is not null;
+    /// <summary>Exit 1 is "no" for both commands; any other failure is no answer and stops the preparation.</summary>
+    static async Task<bool> IsAncestor(string repo, string commit, string of)
+    {
+        // merge-base also fails, but not with exit 1, when the repository does not have the commit.
+        foreach (var args in (string[][])[["cat-file", "-e", commit], ["merge-base", "--is-ancestor", commit, of]])
+        {
+            var outcome = await Run(repo, args);
+            if (outcome.Result is { ExitCode: 1 }) { return false; }
+            if (outcome.Result is not { ExitCode: 0 }) { throw Failed(args, outcome); }
+        }
+        return true;
+    }
 
     static void VerifySha(string? expected, string actual)
     {
@@ -249,7 +281,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
             {
                 if (store.Integration(key, previous.Order)?.Applied != true) { throw new InvalidOperationException("Children must integrate in declared order."); }
             }
-            await ValidateRemote(workspace.RepositoryPath, workspace.Remote);
+            await ValidateRemote(Git, workspace.RepositoryPath, workspace.Remote);
             await Clean(workspace.LeadPath, artefactFolder);
             await Clean(member.Path, artefactFolder);
             if (JobWorktree.Branch(workspace.LeadPath) != workspace.InternalBranch || JobWorktree.Branch(member.Path) != member.Branch)
@@ -344,6 +376,9 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
         return full;
     }
 }
+
+/// <summary>Git could not prepare a workspace. The message is for the ticket: it has the reason, without credentials.</summary>
+public sealed class WorkspacePreparationException(string message) : InvalidOperationException(message);
 
 public sealed class WorkspaceConflictException(string[] files) : InvalidOperationException("Child integration conflict: " + string.Join(", ", files))
 {

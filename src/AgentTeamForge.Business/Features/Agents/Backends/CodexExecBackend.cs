@@ -34,6 +34,7 @@ public sealed class CodexExecBackend(string executable = "codex") : IJobBackend
         }
         ManagedChildContext.ClearInheritedIdentity(info);
         if (request.Sandbox is not null) { SandboxEnvironment.Restrict(info.Environment); }
+        if (request.LongPaths) { GitLongPaths.Apply(info.Environment); }
         OrphanedBackendProcess.Mark(info, request.Correlation);
 
         foreach (var argument in BuildArguments(request))

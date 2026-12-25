@@ -802,6 +802,8 @@ internal sealed record InteractiveLaunch(InteractiveAgentKind Kind, string Agent
     public string? HerdrPlacement { get; init; }
     public string? TabLabel { get; init; }
     public SandboxLaunch? Sandbox { get; init; }
+    /// <summary>The Windows Terminal wrapper turns on core.longpaths for the agent's git commands.</summary>
+    public bool LongPaths { get; init; }
 
     public InteractiveLaunch WithSelection(string options)
     {
