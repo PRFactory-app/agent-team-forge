@@ -15,7 +15,7 @@ https://github.com/user-attachments/assets/d80740ff-4354-414d-9f49-ef16c5bbfbd1
 
 See the lead start an agent in Herdr and get its result back.
 
-**Free forever.** Need tickets, shared workflows and teamwork? [PRFactory](https://app.prfactory.dev) is the optional paid companion.
+**Free forever.** [PRFactory](https://prfactory.dev) is the optional companion for teams: tickets, shared workflows and status per acceptance criterion. Try it free with 5 tickets a month; a paid plan covers real projects.
 
 ![AgentTeamForge web console: one lead session with its agents running, queued, finished and needing attention](docs/images/web-console.png)
 
@@ -111,6 +111,43 @@ https://github.com/user-attachments/assets/f6d3ff0b-b2ca-43ad-a7ee-ab781a966ac4
 - Claude Desktop or Codex Desktop can join a team with a one-time ticket
 - Checksum-verified install, upgrade and uninstall; optional start at login
 
+## Skills
+
+Nine general method skills, for any repository and any language. They work
+without AgentTeamForge; with it, the second agent runs for you.
+
+- [`atf-start`](skills/atf-start/SKILL.md): explains the four phases and selects the next skill.
+- [`atf-prd`](skills/atf-prd/SKILL.md): turns a rough request into a short spec with testable acceptance criteria.
+- [`atf-clarify`](skills/atf-clarify/SKILL.md): asks one round of questions, then applies the answers everywhere.
+- [`atf-plan`](skills/atf-plan/SKILL.md): writes an implementation plan and checks each code citation first.
+- [`atf-criteria-map`](skills/atf-criteria-map/SKILL.md): divides large work so that each criterion has one owner.
+- [`atf-test-plan`](skills/atf-test-plan/SKILL.md): gives each criterion named evidence in three test levels.
+- [`atf-plan-review`](skills/atf-plan-review/SKILL.md): a model from another vendor reviews the plan.
+- [`atf-code-review`](skills/atf-code-review/SKILL.md): a model from another vendor reviews the change.
+- [`atf-visual-qa`](skills/atf-visual-qa/SKILL.md): a browser agent tests the running product.
+
+### Install the skills
+
+In Claude Code:
+
+```text
+/plugin marketplace add PRFactory-app/agent-team-forge
+/plugin install atf-method@agent-team-forge
+/reload-plugins
+```
+
+In Codex:
+
+```sh
+codex plugin marketplace add PRFactory-app/agent-team-forge
+codex plugin add atf-method@agent-team-forge
+```
+
+Start a new Codex session after the install.
+
+In Claude Code, start with `/atf-method:atf-start`. See the [skills guide](skills/README.md)
+for the order of the skills and for how to copy one skill.
+
 ## Platform status
 
 - **Linux x64:** tested end to end with real agents.
@@ -121,7 +158,8 @@ https://github.com/user-attachments/assets/f6d3ff0b-b2ca-43ad-a7ee-ab781a966ac4
 ## PRFactory: tickets, workflows and teamwork
 
 AgentTeamForge is free forever and works fully on its own.
-[PRFactory](https://app.prfactory.dev) is the optional paid companion that adds:
+[PRFactory](https://prfactory.dev) is the optional companion for teams. Try it
+free with 5 tickets a month; a paid plan covers real projects. It adds:
 
 - **Ticket management:** tickets your agent team picks up, with results posted
   back to the ticket.
@@ -130,6 +168,30 @@ AgentTeamForge is free forever and works fully on its own.
 - **Collaboration** with other team members on projects.
 
 The connector is opt-in and off until you run `atf prfactory connect`.
+
+## Licence
+
+AgentTeamForge and its skills are source-available under
+[FSL-1.1-MIT](LICENSE), the Functional Source License with MIT as the future
+licence. It is not an OSI open source licence.
+
+- **What you may do:** use, copy, modify and redistribute the software for any
+  "Permitted Purpose". This includes internal use, non-commercial education and
+  non-commercial research.
+- **The one limit on purpose:** a "Competing Use" is not permitted. The licence says:
+
+  > A Competing Use means making the Software available to others in a commercial
+  > product or service that:
+  >
+  > 1. substitutes for the Software;
+  > 2. substitutes for any other product or service we offer using the Software
+  >    that exists as of the date we make the Software available; or
+  > 3. offers the same or substantially similar functionality as the Software.
+
+- **Later:** each version is also available under the MIT license from the second
+  anniversary of the date on which we make that version available.
+
+This is a summary. The [LICENSE](LICENSE) file has the full terms.
 
 ## Learn more
 

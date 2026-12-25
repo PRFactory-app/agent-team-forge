@@ -1,0 +1,23 @@
+{
+  "name": "atf-method",
+  "description": "Skills for requirements, plans, test plans, independent review and visual QA. They work in any repository and any language.",
+  "author": {
+    "name": "PRFactory-app",
+    "url": "https://github.com/PRFactory-app"
+  },
+  "homepage": "https://github.com/PRFactory-app/agent-team-forge/tree/main/skills",
+  "repository": "https://github.com/PRFactory-app/agent-team-forge",
+  "license": "FSL-1.1-MIT",
+  "keywords": ["requirements", "planning", "code-review", "testing", "visual-qa"],
+  "skills": [
+    "./atf-start",
+    "./atf-prd",
+    "./atf-clarify",
+    "./atf-criteria-map",
+    "./atf-plan",
+    "./atf-test-plan",
+    "./atf-plan-review",
+    "./atf-code-review",
+    "./atf-visual-qa"
+  ]
+}
