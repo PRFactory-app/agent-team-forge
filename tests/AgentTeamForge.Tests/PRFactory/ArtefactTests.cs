@@ -229,12 +229,52 @@ public sealed class ArtefactTests
         await run.Tick();
         var artefacts = Artefacts(run);
         Assert.Equal("json prd", Content(artefacts, "prd"));
-        Assert.Equal("agent qa", Content(artefacts, "qa-po"));
+        var qa = Content(artefacts, "qa-po");
+        Assert.Contains("json q", qa, StringComparison.Ordinal);
+        Assert.DoesNotContain("agent qa", qa, StringComparison.Ordinal);
 
         using var fileRun = new Run(Claim("TicketRefinement", context: PrdContext)) { ResultText = """{"prd_markdown":"json prd"}""" };
         fileRun.Write("prd.md", "agent prd");
         await fileRun.Tick();
         Assert.Equal("agent prd", Content(Artefacts(fileRun), "prd"));
+    }
+
+    // The two examples of the qa.md contract. PrdQuestionOptionsFlowTests in PRFactory has the same texts; change both together.
+    const string CompleteJson = """
+        {"prd_markdown":"# Export","questions":[{"text":"Which rows?","category":"Scope","type":"business","proposed_default":"Active rows only","options":["Active rows only","All rows"]}]}
+        """;
+    const string CompleteQa = "## Q1 [Scope]\n\nWhich rows?\n**Type:** business\n**Proposed default:** Active rows only\n**Options:**\n- Active rows only\n- All rows\n\n**Answer:**";
+    const string IncompleteJson = """
+        {"prd_markdown":"# Cache","questions":[{"text":"Which cache?","category":"Architecture","type":"engineering","proposed_default":7,"options":["Redis",3," "]}]}
+        """;
+    const string IncompleteQa = "## Q1 [Architecture]\n\nWhich cache?\n**Type:** engineering\n**Options:**\n- Redis\n\n**Answer:**";
+
+    [Theory]
+    [InlineData(CompleteJson, CompleteQa)]
+    [InlineData(IncompleteJson, IncompleteQa)]
+    public async Task Prd_draft_json_result_keeps_type_default_and_options(string result, string expected)
+    {
+        using var run = new Run(Claim("TicketRefinement", context: PrdContext)) { ResultText = result };
+        await run.Tick();
+        Assert.Empty(run.Failures);
+        Assert.Equal("# Product-owner questions\n\n" + expected + "\n", Content(Artefacts(run), "qa-po"));
+    }
+
+    [Theory]
+    [InlineData(CompleteJson, null, "# Export", true)]
+    [InlineData(CompleteJson, "agent prd", "agent prd", true)]
+    [InlineData("""{"prd_markdown":"# Export","questions":[]}""", null, "# Export", false)]
+    public async Task Prd_draft_json_questions_win_over_agent_qa_file(string result, string? agentPrd, string expectedPrd, bool jsonWins)
+    {
+        const string agentQa = "## Q1 [Scope]\n\nAgent file question?\n\n**Answer:**";
+        using var run = new Run(Claim("TicketRefinement", context: PrdContext)) { ResultText = result };
+        run.Write("qa.md", agentQa);
+        if (agentPrd is not null) { run.Write("prd.md", agentPrd); }
+        await run.Tick();
+        Assert.Empty(run.Failures);
+        var artefacts = Artefacts(run);
+        Assert.Equal(jsonWins ? "# Product-owner questions\n\n" + CompleteQa + "\n" : agentQa, Content(artefacts, "qa-po"));
+        Assert.Equal(expectedPrd, Content(artefacts, "prd"));
     }
 
     [Theory]

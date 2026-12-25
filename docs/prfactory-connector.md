@@ -352,6 +352,13 @@ upload only their named `ExpectedOutput` as `custom-step`, matching the worker's
 custom-step result contract. Child documents are staged for the lead's
 finalization turn; the lead chooses the canonical copies in its ticket folder.
 
+The PRD draft prompt asks for JSON in the final message: `prd_markdown` and
+`questions`. The connector writes each question to `qa.md` with its type,
+recommendation and options, in the format that PRFactory uses for MCP. If the
+JSON has questions, they replace a `qa.md` that the agent wrote. If the JSON has
+no questions or is not valid, the file of the agent stays. For the PRD, a
+`prd.md` that the agent wrote wins.
+
 The Discovery prompts ask for the document in the final message. If the ticket
 folder has no file of the kind that the step requires, the connector uploads the
 message under the file name that PRFactory expects, for example `research.md`.
