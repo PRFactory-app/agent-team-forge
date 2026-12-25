@@ -34,10 +34,10 @@ public static partial class GitReason
         var query = word.AsSpan(rest).IndexOfAny('?', '#');
         var end = query < 0 ? word.Length : rest + query;
         var location = word[rest..end];
-        if (word.IndexOf('@', end) >= 0 && location.Contains(':') && (!Authority().IsMatch(location) || HostPath().IsMatch(word, end)))
+        if (word.IndexOf('@', end) >= 0)
         {
-            // The '@' can be a part of the query, or end a password with a raw '?' or '#'. The colon can be before that password.
-            // It is a port or a part of the path only if the location is valid and no path follows the '@', as it does after a host.
+            // The '@' can end a password with a raw '?' or '#', so no part of the location is safe. Known limit: a URL with an '@'
+            // in its query does not show its host or its port.
             location = Removed;
         }
         else if (location.LastIndexOf('@') is var at and >= 0)
@@ -140,14 +140,6 @@ public static partial class GitReason
 
     [GeneratedRegex(@"(?<!(?<![A-Za-z0-9+.-])file)://", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NetworkUrl();
-
-    // A host name or an IPv6 address, then an optional port and an optional path.
-    [GeneratedRegex(@"^(?:[\w.-]+|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?(?:/[^@]*)?\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex Authority();
-
-    // Git adds a slash and a quote after a URL, and that is not a path.
-    [GeneratedRegex(@"@[^@/]*/+[^/'""]")]
-    private static partial Regex HostPath();
 
     [GeneratedRegex(@"(\b(?:Proxy-)?Authorization[""']?[ \t]*[:=][ \t]*)[^\r\n]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AuthorizationHeader();

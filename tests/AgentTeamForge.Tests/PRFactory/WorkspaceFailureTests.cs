@@ -75,7 +75,7 @@ public sealed partial class WorkspaceFailureTests : IDisposable
         finally { Console.SetError(console); }
 
         if (!mismatch) { Assert.Contains("fatal: base.txt: smudge filter", daemonLog.ToString()); }
-        Assert.Contains("https://host/repo" + suffix[0] + "[redacted]", error);
+        Assert.Contains((suffix.Contains('@') ? "https://[redacted]" : "https://host/repo") + suffix[0] + "[redacted]", error);
         Assert.Contains(mismatch ? "Set origin and the mapping to exactly the PRFactory clone URL" : "fatal: base.txt: smudge filter", error);
         foreach (var half in SecretHalves)
         {
@@ -89,7 +89,8 @@ public sealed partial class WorkspaceFailureTests : IDisposable
     [Theory]
     [InlineData("?contact=a@b")]
     [InlineData("#contact=a@b")]
-    public async Task Remote_mismatch_shows_the_host_the_port_and_the_path_of_both_endpoints(string suffix)
+    [InlineData("?contact=a@b&next=/docs")]
+    public async Task Remote_mismatch_with_an_at_sign_in_the_query_hides_the_location_of_both_endpoints(string suffix)
     {
         using var h = new ChainHarness(Item());
         h.AddSecondary(Guid.NewGuid());
@@ -99,9 +100,30 @@ public sealed partial class WorkspaceFailureTests : IDisposable
 
         var error = await FailureAsync(h);
 
-        Assert.Contains($"expected 'https://git.example:8443/team/repo{suffix[0]}[redacted]'", error);
-        Assert.Contains($"actual 'https://git.example:9443/team/repo{suffix[0]}[redacted]'", error);
+        Assert.Contains($"expected 'https://[redacted]{suffix[0]}[redacted]'", error);
+        Assert.Contains($"actual 'https://[redacted]{suffix[0]}[redacted]'", error);
         Assert.DoesNotContain("a@b", error);
+    }
+
+    [Fact]
+    public async Task Pathless_malformed_remote_hides_the_user_and_a_password_that_looks_like_a_port()
+    {
+        const string malformed = "https://alice:12345?tail@git.example";
+        using var h = new ChainHarness(Item());
+        h.AddSecondary(Guid.NewGuid());
+        h.Server.Item.ContextJson = h.Server.Item.ContextJson!.Replace(h.SecondaryRemote!, malformed, StringComparison.Ordinal);
+        ChainHarness.Git(h.SecondaryRepo!, "remote", "set-url", "origin", malformed + "/other");
+
+        var error = await FailureAsync(h);
+
+        Assert.Contains("https://[redacted]?[redacted]", error);
+        foreach (var half in (string[])["alice", "12345", "tail"])
+        {
+            Assert.DoesNotContain(half, error);
+            // The field name errorDetails of the body contains "tail".
+            Assert.DoesNotContain(half, h.Server.Failures[0].Replace("errorDetails", "", StringComparison.Ordinal));
+            Assert.All(h.Logs, line => Assert.DoesNotContain(half, line));
+        }
     }
 
     [Theory]
