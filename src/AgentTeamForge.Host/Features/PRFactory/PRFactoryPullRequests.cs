@@ -395,7 +395,7 @@ public sealed partial class PRFactoryPullRequests(
 
     static bool BranchName(string name) => BranchPattern().IsMatch(name) && !name.Contains("..", StringComparison.Ordinal);
 
-    static async Task<ProcessResult> RunProcessAsync(ProcessSpec spec, CancellationToken ct)
+    internal static async Task<ProcessResult> RunProcessAsync(ProcessSpec spec, CancellationToken ct)
     {
         var info = new ProcessStartInfo(spec.File)
         {
@@ -410,6 +410,7 @@ public sealed partial class PRFactoryPullRequests(
         {
             if (value is null) { info.Environment.Remove(name); } else { info.Environment[name] = value; }
         }
+        HelperConsole.Apply(info);
         using var process = Process.Start(info) ?? throw new InvalidOperationException("process did not start");
         var output = process.StandardOutput.ReadToEndAsync(ct);
         var error = process.StandardError.ReadToEndAsync(ct);

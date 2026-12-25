@@ -101,6 +101,53 @@ public sealed class PublicationChainTests
         Assert.Empty(h.Server.Failures);
     }
 
+    [Theory]
+    [InlineData("branch")]
+    [InlineData("attachments")]
+    public async Task Helper_failure_during_publication_reaches_PRFactory(string step)
+    {
+        using var h = new ChainHarness(Implementation());
+        var publish = $"prfactory/{h.Server.Item.Id}";
+        if (step == "branch")
+        {
+            var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
+            File.WriteAllText(hook, "#!/bin/sh\nexit 1\n");
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+        else
+        {
+            h.Server.BlobsSupported = true;
+            // An invalid hunk-header pattern: git status still works, git diff exits with 128.
+            ChainHarness.Git(h.Repo, "config", "diff.broken.xfuncname", "[");
+        }
+        await h.TickAsync();
+        Assert.Single(h.RunQueued(job =>
+        {
+            ChainHarness.Commit(job.Cwd!, ".gitattributes", "base.txt diff=broken\n");
+            ChainHarness.Commit(job.Cwd!, "base.txt", "changed\n");
+        }));
+
+        await h.TickAsync();
+
+        var failure = Assert.Single(h.Server.Failures);
+        Assert.Empty(h.Server.Completions);
+        if (step == "branch")
+        {
+            Assert.Contains($"Publication of {publish} failed:", failure);
+            Assert.Contains("Git push failed", failure);
+            Assert.Null(h.RemoteHead(publish));
+        }
+        else
+        {
+            Assert.Contains("Cannot upload attachments:", failure);
+            Assert.Contains("Invalid regexp", failure);
+            Assert.Empty(h.Server.Blobs);
+        }
+    }
+
     [Fact]
     public async Task Dirty_code_fails_visibly_without_pushing_or_committing_for_the_agent()
     {

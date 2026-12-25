@@ -123,6 +123,47 @@ public sealed class BaseWipHandoverTests
         Assert.Equal(logged, h.Logs.Count(line => line.Contains("WIP publication failed")));
     }
 
+    [Fact]
+    public async Task Failed_wip_push_reports_the_git_error_text_and_the_agent_keeps_running()
+    {
+        const string sentence = "Git push failed; WIP workspace retained.";
+        using var h = new ChainHarness(Work("Implementation"));
+        h.Server.BaseWipSupported = true;
+        var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
+        // The second credential starts before the 2000-character limit of the reported text and ends after it.
+        File.WriteAllText(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\n"
+            + "https://h.example/r.git?access_token=QUERYSECRET\n"
+            + new string('a', 1500) + "\n"
+            + "https://u:" + string.Concat(Enumerable.Repeat("USERSECRET", 100)) + "@h.example/r.git\n"
+            + new string('b', 3000) + "\nEOT\nexit 1\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        var (lead, _) = h.StartOne();
+        var head = ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
+
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+
+        var report = Assert.Single(h.Server.WipReports, r => r.GetProperty("headSha").GetString() == head);
+        Assert.False(report.GetProperty("succeeded").GetBoolean());
+        var message = report.GetProperty("failureMessage").GetString()!;
+        Assert.Contains(sentence + " ", message);
+        var text = message[(message.IndexOf(sentence, StringComparison.Ordinal) + sentence.Length + 1)..];
+        Assert.Contains("ATF-HOOK-REFUSAL", text);
+        foreach (var output in h.Server.WipReports.Select(r => r.GetRawText()).Concat(h.Logs))
+        {
+            Assert.DoesNotContain("QUERYSECRET", output);
+            Assert.DoesNotContain("USERSECRET", output);
+        }
+        Assert.EndsWith("...", text);
+        Assert.True(text.Length <= 2003, $"{text.Length} characters");
+        Assert.Equal(JobStatus.Running, h.Store.GetJob(lead.JobId)!.Status);
+        Assert.Empty(h.Server.Failures);
+        Assert.Empty(h.Server.Completions);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

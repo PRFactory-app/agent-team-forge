@@ -130,13 +130,12 @@ public sealed class WipPublisher(PRFactoryHandoverStore store, PublicationAuthor
                 }
 
                 args.Add("--"); args.Add(workspace.Remote); args.Add(head + ":" + remoteRef);
-                try
+                var pushed = await JobWorktree.RunAsync(cwd, Timeout, CancellationToken.None, [.. args]);
+                if (pushed is not { ExitCode: 0 })
                 {
-                    await Git(cwd, [.. args]);
-                }
-                catch (InvalidOperationException ex)
-                {
-                    throw new WipPushException(branch, head, ex.Message);
+                    // Redacted before it is shortened: a cut URL could otherwise keep a part of its credential.
+                    var reason = pushed is null ? null : JobWorktree.ErrorText(pushed with { Error = RemoteDisplay.RedactOutput(pushed.Error) });
+                    throw new WipPushException(branch, head, "Git push failed; WIP workspace retained." + (reason is null ? "" : " " + reason));
                 }
             }, ct);
             if (!allowed)

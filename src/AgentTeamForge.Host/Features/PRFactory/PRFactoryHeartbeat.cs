@@ -1,3 +1,4 @@
+using AgentTeamForge.Business.Features.Processes;
 using AgentTeamForge.DAL.Sqlite;
 using AgentTeamForge.Host.Hosting;
 
@@ -16,6 +17,8 @@ public static class PRFactoryHeartbeat
         Func<CancellationToken, Task>? onTokenRejected = null, Func<bool>? activeWork = null,
         Func<CancellationToken, Task>? onUnavailable = null)
     {
+        // Every connector step runs in this flow or in one started from it.
+        HelperConsole.HideInCurrentFlow();
         delay ??= Task.Delay;
         log ??= _ => { };
         string? connection = null;

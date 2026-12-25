@@ -34,6 +34,20 @@ public sealed class WorkspaceWiringTests
     }
 
     [Fact]
+    public async Task Git_that_cannot_start_fails_the_item_and_names_workspace_preparation()
+    {
+        using var h = new ChainHarness(Item("Implementation"));
+        JobWorktree.GitProgram.Value = Path.Combine(h.Repo, "no-such-git");
+        try { await h.TickAsync(); }
+        finally { JobWorktree.GitProgram.Value = null; }
+
+        Assert.Contains("workspace preparation failed", Assert.Single(h.Server.Failures));
+        Assert.Empty(h.Server.Completions);
+        Assert.Null(h.Store.BeginNextAttempt());
+        Assert.Null(h.Workspaces.Get($"{ChainServer.Url}|{h.Server.Item.Id:D}"));
+    }
+
+    [Fact]
     public async Task Unpublished_continuation_sha_fails_claim_with_clear_error()
     {
         using var h = new ChainHarness(Item("CodeReview"));
