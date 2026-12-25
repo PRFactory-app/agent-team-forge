@@ -221,7 +221,7 @@ public static class DaemonCommand
         SandboxedWorktrees.Configure(state.Path);
         SandboxedWorktrees.Restore(store);
         dispatcher.RestoreAfterRestart(store.RestartCandidates());
-        var modelDiscovery = new BackendModelDiscovery();
+        var modelDiscovery = new BackendModelDiscovery(Log);
         // Settings and list_backends read the cached catalog; fill it now instead of on the first submit.
         if (profile.RealAgents)
         {
@@ -273,7 +273,14 @@ public static class DaemonCommand
                     || backends.Resolve(backend) is not IInteractiveSessionStop interactive) { return null; }
                 return interactive.HasLiveSession(session);
             }, retentionSettings, dispatcher.ReleaseNativeTurn, new AgentTeamForge.Business.Features.Usage.SessionTokenUsage(),
-            stopIdleAgents, new ArchiveJobs(store, profile.Bound), sandboxSettings);
+            stopIdleAgents, new ArchiveJobs(store, profile.Bound), sandboxSettings,
+            // Settings are read on each request, so connect and disconnect take effect at once.
+            () =>
+            {
+                var settings = PRFactoryConnection.LoadSettings(state);
+                return PRFactoryConnection.FenceLines(connectorTeams, settings?.Url,
+                    settings is null ? null : PRFactoryConnection.ReadToken(state, settings.Url));
+            });
 
         var credential = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(StateDirectory.ReadPrivateFile(state.CredentialFile)).Trim());
         // The socket serves before dispatch resolves restart candidates; a request must not

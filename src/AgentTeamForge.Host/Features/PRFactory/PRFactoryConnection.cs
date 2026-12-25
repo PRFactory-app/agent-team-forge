@@ -1,4 +1,6 @@
+using AgentTeamForge.Business;
 using AgentTeamForge.DAL.Files;
+using AgentTeamForge.Host.Transport;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -55,7 +57,7 @@ public static class PRFactoryConnection
                 if (settings is null)
                 {
                     Console.WriteLine("PRFactory disabled.");
-                    return 0;
+                    return PrintFences(state);
                 }
                 Console.WriteLine($"PRFactory enabled: {settings.Url}");
                 if (LoadLink(state) is { } link)
@@ -90,20 +92,57 @@ public static class PRFactoryConnection
                 if (File.Exists(joinsPath))
                 {
                     var prompts = JsonSerializer.Deserialize(StateDirectory.ReadPrivateFile(joinsPath), PRFactorySettingsJson.Default.StringArray) ?? [];
-                    foreach (var prompt in prompts)
+                    // An older version also saved fence lines here; the daemon's current fences replace them.
+                    foreach (var prompt in prompts.Where(p => !p.Contains(": reconciliation needed", StringComparison.Ordinal)))
                     {
                         Console.WriteLine(prompt);
                     }
                 }
+                var listed = PrintFences(state);
                 if (File.Exists(Path.Combine(state.Path, RejectedName)))
                 {
                     Console.WriteLine("Worker token rejected; run atf login again, or reconnect with a valid token.");
                 }
-                return 0;
+                return listed;
             default:
                 Console.Error.WriteLine("usage: atf prfactory connect|disconnect|status|release [options]");
                 return 64;
         }
+    }
+
+    /// <summary>
+    /// Prints the daemon's current fenced items and returns the status exit code. The daemon owns the database, and a
+    /// read command must not start it: that would start queued agent work.
+    /// </summary>
+    static int PrintFences(StateDirectory state)
+    {
+        if (!File.Exists(state.Database))
+        {
+            return 0;
+        }
+        string reason;
+        try
+        {
+            var response = new IpcClient(state, new SpikeLimits(), TimeSpan.FromSeconds(10))
+                .SendAsync(new IpcRequest { Op = IpcProtocol.PRFactoryFences }, CancellationToken.None).GetAwaiter().GetResult();
+            if (response is { Ok: true, Fences: { } lines })
+            {
+                foreach (var line in lines)
+                {
+                    Console.WriteLine(line);
+                }
+                return 0;
+            }
+            reason = response.Error == IpcProtocol.DaemonUnavailable
+                ? "the ATF daemon is not running; run atf start"
+                : response.Error ?? "no list in the daemon's answer";
+        }
+        catch (Exception ex) when (ex is IOException or StateDirectoryException)
+        {
+            reason = ex.Message;
+        }
+        Console.Error.WriteLine($"error: the fenced work items could not be listed ({reason})");
+        return 1;
     }
 
     /// <summary>Reads a line without echo; Ctrl+C aborts (null). Keys come from <paramref name="readKey"/> so tests can fake them.</summary>
@@ -293,44 +332,67 @@ public static class PRFactoryConnection
         }
         var id = Guid.Parse(raw);
         var settings = LoadSettings(state);
-        if (settings is null)
-        {
-            Console.Error.WriteLine("error: PRFactory is not connected");
-            return 1;
-        }
         if (!File.Exists(state.Database))
         {
             Console.Error.WriteLine("error: no ATF database in this state directory");
             return 1;
         }
-        var result = new PRFactoryTeamStore(JobDatabase.Open(state.Database, TimeSpan.FromSeconds(10))).ReleaseFenced(settings.Url, id);
+        var teams = new PRFactoryTeamStore(JobDatabase.Open(state.Database, TimeSpan.FromSeconds(10)));
+        var server = teams.ServerOf(id, settings?.Url);
+        IReadOnlyList<PRFactoryReleaseResult> blockers = [];
+        var result = server is null ? PRFactoryReleaseResult.NotFound : teams.ReleaseFenced(server, id, out blockers);
+        var item = $"work item {id:D} of {server}";
+        if (result == PRFactoryReleaseResult.NotFound)
+        {
+            Console.Error.WriteLine($"error: ATF has no work item {id:D}");
+            return 1;
+        }
+        if (server != settings?.Url)
+        {
+            if (result == PRFactoryReleaseResult.Released)
+            {
+                Console.WriteLine($"Released {item}: the fence and ownership rows are gone; local worktrees, artefacts, jobs and logs are kept.");
+                Console.WriteLine("This command does not call PRFactory, and ATF is not connected to that server.");
+                return 0;
+            }
+            foreach (var refusal in blockers.Count > 0 ? blockers : [result])
+            {
+                Console.Error.WriteLine($"error: {item} " + OldItemRefusal(refusal));
+            }
+            return 1;
+        }
         switch (result)
         {
             case PRFactoryReleaseResult.Released:
-                Console.WriteLine($"Released work item {id:D}: the fence and ownership rows are gone; local worktrees, artefacts, jobs and logs are kept.");
+                Console.WriteLine($"Released {item}: the fence and ownership rows are gone; local worktrees, artefacts, jobs and logs are kept.");
                 Console.WriteLine($"Next: release the acceptance on the PRFactory side too (POST /api/work-items/{id:D}/atf-acceptance/release), "
                     + "then the next poll claims the item afresh. This command does not call PRFactory.");
                 return 0;
-            case PRFactoryReleaseResult.NotFound:
-                Console.Error.WriteLine($"error: no ATF team for work item {id:D} on {settings.Url}");
-                return 1;
             case PRFactoryReleaseResult.StopNotAcknowledged:
-                Console.Error.WriteLine($"error: work item {id:D} is fenced but the daemon has not yet confirmed that its agents and sessions are stopped "
+                Console.Error.WriteLine($"error: {item} is fenced but the daemon has not yet confirmed that its agents and sessions are stopped "
                     + "(the daemon must be running to finish the stop); retry in a moment");
                 return 1;
             case PRFactoryReleaseResult.NeedsReconciliation:
-                Console.Error.WriteLine($"error: work item {id:D} has a job in needs_reconciliation that may still have a live process; "
+                Console.Error.WriteLine($"error: {item} has a job in needs_reconciliation that may still have a live process; "
                     + "cancel the team in PRFactory (connector jobs cannot be stopped with atf client stop) and retry");
                 return 1;
             case PRFactoryReleaseResult.ExternalMemberOpen:
-                Console.Error.WriteLine($"error: work item {id:D} still has an unclosed external member; let the daemon revoke it "
+                Console.Error.WriteLine($"error: {item} still has an unclosed external member; let the daemon revoke it "
                     + "(it retries while running) or leave the team, then retry");
                 return 1;
             default:
-                Console.Error.WriteLine($"error: work item {id:D} is not fenced (reconciliation needed); only a fenced team can be released");
+                Console.Error.WriteLine($"error: {item} is not fenced (reconciliation needed); only a fenced team can be released");
                 return 1;
         }
     }
+
+    static string OldItemRefusal(PRFactoryReleaseResult result) => result switch
+    {
+        PRFactoryReleaseResult.StopNotAcknowledged => "is fenced but its agents and sessions are not confirmed as stopped; ATF finishes the stop only while it is connected to that server",
+        PRFactoryReleaseResult.NeedsReconciliation => "has a job in needs_reconciliation that may still have a live process; connect to that server and cancel the team in PRFactory, then retry",
+        PRFactoryReleaseResult.ExternalMemberOpen => "still has an open external member; ATF finishes the stop only while it is connected to that server",
+        _ => "is not fenced (reconciliation needed); only a fenced team can be released",
+    };
 
     /// <summary>The server root as stored (no trailing slash), or null unless it is an HTTPS root without user info, query or fragment.</summary>
     internal static string? ServerUrl(string value) =>
@@ -446,6 +508,13 @@ public static class PRFactoryConnection
 
     public static bool IsRejected(StateDirectory state) => File.Exists(Path.Combine(state.Path, RejectedName));
 
+    /// <summary>One status line for each fenced item of every server.</summary>
+    public static string[] FenceLines(PRFactoryTeamStore teams, string? connected, string? bearer) =>
+        [.. teams.ReconciliationNeeded(null).Select(team => team.Server == connected
+            ? $"Work item {team.WorkItemId:D}: reconciliation needed{(team.FenceReason is { } reason ? $" ({PRFactoryClient.Mask(reason, PRFactoryWorkItems.Lease(team) is { } lease ? [lease] : [], bearer)})" : "")}; local results retained, remote publication fenced. Release with: atf prfactory release {team.WorkItemId:D}"
+            // No reason: the old server's token is no longer stored, so it could not be masked reliably.
+            : $"Work item {team.WorkItemId:D} of {team.Server}: reconciliation needed; ATF is not connected to this server, and the item uses no slot. Release with: atf prfactory release {team.WorkItemId:D}")];
+
     /// <summary>Publish a private, read-only CLI snapshot after a daemon connector tick.</summary>
     public static void PublishJoinTickets(StateDirectory state, PRFactoryTeamStore teams, string server, string? bearer)
     {
@@ -455,8 +524,6 @@ public static class PRFactoryConnection
                 .Where(member => !member.Closed && member.TicketExpires > DateTimeOffset.UtcNow)
                 .Select(member => $"Work item {team.WorkItemId:D}, external member {member.Member}: "
                     + new JoinTicket(member.TeamId, member.ActualName, member.TicketToken, member.TicketExpires).JoinPrompt))
-            .Concat(teams.ReconciliationNeeded(server)
-                .Select(team => $"Work item {team.WorkItemId:D}: reconciliation needed{(team.FenceReason is { } reason ? $" ({PRFactoryClient.Mask(reason, PRFactoryWorkItems.Lease(team) is { } lease ? [lease] : [], bearer)})" : "")}; local results retained, remote publication fenced. Release with: atf prfactory release {team.WorkItemId:D}"))
             .ToArray();
         WritePrivate(Path.Combine(state.Path, JoinsName), JsonSerializer.SerializeToUtf8Bytes(prompts, PRFactorySettingsJson.Default.StringArray));
     }

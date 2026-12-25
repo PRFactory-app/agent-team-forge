@@ -158,8 +158,8 @@ public sealed class AccountWindowStore(JobDatabase database)
         command.ExecuteNonQuery();
     }
 
-    /// <summary>Transactionally limits accepted teams plus unconsumed poll reservations across callers.</summary>
-    public string? TryReserveTeam(int maxAccepted, DateTimeOffset now, TimeSpan lifetime)
+    /// <summary>Transactionally limits one server's accepted teams plus unconsumed poll reservations across callers.</summary>
+    public string? TryReserveTeam(string server, int maxAccepted, DateTimeOffset now, TimeSpan lifetime)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxAccepted, 1);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(lifetime, TimeSpan.Zero);
@@ -176,7 +176,8 @@ public sealed class AccountWindowStore(JobDatabase database)
         {
             count.Transaction = transaction;
             count.CommandText = "SELECT (" + PRFactoryTeamStore.AdmissionCountSql
-                + ") + (SELECT count(*) FROM account_admission_reservations)";
+                + " AND t.server=$server) + (SELECT count(*) FROM account_admission_reservations)";
+            count.Parameters.AddWithValue("$server", server);
             if ((long)count.ExecuteScalar()! >= maxAccepted) { transaction.Commit(); return null; }
         }
         var token = Guid.NewGuid().ToString("N");

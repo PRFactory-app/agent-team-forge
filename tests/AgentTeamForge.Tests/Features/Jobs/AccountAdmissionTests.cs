@@ -101,15 +101,57 @@ public sealed class AccountAdmissionTests
         var second = new AccountAdmission(new AccountWindowStore(JobDatabase.Open(fixture.DatabasePath, fixture.Limits.BusyTimeout)));
         var now = DateTimeOffset.UtcNow;
 
-        var one = Assert.IsType<string>(first.ReserveClaim(2, now));
-        var two = Assert.IsType<string>(second.ReserveClaim(2, now));
-        Assert.Null(first.ReserveClaim(2, now));
+        var one = Assert.IsType<string>(first.ReserveClaim("local", 2, now));
+        var two = Assert.IsType<string>(second.ReserveClaim("local", 2, now));
+        Assert.Null(first.ReserveClaim("local", 2, now));
         var teams = new PRFactoryTeamStore(fixture.Database);
         teams.CreateIfAbsent("local", Guid.NewGuid(), "{}");
         first.ReleaseClaim(one);
-        Assert.Null(second.ReserveClaim(2, now)); // One accepted team plus one outstanding reservation.
+        Assert.Null(second.ReserveClaim("local", 2, now)); // One accepted team plus one outstanding reservation.
         second.ReleaseClaim(two);
-        Assert.NotNull(second.ReserveClaim(2, now));
+        Assert.NotNull(second.ReserveClaim("local", 2, now));
+    }
+
+    [Fact]
+    public void Fenced_items_of_another_server_do_not_use_a_slot()
+    {
+        using var fixture = new JobFixture();
+        PRFactory.OldServerItemsTests.AddItem(fixture.Database, "server-b", "reconciliation_needed", "completed");
+        var admission = new AccountAdmission(new AccountWindowStore(fixture.Database));
+
+        Assert.NotNull(admission.ReserveClaim("server-a", 1, DateTimeOffset.UtcNow));
+        Assert.Equal(1, new PRFactoryTeamStore(fixture.Database).AdmissionCount("server-b"));
+    }
+
+    [Fact]
+    public void Unfenced_items_of_another_server_do_not_use_a_slot()
+    {
+        using var fixture = new JobFixture();
+        PRFactory.OldServerItemsTests.AddItem(fixture.Database, "server-b", "accepted", "running");
+        var parked = PRFactory.OldServerItemsTests.AddItem(fixture.Database, "server-b", "accepted", "failed");
+        var admission = new AccountAdmission(new AccountWindowStore(fixture.Database));
+        var now = DateTimeOffset.UtcNow;
+        var job = new PRFactoryTeamStore(fixture.Database).MemberJob("server-b", parked, "lead", 0)!;
+        Assert.True(admission.ParkIfLimited(job, "codex", "account-a", "session-1", "cli_nonzero_exit",
+            "Usage limit reached", now, now.AddMinutes(30)));
+
+        Assert.NotNull(admission.ReserveClaim("server-a", 1, now));
+    }
+
+    [Fact]
+    public void Items_count_again_when_their_server_is_connected_again()
+    {
+        using var fixture = new JobFixture();
+        var teams = new PRFactoryTeamStore(fixture.Database);
+        teams.CreateIfAbsent("server-b", Guid.NewGuid(), "{}");
+        teams.CreateIfAbsent("server-b", Guid.NewGuid(), "{}");
+        PRFactory.OldServerItemsTests.AddItem(fixture.Database, "server-b", "accepted", "needs_reconciliation");
+        var admission = new AccountAdmission(new AccountWindowStore(fixture.Database));
+        var now = DateTimeOffset.UtcNow;
+
+        admission.ReleaseClaim(Assert.IsType<string>(admission.ReserveClaim("server-a", 2, now)));
+        Assert.Null(admission.ReserveClaim("server-b", 2, now));
+        Assert.NotNull(admission.ReserveClaim("server-b", 3, now));
     }
 
     [Fact]

@@ -991,6 +991,7 @@ public sealed class DispatchJob : IDisposable
                     },
                     ResumeSessionId = resumeSessionId,
                     WorkingDirectory = workingDirectory,
+                    LongPaths = GitLongPaths.AppliesTo(stateRoot, workingDirectory),
                     Output = jobLogs?.BeginRun(claim.Job.JobId, claim.RunId, claim.Job.Backend),
                 };
                 request = childContext?.Prepare(request) ?? request;

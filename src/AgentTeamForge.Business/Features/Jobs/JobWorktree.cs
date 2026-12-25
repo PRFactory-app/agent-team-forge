@@ -61,23 +61,27 @@ public static partial class JobWorktree
     public static bool IsCommitSha(string value) => (value.Length is 40 or 64) && value.All(Uri.IsHexDigit);
 
     /// <summary>Prepare from the persisted SHA, never resolve a moving branch on recovery.</summary>
-    public static bool Prepare(string repository, string path, string branch, string startingSha, CancellationToken cancellationToken = default)
+    public static bool Prepare(string repository, string path, string branch, string startingSha, CancellationToken cancellationToken = default) =>
+        PrepareCheckout(repository, path, branch, startingSha, cancellationToken) is null;
+
+    /// <summary>
+    /// Like the bool form, and says why the checkout is not ready; null means ready. A check of an existing checkout that did not finish
+    /// throws <see cref="WorkspaceCheckIncompleteException"/>.
+    /// </summary>
+    public static CheckoutRefusal? PrepareCheckout(string repository, string path, string branch, string startingSha, CancellationToken cancellationToken = default)
     {
-        if (!IsCommitSha(startingSha)) { return false; }
+        if (!IsCommitSha(startingSha)) { return new(Directory.Exists(path), $"the starting commit '{startingSha}' is not a full commit SHA"); }
         if (Directory.Exists(path))
         {
             // A sandboxed agent works in this checkout now: it was checked before the agent started, daemon git refuses there until the
             // agent ends, and the next preparation after that checks it again. In use is not lost.
-            if (SandboxedWorktrees.IsLive(path)) { return true; }
-            return Check(path, "rev-parse", "--show-prefix") == string.Empty &&
-                Check(path, "symbolic-ref", "--quiet", "--short", "HEAD") == branch &&
-                Check(path, "merge-base", "--is-ancestor", startingSha, "HEAD") is not null &&
-                Check(path, "rev-parse", "--path-format=absolute", "--git-common-dir") ==
-                Check(repository, "rev-parse", "--path-format=absolute", "--git-common-dir");
+            return SandboxedWorktrees.IsLive(path) ? null
+                : ExistingProblem(repository, path, branch, startingSha) is { } problem ? new(true, problem) : null;
         }
         PrivateFiles.CreateDirectory(Path.GetDirectoryName(path)!);
-        var commonDir = Git(repository, QueryTimeout, "rev-parse", "--path-format=absolute", "--git-common-dir");
-        if (commonDir is null) { return false; }
+        string[] args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        var common = Query(repository, args);
+        if (Output(common) is not { } commonDir) { return QueryFailed(args, common); }
         // Another job's slow checkout must not hold a cancelled attempt: the wait honours its token.
         IDisposable held;
         try
@@ -87,19 +91,78 @@ public static partial class JobWorktree
         catch (TimeoutException ex)
         {
             Console.Error.WriteLine($"[atf-daemon] git worktree add {path} not attempted: {ex.Message}");
-            return false;
+            return new(false, $"git worktree add was not run, because another checkout locked the repository: {ex.Message}");
         }
         using (held)
         {
             // An interrupted worktree add can have already created the branch.
-            var existing = Git(repository, QueryTimeout, "rev-parse", "--verify", "--quiet", $"refs/heads/{branch}");
+            args = ["rev-parse", "--verify", "--quiet", $"refs/heads/{branch}"];
+            var lookup = Query(repository, args);
             cancellationToken.ThrowIfCancellationRequested();
-            if (existing is not null)
+            if (Output(lookup) is not { } existing)
             {
-                return existing == startingSha && Add(repository, "worktree", "add", path, branch);
+                // Exit 1: the branch does not exist.
+                if (lookup.Result is not { ExitCode: 1 }) { return QueryFailed(args, lookup); }
+                args = ["worktree", "add", "-b", branch, path, startingSha];
+                var created = Add(repository, args);
+                return Output(created) is null ? new(false, GitReason.Describe(args, created)) : null;
             }
-            return Add(repository, "worktree", "add", "-b", branch, path, startingSha);
+            if (existing != startingSha)
+            {
+                return new(true, $"its directory is missing, and its branch '{branch}' is not at the starting commit {startingSha}");
+            }
+            // Git keeps the registration of a worktree whose directory was deleted, and then refuses to add it again.
+            args = ["worktree", "list", "--porcelain"];
+            var list = Query(repository, args);
+            if (Output(list) is not { } worktrees) { return QueryFailed(args, list); }
+            var registered = worktrees.Split('\n').Any(line => line.TrimEnd('\r') == $"branch refs/heads/{branch}");
+            args = ["worktree", "add", path, branch];
+            var added = Add(repository, args);
+            if (Output(added) is not null) { return null; }
+            var reason = GitReason.Describe(args, added);
+            return registered ? new(true, $"its directory is missing, but git still has it registered ({reason})") : new(false, reason);
         }
+    }
+
+    /// <summary>The first check that an existing checkout does not pass; a failed git command is its own reason, never a "no".</summary>
+    static string? ExistingProblem(string repository, string path, string branch, string startingSha)
+    {
+        string[] args = ["rev-parse", "--show-prefix"];
+        var outcome = CheckOutcome(path, args);
+        if (Output(outcome) is not { } prefix) { return GitReason.Describe(args, outcome); }
+        if (prefix.Length != 0) { return "it is not the root of a git worktree"; }
+
+        args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+        outcome = CheckOutcome(path, args);
+        if (Output(outcome) is not { } actual) { return outcome.Result is { ExitCode: 1 } ? "it is not on a branch" : GitReason.Describe(args, outcome); }
+        if (actual != branch) { return $"its branch is '{actual}', not '{branch}'"; }
+
+        args = ["merge-base", "--is-ancestor", startingSha, "HEAD"];
+        outcome = CheckOutcome(path, args);
+        if (Output(outcome) is null)
+        {
+            return outcome.Result is { ExitCode: 1 } ? $"its HEAD does not contain the starting commit {startingSha}" : GitReason.Describe(args, outcome);
+        }
+
+        args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
+        outcome = CheckOutcome(path, args);
+        if (Output(outcome) is not { } own) { return GitReason.Describe(args, outcome); }
+        outcome = CheckOutcome(repository, args);
+        if (Output(outcome) is not { } expected) { return GitReason.Describe(args, outcome); }
+        return own == expected ? null : "it belongs to a different repository";
+    }
+
+    /// <summary>Trimmed stdout on exit code 0, otherwise null.</summary>
+    static string? Output(GitOutcome outcome) => outcome.Result is { ExitCode: 0 } result ? result.Output.Trim() : null;
+
+    static GitOutcome Query(string cwd, string[] args) => RunCoreAsync(cwd, QueryTimeout, CancellationToken.None, args).GetAwaiter().GetResult();
+
+    /// <summary>A failed query before a new checkout. A job result refers to the daemon log, so the reason goes there too.</summary>
+    static CheckoutRefusal QueryFailed(string[] args, GitOutcome outcome)
+    {
+        var reason = GitReason.Describe(args, outcome);
+        Console.Error.WriteLine("[atf-daemon] " + reason);
+        return new(false, reason);
     }
 
     /// <summary>
@@ -109,23 +172,27 @@ public static partial class JobWorktree
     /// </summary>
     static string? Check(string cwd, params string[] args) => Check(cwd, CheckTimeout.Value ?? QueryTimeout, args);
 
-    internal static string? Check(string cwd, TimeSpan timeout, params string[] args)
+    internal static string? Check(string cwd, TimeSpan timeout, params string[] args) => Output(CheckOutcome(cwd, timeout, args));
+
+    static GitOutcome CheckOutcome(string cwd, string[] args) => CheckOutcome(cwd, CheckTimeout.Value ?? QueryTimeout, args);
+
+    static GitOutcome CheckOutcome(string cwd, TimeSpan timeout, string[] args)
     {
-        var (result, timedOut) = RunCoreAsync(cwd, timeout, CancellationToken.None, args).GetAwaiter().GetResult();
-        if (result is not null) { return result.ExitCode == 0 ? result.Output.Trim() : null; }
-        if (timedOut) { throw new WorkspaceCheckIncompleteException($"git {args[0]} in {cwd} did not finish within {timeout.TotalSeconds:0} s"); }
-        Console.Error.WriteLine($"[atf-daemon] git {args[0]} in {cwd} could not run; the checkout is not recovered");
-        return null;
+        var outcome = RunCoreAsync(cwd, timeout, CancellationToken.None, args).GetAwaiter().GetResult();
+        if (outcome.Stop == GitStop.TimedOut)
+        {
+            throw new WorkspaceCheckIncompleteException($"git {args[0]} in {cwd} did not finish within {timeout.TotalSeconds:0} s");
+        }
+        if (outcome.Result is null) { Console.Error.WriteLine($"[atf-daemon] git {args[0]} in {cwd} could not run; the checkout is not recovered"); }
+        return outcome;
     }
 
-    /// <summary>A refused checkout fails the job; keep git's reason in the daemon log rather than on its raw stderr.</summary>
-    static bool Add(string repository, params string[] args)
+    /// <summary>A refused checkout fails the job; the daemon log gets the same text as the ticket, never git's raw stderr.</summary>
+    static GitOutcome Add(string repository, string[] args)
     {
-        var result = RunAsync(repository, AddTimeout, CancellationToken.None, args).GetAwaiter().GetResult();
-        if (result is { ExitCode: 0 }) { return true; }
-        var reason = result is null ? "timed out or could not start" : ErrorText(result) ?? $"exit {result.ExitCode}";
-        Console.Error.WriteLine($"[atf-daemon] git {string.Join(' ', args)} failed: {reason}");
-        return false;
+        var outcome = RunCoreAsync(repository, AddTimeout, CancellationToken.None, args).GetAwaiter().GetResult();
+        if (Output(outcome) is null) { Console.Error.WriteLine("[atf-daemon] " + GitReason.Describe(args, outcome)); }
+        return outcome;
     }
 
     /// <summary>A job worktree that exists but cannot serve the job, or that git could not create.</summary>
@@ -258,6 +325,14 @@ public static partial class JobWorktree
 
     internal sealed record GitResult(int ExitCode, string Output, string Error);
 
+    /// <summary>
+    /// Why there is no result. <c>TimedOut</c> only when the deadline passed (git still running, or its output not read in time);
+    /// <c>NotStarted</c>: no process exists; <c>Refused</c>: a tampered sandboxed worktree; <c>Interrupted</c>: an I/O error after the start.
+    /// </summary>
+    internal enum GitStop { None, TimedOut, NotStarted, Refused, Interrupted }
+
+    internal sealed record GitOutcome(GitResult? Result, GitStop Stop, string? Detail = null, TimeSpan Limit = default);
+
     /// <summary>Git's stderr, trimmed and bounded for a log line or result detail; null when it printed nothing.</summary>
     internal static string? ErrorText(GitResult result)
     {
@@ -269,12 +344,10 @@ public static partial class JobWorktree
     internal static async Task<GitResult?> RunAsync(string cwd, TimeSpan timeout, CancellationToken cancellationToken, params string[] args) =>
         (await RunCoreAsync(cwd, timeout, cancellationToken, args)).Result;
 
-    /// <summary>
-    /// Like <see cref="RunAsync"/>, and says why there is no result: <c>TimedOut</c> only when the deadline passed (git still running, or
-    /// its output not read in time). A git that could not start, an I/O error or a refused sandboxed worktree is not a timeout.
-    /// </summary>
-    static async Task<(GitResult? Result, bool TimedOut)> RunCoreAsync(string cwd, TimeSpan timeout, CancellationToken cancellationToken, params string[] args)
+    /// <summary>Like <see cref="RunAsync"/>, and says why there is no result.</summary>
+    internal static async Task<GitOutcome> RunCoreAsync(string cwd, TimeSpan timeout, CancellationToken cancellationToken, params string[] args)
     {
+        var started = false;
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -290,7 +363,7 @@ public static partial class JobWorktree
             SandboxedWorktrees.ApplyGuard(info, cwd, args.Length > 0 ? args[0] : null);
             info.ArgumentList.Add("-C");
             info.ArgumentList.Add(cwd);
-            foreach (var arg in args)
+            foreach (var arg in (string[])[.. GitLongPaths.Arguments, .. args])
             {
                 info.ArgumentList.Add(arg);
             }
@@ -298,13 +371,14 @@ public static partial class JobWorktree
             using var process = NonInteractiveProcess.Start(info);
             if (process is null)
             {
-                return (null, false);
+                return new(null, GitStop.NotStarted, "no process was created");
             }
+            started = true;
 
             // Each stream is read by its own thread, so a busy thread pool cannot delay reading git's output.
-            // Output beyond the cap is discarded while draining continues.
+            // Output beyond the cap is discarded while draining continues, except the last lines of stderr.
             var output = new OutputReader(process.StandardOutput.BaseStream);
-            var error = new OutputReader(process.StandardError.BaseStream);
+            var error = new OutputReader(process.StandardError.BaseStream, keepLastLines: true);
             try
             {
                 await process.WaitForExitAsync(deadline.Token);
@@ -322,7 +396,7 @@ public static partial class JobWorktree
 
                 await Task.WhenAll(output.ReleaseAsync(), error.ReleaseAsync());
                 cancellationToken.ThrowIfCancellationRequested();
-                return (null, true);
+                return new(null, GitStop.TimedOut, Limit: timeout);
             }
 
             // A hook descendant may keep stdout or stderr open after git exits; git's own output is already in the
@@ -339,16 +413,16 @@ public static partial class JobWorktree
             await Task.WhenAll(output.ReleaseAsync(), error.ReleaseAsync());
             cancellationToken.ThrowIfCancellationRequested();
             // Incomplete output is only possible once the deadline passed.
-            return complete ? (new(process.ExitCode, output.Text, error.Text), false) : (null, true);
+            return complete ? new(new(process.ExitCode, output.Text, error.Text), GitStop.None) : new(null, GitStop.TimedOut, Limit: timeout);
         }
         catch (TamperedWorktreeException ex)
         {
             Console.Error.WriteLine($"[atf-daemon] git {string.Join(' ', args)} not run: {ex.Message}");
-            return (null, false);
+            return new(null, GitStop.Refused, ex.Message);
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
         {
-            return (null, false);
+            return new(null, started ? GitStop.Interrupted : GitStop.NotStarted, ex.Message);
         }
     }
 
@@ -365,9 +439,13 @@ public static partial class JobWorktree
         volatile bool _released;
         SafeWaitHandle? _thread;
 
-        public OutputReader(Stream stream)
+        readonly LastLines? _last;
+
+        /// <summary>With keepLastLines, the final lines beyond the cap are kept too: git prints its error last.</summary>
+        public OutputReader(Stream stream, bool keepLastLines = false)
         {
             _stream = stream;
+            _last = keepLastLines ? new() : null;
             var delay = ReaderDelay.Value;
             new Thread(() => Read(delay)) { IsBackground = true, Name = "atf-git-output" }.Start();
             ReaderCompletions.Value?.Add(Completion);
@@ -379,7 +457,10 @@ public static partial class JobWorktree
         {
             get
             {
-                lock (_kept) { return Encoding.UTF8.GetString(_kept.WrittenSpan); }
+                lock (_kept)
+                {
+                    return _last is { Started: true } ? _last.After(_kept.WrittenSpan) : Encoding.UTF8.GetString(_kept.WrittenSpan);
+                }
             }
         }
 
@@ -452,7 +533,12 @@ public static partial class JobWorktree
                     var n = _stream.Read(buffer);
                     Interlocked.Exchange(ref _waitingSince, NotWaiting);
                     if (n == 0) { break; }
-                    lock (_kept) { _kept.Write(buffer.AsSpan(0, Math.Min(n, MaxGitOutputBytes - _kept.WrittenCount))); }
+                    lock (_kept)
+                    {
+                        var fits = Math.Min(n, MaxGitOutputBytes - _kept.WrittenCount);
+                        _kept.Write(buffer.AsSpan(0, fits));
+                        if (fits < n) { _last?.Add(buffer.AsSpan(fits, n - fits), _kept.WrittenSpan); }
+                    }
                 }
             }
             catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException or InvalidOperationException)
@@ -479,6 +565,69 @@ public static partial class JobWorktree
                 _ => true,
             };
         }
+    }
+
+    /// <summary>
+    /// What stays of a stream beyond the output cap: the last error line and the last line with text. The text is cut before credentials
+    /// are removed, so every cut is at whitespace and a fragment that could be a part of a credential is dropped.
+    /// </summary>
+    sealed class LastLines
+    {
+        const int MaxLineBytes = 64 * 1024;
+        readonly ArrayBufferWriter<byte> _line = new();
+        // The rest of the line that crosses the cap is not kept.
+        bool _skipping;
+        bool _tooLong;
+        string? _error;
+        string? _text;
+
+        public bool Started { get; private set; }
+
+        public void Add(ReadOnlySpan<byte> bytes, ReadOnlySpan<byte> kept)
+        {
+            if (!Started)
+            {
+                Started = true;
+                _skipping = kept is not [.., (byte)'\n' or (byte)'\r'];
+            }
+            while (bytes.Length > 0)
+            {
+                var end = bytes.IndexOfAny((byte)'\n', (byte)'\r');
+                var part = end < 0 ? bytes : bytes[..end];
+                if (!_skipping)
+                {
+                    var room = MaxLineBytes - _line.WrittenCount;
+                    _tooLong |= part.Length > room;
+                    _line.Write(part[..Math.Min(part.Length, room)]);
+                }
+                if (end < 0) { return; }
+                EndLine();
+                bytes = bytes[(end + 1)..];
+            }
+        }
+
+        public string After(ReadOnlySpan<byte> kept)
+        {
+            EndLine();
+            var text = new StringBuilder(Encoding.UTF8.GetString(kept[..WholeWords(kept)])).Append("\n[… output removed …]\n");
+            // The last line with text is never before the last error line.
+            if (_error is not null && !ReferenceEquals(_error, _text)) { text.Append(_error).Append('\n'); }
+            return text.Append(_text).ToString();
+        }
+
+        void EndLine()
+        {
+            var bytes = _line.WrittenSpan;
+            var line = Encoding.UTF8.GetString(_tooLong ? bytes[..WholeWords(bytes)] : bytes);
+            _line.ResetWrittenCount();
+            (_skipping, _tooLong) = (false, false);
+            if (string.IsNullOrWhiteSpace(line)) { return; }
+            _text = line;
+            if (GitReason.IsErrorLine(line)) { _error = line; }
+        }
+
+        /// <summary>The length up to the last whitespace; 0 when there is none.</summary>
+        static int WholeWords(ReadOnlySpan<byte> bytes) => bytes.LastIndexOfAny(" \t\r\n"u8) + 1;
     }
 
     static partial class Native
@@ -513,6 +662,9 @@ public static partial class JobWorktree
         public static partial uint GetCurrentThreadId();
     }
 }
+
+/// <summary>Why a checkout is not ready. <c>Existing</c>: an earlier workspace existed, and the detail is the check it did not pass.</summary>
+public sealed record CheckoutRefusal(bool Existing, string Detail);
 
 /// <summary>Why a job's worktree cannot serve it: a reason code for the job and the failed check for the operator.</summary>
 public sealed record WorktreeRefusal(string Reason, string Detail);

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Processes;
+using AgentTeamForge.Business.Features.Wake;
 using System.Text.Json;
 
 namespace AgentTeamForge.Business.Features.Jobs;
@@ -21,13 +22,16 @@ public sealed class BackendModelDiscovery
     readonly TimeSpan _catalogTtl;
     readonly TimeSpan _unknownTtl;
     readonly Func<string, string> _binary;
+    readonly Action<string>? _log;
 
-    public BackendModelDiscovery() : this(DefaultTimeout, backend => backend) { }
+    public BackendModelDiscovery(Action<string>? log = null) : this(DefaultTimeout, backend => backend, log: log) { }
 
-    internal BackendModelDiscovery(TimeSpan timeout, Func<string, string> binary, TimeSpan? catalogTtl = null, TimeSpan? unknownTtl = null)
+    internal BackendModelDiscovery(TimeSpan timeout, Func<string, string> binary, TimeSpan? catalogTtl = null, TimeSpan? unknownTtl = null,
+        Action<string>? log = null)
     {
         _timeout = timeout;
         _binary = binary;
+        _log = log;
         _catalogTtl = catalogTtl ?? DefaultCatalogTtl;
         _unknownTtl = unknownTtl ?? DefaultUnknownTtl;
     }
@@ -79,36 +83,64 @@ public sealed class BackendModelDiscovery
             return [];
         }
 
+        var name = backend == "cursor" ? "cursor-agent" : backend;
         try
         {
-            var (exitCode, output, _) = RunCli(_binary(backend == "cursor" ? "cursor-agent" : backend),
-                backend == "codex" ? ["debug", "models"] : ["--list-models"]);
+            var (exitCode, output, error) = RunCli(_binary(name),
+                backend == "codex" ? ["debug", "models"] : ["--list-models"], name);
             if (exitCode != 0)
             {
-                return [];
+                return Unreadable(backend, UnreadableModelCollection.ExitedWithError, $" (exit code {exitCode})",
+                    // Some CLIs print a sign-in error to stdout only.
+                    string.IsNullOrWhiteSpace(error) ? output : error);
             }
 
+            IReadOnlyCollection<string> models;
             if (backend == "pi")
             {
-                // provider/model, so the same model id from two providers stays distinct and launches as listed.
-                return [.. output.Split('\n').Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-                    .Where(parts => parts.Length > 1 && parts[0] is not ("provider" or "No") && parts[1] != "model")
-                    .Select(parts => parts[0] + "/" + parts[1])];
+                if (ParsePi(output) is not { } listed)
+                {
+                    return Unreadable(backend, UnreadableModelCollection.Unreadable, "",
+                        string.IsNullOrWhiteSpace(error) ? output : error);
+                }
+                models = listed;
             }
-            if (backend == "cursor")
+            else if (backend == "cursor")
             {
-                return [.. output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                models = [.. output.Split('\n', StringSplitOptions.RemoveEmptyEntries)
                     .Select(line => line.Trim().TrimStart('-', '*', ' '))
                     .Where(line => line.Length > 0 && line.Length < 128 && !line.Contains(' '))];
             }
+            else
+            {
+                models = ParseCodex(output);
+            }
 
-            return ParseCodex(output);
+            return models.Count > 0 ? models : Unreadable(backend, UnreadableModelCollection.NoModels, "", error);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            // Missing binary, changed output, or deadline: the catalog is unknown.
-            return [];
+            var reason = ex switch
+            {
+                BackendNotStartedException or System.ComponentModel.Win32Exception or IOException => UnreadableModelCollection.NotStarted,
+                OperationCanceledException => UnreadableModelCollection.NoAnswer,
+                _ => UnreadableModelCollection.Unreadable,
+            };
+            return Unreadable(backend, reason, "", ex.Message);
         }
+    }
+
+    /// <summary>Logs why a list cannot be read. Only the log gets the CLI's own text; the caller sees the fixed reason.</summary>
+    UnreadableModelCollection Unreadable(string backend, string reason, string exit, string detail)
+    {
+        // A logger that throws would be cached by the Lazy in GetModels and never expire.
+        try
+        {
+            _log?.Invoke($"model catalog: {backend} could not be read: {reason}{exit}"
+                + (string.IsNullOrWhiteSpace(detail) ? "" : ": " + CodexQueueWake.SafeTail(detail)));
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { }
+        return new UnreadableModelCollection(reason);
     }
 
     /// <summary>The slugs of <c>agy models</c>. A failed or empty lookup throws with the CLI's own text, which the caller shows.</summary>
@@ -133,7 +165,7 @@ public sealed class BackendModelDiscovery
     const int MaxErrorChars = 2_000;
 
     /// <summary>Runs one lookup to its end; past the deadline the process is killed and the cancellation is thrown.</summary>
-    (int ExitCode, string Output, string Error) RunCli(string binary, IEnumerable<string> args)
+    (int ExitCode, string Output, string Error) RunCli(string binary, IEnumerable<string> args, string? kind = null)
     {
         using var process = new Process();
         var started = false;
@@ -148,6 +180,8 @@ public sealed class BackendModelDiscovery
                 CreateNoWindow = true,
             };
             foreach (var arg in args) { process.StartInfo.ArgumentList.Add(arg); }
+            // Finds an npm installation on Windows. It rewrites the arguments, so it runs after they are added.
+            if (kind is not null) { WindowsCliLaunch.Configure(process.StartInfo, kind, binary == kind); }
 
             process.Start();
             started = true;
@@ -166,6 +200,23 @@ public sealed class BackendModelDiscovery
             catch (Exception killError) when (killError is not OutOfMemoryException) { }
             throw;
         }
+    }
+
+    /// <summary>
+    /// The rows under the table header of <c>pi --list-models</c>, or null when the output is neither that table
+    /// nor one of Pi's empty answers. Without the header, any two words would read as a model.
+    /// </summary>
+    static string[]? ParsePi(string output)
+    {
+        string[][] lines = [.. output.Split('\n').Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Where(parts => parts.Length > 0)];
+        var header = Array.FindIndex(lines, parts => parts is ["provider", "model", ..]);
+        if (header < 0)
+        {
+            return lines is [] or [["No", "models", ..], ..] ? [] : null;
+        }
+        // provider/model, so the same model id from two providers stays distinct and launches as listed.
+        return [.. lines.Skip(header + 1).Where(parts => parts.Length > 1).Select(parts => parts[0] + "/" + parts[1])];
     }
 
     /// <summary>Listed API models from <c>codex debug models</c>, with each model's reasoning levels when it reports them.</summary>
@@ -194,6 +245,24 @@ public sealed class BackendModelDiscovery
         }
         return new DiscoveredModelCollection(models, efforts);
     }
+}
+
+/// <summary>An empty model list, with the short fixed reason that a caller may see.</summary>
+public sealed class UnreadableModelCollection(string reason) : IReadOnlyCollection<string>
+{
+    public const string NotStarted = "not found or not started";
+    public const string NoAnswer = "no answer in time";
+    public const string ExitedWithError = "exited with an error";
+    public const string Unreadable = "unreadable output";
+    public const string NoModels = "no models listed";
+
+    public string Reason => reason;
+
+    public int Count => 0;
+
+    public IEnumerator<string> GetEnumerator() => Enumerable.Empty<string>().GetEnumerator();
+
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 }
 
 /// <summary>A discovered model list; also knows each model's reasoning levels when the CLI reports them.</summary>
