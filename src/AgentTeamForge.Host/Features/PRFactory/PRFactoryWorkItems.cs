@@ -501,7 +501,11 @@ public sealed partial class PRFactoryWorkItems(
                 {
                     _ = await PRFactoryRepositorySet.ParseAsync(item, repositories, WorkspaceKey(item.Id));
                 }
-                await Guard(item.Id, async () => workspace = await PrepareWorkspaceAsync(item, repo, managedMembers, baseWip, ct), ct);
+                try { await Guard(item.Id, async () => workspace = await PrepareWorkspaceAsync(item, repo, managedMembers, baseWip, ct), ct); }
+                catch (WorkspacePreparationException ex) when (multiRepo && repo is not null)
+                {
+                    throw PRFactoryRepositorySet.InRepository(null, repo.Directory, repo.Id.ToString("D"), ex);
+                }
                 if (multiRepo)
                 {
                     await Guard(item.Id, async () => _ = await repositorySets!.PrepareAsync(WorkspaceKey(item.Id),

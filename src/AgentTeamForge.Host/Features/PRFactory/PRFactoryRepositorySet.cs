@@ -219,31 +219,39 @@ public sealed class PRFactoryRepositorySet(PRFactoryRepositorySetStore store, PR
                 throw new InvalidOperationException("Repository mapping paths collide or are unavailable.");
             }
             usedPaths.Add(path);
-            var actualRemote = await TeamWorkspace.OriginAsync(path);
-            if (mapping.Remote is not null && mapping.Remote != actualRemote)
+            try
             {
-                throw new InvalidOperationException($"Repository {id:D}: approved mapping remote expected '{RemoteDisplay.Redact(mapping.Remote)}'; checkout origin actual '{RemoteDisplay.Redact(actualRemote)}'. Set origin to the mapping URL (git remote set-url origin <url>) or approve the alias in the mapping.");
+                var actualRemote = await TeamWorkspace.OriginAsync(path);
+                if (mapping.Remote is not null && mapping.Remote != actualRemote)
+                {
+                    throw new InvalidOperationException($"Repository {id:D}: approved mapping remote expected '{RemoteDisplay.Redact(mapping.Remote)}'; checkout origin actual '{RemoteDisplay.Redact(actualRemote)}'. Set origin to the mapping URL (git remote set-url origin <url>) or approve the alias in the mapping.");
+                }
+                var remote = mapping.Remote ?? actualRemote;
+                if (cloneUrl is { Length: > 0 } && cloneUrl != remote)
+                {
+                    throw new InvalidOperationException($"Repository {id:D}: PRFactory clone URL expected '{RemoteDisplay.Redact(cloneUrl)}'; approved remote actual '{RemoteDisplay.Redact(remote)}'. Set origin and the mapping to exactly the PRFactory clone URL, or correct the PRFactory clone URL.");
+                }
+                var remoteIdentity = remote.StartsWith("file://", StringComparison.Ordinal) ? new Uri(remote).LocalPath : remote;
+                if (Path.IsPathRooted(remoteIdentity)) { remoteIdentity = Path.GetFullPath(remoteIdentity); }
+                if (!usedRemotes.Add(remoteIdentity))
+                {
+                    throw new InvalidOperationException("Repository mappings alias the same remote.");
+                }
+                var branch = (id == primary ? item.BaseSnapshot?.Branch ?? item.BaseBranch : null)
+                    ?? mapping.BaseBranch ?? defaultBranch ?? await TeamWorkspace.DefaultBranchAsync(path);
+                _ = await TeamWorkspace.PreparationGit(path, "check-ref-format", "refs/heads/" + branch);
+                result.Add(new(id.ToString("D"), name is { Length: > 0 } ? name : id.ToString("D"),
+                    remote, branch, path, id == primary ? primaryKey : primaryKey + "|" + id.ToString("D"), readOnly,
+                    baseSha, startBranch, startSha, publishBranch, planBasisSha));
             }
-            var remote = mapping.Remote ?? actualRemote;
-            if (cloneUrl is { Length: > 0 } && cloneUrl != remote)
-            {
-                throw new InvalidOperationException($"Repository {id:D}: PRFactory clone URL expected '{RemoteDisplay.Redact(cloneUrl)}'; approved remote actual '{RemoteDisplay.Redact(remote)}'. Set origin and the mapping to exactly the PRFactory clone URL, or correct the PRFactory clone URL.");
-            }
-            var remoteIdentity = remote.StartsWith("file://", StringComparison.Ordinal) ? new Uri(remote).LocalPath : remote;
-            if (Path.IsPathRooted(remoteIdentity)) { remoteIdentity = Path.GetFullPath(remoteIdentity); }
-            if (!usedRemotes.Add(remoteIdentity))
-            {
-                throw new InvalidOperationException("Repository mappings alias the same remote.");
-            }
-            var branch = (id == primary ? item.BaseSnapshot?.Branch ?? item.BaseBranch : null)
-                ?? mapping.BaseBranch ?? defaultBranch ?? await TeamWorkspace.DefaultBranchAsync(path);
-            _ = await TeamWorkspace.Git(path, "check-ref-format", "refs/heads/" + branch);
-            result.Add(new(id.ToString("D"), name is { Length: > 0 } ? name : id.ToString("D"),
-                remote, branch, path, id == primary ? primaryKey : primaryKey + "|" + id.ToString("D"), readOnly,
-                baseSha, startBranch, startSha, publishBranch, planBasisSha));
+            catch (WorkspacePreparationException ex) { throw InRepository(name, path, id.ToString("D"), ex); }
         }
         return [.. result];
     }
+
+    /// <summary>Names the repository of a failed preparation; the claim has no name for the primary one, so its directory is used.</summary>
+    internal static WorkspacePreparationException InRepository(string? name, string path, string id, WorkspacePreparationException ex) =>
+        new($"Repository '{(string.IsNullOrEmpty(name) || name == id ? Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))) : name)}' ({id}): {ex.Message}");
 
     public async Task<RepositorySetSnapshot> PrepareAsync(string key, PRFactoryWorkItem item,
         IReadOnlyList<RepositoryMapping> mappings, string[] members)
@@ -264,7 +272,8 @@ public sealed class PRFactoryRepositorySet(PRFactoryRepositorySetStore store, PR
                     ExpectedBaseSha: entry.BaseCommitSha)
                 : new WorkspaceRequest(entry.WorkspaceKey, primary.Root, saved.RepositoryId, saved.RepositoryPath,
                     saved.Remote, saved.BaseBranch, saved.PublishBranch, saved.ReadOnly, members);
-            await workspaces.PrepareAsync(request);
+            try { await workspaces.PrepareAsync(request); }
+            catch (WorkspacePreparationException ex) { throw InRepository(entry.Name, entry.MappingPath, entry.Id, ex); }
         }
         RepositoryManifestEntry[] manifest = [.. entries.Select(entry => new RepositoryManifestEntry(entry.Id, entry.Name, entry.BaseBranch,
             entry.ReadOnly, workspaces.Get(entry.WorkspaceKey)!.LeadPath,
