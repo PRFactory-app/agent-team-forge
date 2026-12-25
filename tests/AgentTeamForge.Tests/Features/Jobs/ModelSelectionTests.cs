@@ -2,7 +2,10 @@ using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
+using AgentTeamForge.Host.Features.Jobs;
+using AgentTeamForge.Host.Transport;
 using AgentTeamForge.Tests.Support;
+using System.Text.Json;
 
 namespace AgentTeamForge.Tests.Features.Jobs;
 
@@ -475,5 +478,291 @@ public sealed class ModelSelectionTests
 
         Assert.Equal("accepted", result.Outcome);
         Assert.Equal("gemini-4-hydrogen-high", result.Job!.Model);
+    }
+
+    const string SolList = """{"models":[{"slug":"gpt-6.2-sol","supported_in_api":true,"visibility":"list"}]}""";
+    const string NoCodexModels = """{"models":[]}""";
+    const string PiList = "provider model context\nopenai-codex gpt-6-luna 1M\n";
+
+    /// <summary>A CLI that prints the texts and exits: a <c>.cmd</c> file on Windows, a <c>sh</c> script elsewhere.</summary>
+    static string FakeCli(TempStateDir dir, string name, string stdout = "", string stderr = "", int exit = 0, int delaySeconds = 0)
+    {
+        var output = dir.File(name + ".out");
+        var error = dir.File(name + ".err");
+        File.WriteAllText(output, stdout);
+        File.WriteAllText(error, stderr);
+        if (OperatingSystem.IsWindows())
+        {
+            var batch = dir.File(name + ".cmd");
+            var wait = delaySeconds > 0 ? $"\"%SystemRoot%\\System32\\ping.exe\" -n {delaySeconds + 1} 127.0.0.1 >nul\r\n" : "";
+            File.WriteAllText(batch, $"@echo off\r\n{wait}type \"{output}\"\r\ntype \"{error}\" 1>&2\r\nexit /b {exit}\r\n");
+            return batch;
+        }
+        var script = dir.File(name);
+        var sleep = delaySeconds > 0 ? $"sleep {delaySeconds}\n" : "";
+        WriteScript(script, $"{sleep}cat '{output}'\ncat '{error}' >&2\nexit {exit}\n");
+        return script;
+    }
+
+    static void WriteScript(string path, string body)
+    {
+        File.WriteAllText(path, "#!/bin/sh\n" + body);
+        if (!OperatingSystem.IsWindows()) { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
+    static AcceptJob CodexAccept(JobFixture fixture, Func<string, IReadOnlyCollection<string>> discover) =>
+        new(fixture.Store, JobFixture.Operator, fixture.Limits, fixture.TestProfile, fixture.Admission, ["codex"], discover);
+
+    static JobResult SubmitCodex(AcceptJob accept, string key, string? model) =>
+        accept.Execute(new SubmitJobRequest(key, "task", null, false) { Backend = "codex", Model = model });
+
+    /// <summary>A real-agents headless daemon whose PATH holds the fake CLIs and then only the system folders.</summary>
+    static async Task<SpikeRig> StartDaemonWithFakeClis(TempStateDir clis)
+    {
+        var rig = new SpikeRig();
+        await rig.InitAsync();
+        var profile = Path.Combine(rig.StateDir, "profile.json");
+        var json = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(profile))!;
+        json["backend"] = "agents";
+        json["test_profile"] = false;
+        File.WriteAllText(profile, json.ToJsonString());
+        using var port = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        port.Start();
+        var webPort = ((System.Net.IPEndPoint)port.LocalEndpoint).Port;
+        port.Stop();
+        var mode = Path.Combine(rig.StateDir, "launch-mode.json");
+        File.WriteAllText(mode, $$"""{"mode":"headless","web_port":{{webPort}}}""");
+        if (!OperatingSystem.IsWindows()) { File.SetUnixFileMode(mode, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+        var system = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        var path = OperatingSystem.IsWindows()
+            ? string.Join(';', clis.Path, system, Path.GetDirectoryName(system), Path.Combine(system, "WindowsPowerShell", "v1.0"))
+            : clis.Path + ":/usr/bin:/bin";
+        await rig.StartDaemonWithEnvironmentAsync(new Dictionary<string, string> { ["PATH"] = path });
+        return rig;
+    }
+
+    [Fact]
+    public async Task Daemon_finds_cli_model_lists_from_its_path()
+    {
+        using var clis = new TempStateDir();
+        FakeCli(clis, "codex", SolList);
+        FakeCli(clis, "pi", PiList);
+        using var rig = await StartDaemonWithFakeClis(clis);
+
+        string? Catalog() => rig.DaemonLog.FirstOrDefault(line => line.Contains("model catalog: codex=", StringComparison.Ordinal));
+        await Bounded.Until(() => Catalog() is not null, "model catalog line");
+
+        var counts = Catalog()!.Split(' ');
+        Assert.Contains("codex=1", counts);
+        Assert.Contains("pi=1", counts);
+    }
+
+    [Fact]
+    public async Task Sol_from_a_step_starts_codex_with_a_model_from_the_discovered_list()
+    {
+        using var clis = new TempStateDir();
+        var list = clis.File("list.json");
+        var args = clis.File("args");
+        File.WriteAllText(list, SolList);
+        if (OperatingSystem.IsWindows())
+        {
+            File.WriteAllText(clis.File("codex.cmd"), $"@echo off\r\nif \"%~1\"==\"debug\" goto list\r\n>\"{args}.tmp\" echo %*\r\n"
+                + $"move /y \"{args}.tmp\" \"{args}\" >nul\r\nexit /b 0\r\n:list\r\ntype \"{list}\"\r\n");
+        }
+        else
+        {
+            WriteScript(clis.File("codex"), $"if [ \"$1\" = debug ]; then cat '{list}'; exit 0; fi\ncat >/dev/null\nprintf '%s\\n' \"$@\" > '{args}.tmp'\nmv '{args}.tmp' '{args}'\n");
+        }
+        using var rig = await StartDaemonWithFakeClis(clis);
+
+        var accepted = await rig.ClientAsync("submit", "--key", "sol", "--instruction", "review", "--backend", "codex", "--model", "sol");
+
+        Assert.True(accepted.Ok, accepted.Error);
+        // On Windows the file can still be held for a moment after it appears.
+        var written = await Bounded.Until<string>(() =>
+        {
+            try { return Task.FromResult<string?>(File.ReadAllText(args)); }
+            catch (IOException) { return Task.FromResult<string?>(null); }
+        }, "codex arguments");
+        var words = written.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(word => word.Trim('"')).ToList();
+        Assert.Equal("gpt-6.2-sol", words[Assert.Single(Enumerable.Range(0, words.Count), i => words[i] == "-m") + 1]);
+        Assert.Equal("gpt-6.2-sol", accepted.Job!.Model);
+    }
+
+    [Theory]
+    [InlineData("codex", "missing", UnreadableModelCollection.NotStarted)]
+    [InlineData("pi", "missing", UnreadableModelCollection.NotStarted)]
+    [InlineData("codex", "error", UnreadableModelCollection.ExitedWithError)]
+    [InlineData("pi", "error", UnreadableModelCollection.ExitedWithError)]
+    [InlineData("cursor", "error", UnreadableModelCollection.ExitedWithError)]
+    [InlineData("codex", "error-on-stdout", UnreadableModelCollection.ExitedWithError)]
+    [InlineData("codex", "slow", UnreadableModelCollection.NoAnswer)]
+    [InlineData("pi", "slow", UnreadableModelCollection.NoAnswer)]
+    [InlineData("codex", "empty", UnreadableModelCollection.NoModels)]
+    [InlineData("pi", "empty", UnreadableModelCollection.NoModels)]
+    [InlineData("codex", "garbage", UnreadableModelCollection.Unreadable)]
+    public void Unreadable_list_is_logged_with_backend_and_reason(string backend, string fault, string reason)
+    {
+        using var dir = new TempStateDir();
+        var cli = fault switch
+        {
+            "missing" => dir.File("missing"),
+            "error" => FakeCli(dir, "cli", "STDOUT-MARK", "STDERR-MARK token=SENTINEL-SECRET", exit: 3),
+            "error-on-stdout" => FakeCli(dir, "cli",
+                "HEAD-MARK " + string.Concat(Enumerable.Repeat("filler ", 430)) + "\ntoken=SENTINEL-SECRET TAIL-MARK", "  \n \n", exit: 3),
+            "slow" => FakeCli(dir, "cli", delaySeconds: 30),
+            "empty" => FakeCli(dir, "cli", backend == "pi" ? "provider model context\n" : NoCodexModels),
+            _ => FakeCli(dir, "cli", "not json"),
+        };
+        var log = new List<string>();
+        var discovery = new BackendModelDiscovery(fault == "slow" ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(20), _ => cli, log: log.Add);
+
+        var models = discovery.GetModels(backend);
+        discovery.GetModels(backend);
+
+        Assert.Empty(models);
+        Assert.Equal(reason, Assert.IsType<UnreadableModelCollection>(models).Reason);
+        var line = Assert.Single(log);
+        Assert.Contains(backend, line, StringComparison.Ordinal);
+        Assert.Contains(reason, line, StringComparison.Ordinal);
+        if (fault.StartsWith("error", StringComparison.Ordinal))
+        {
+            Assert.Contains("exit code 3", line, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("SENTINEL-SECRET", line, StringComparison.Ordinal);
+        }
+        if (fault == "error")
+        {
+            Assert.Contains("STDERR-MARK", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("STDOUT-MARK", line, StringComparison.Ordinal);
+        }
+        if (fault == "error-on-stdout")
+        {
+            Assert.Contains("TAIL-MARK", line, StringComparison.Ordinal);
+            Assert.DoesNotContain("HEAD-MARK", line, StringComparison.Ordinal);
+            Assert.DoesNotContain('\n', line);
+        }
+    }
+
+    [Fact]
+    public void Lookup_survives_a_logger_that_throws()
+    {
+        using var dir = new TempStateDir();
+        var cli = FakeCli(dir, "cli", exit: 1);
+        var discovery = new BackendModelDiscovery(TimeSpan.FromSeconds(20), _ => cli, unknownTtl: TimeSpan.Zero,
+            log: _ => throw new IOException("log is gone"));
+
+        var failed = Assert.IsType<UnreadableModelCollection>(discovery.GetModels("codex"));
+        FakeCli(dir, "cli", SolList);
+
+        Assert.Equal(UnreadableModelCollection.ExitedWithError, failed.Reason);
+        Assert.Equal(["gpt-6.2-sol"], discovery.GetModels("codex"));
+    }
+
+    [Theory]
+    [InlineData("sol")]
+    [InlineData("LUNA")]
+    [InlineData("Terra")]
+    [InlineData(" astra ")]
+    public void Codex_short_name_with_an_empty_list_is_refused_before_a_job_exists(string model)
+    {
+        using var dir = new TempStateDir();
+        using var fixture = new JobFixture();
+        var cli = FakeCli(dir, "cli", "STDOUT-MARK", "STDERR-MARK", exit: 1);
+        var accept = CodexAccept(fixture, new BackendModelDiscovery(TimeSpan.FromSeconds(20), _ => cli).GetModels);
+
+        var refused = SubmitCodex(accept, "short", model);
+
+        Assert.NotNull(refused.Error);
+        Assert.Contains($"'{model.Trim()}'", refused.Error, StringComparison.Ordinal);
+        Assert.Contains(UnreadableModelCollection.ExitedWithError, refused.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("STDERR-MARK", refused.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain("STDOUT-MARK", refused.Error, StringComparison.Ordinal);
+        Assert.Empty(fixture.List().Execute(new ListJobsRequest()).Page!.Jobs);
+    }
+
+    [Theory]
+    [InlineData("gpt-6.2-sol", "gpt-6.2-sol", null)]
+    [InlineData("high", "gpt-6.3-astra", "low")]
+    [InlineData(null, null, null)]
+    [InlineData("vendor/custom", "vendor/custom", null)]
+    [InlineData("nova", "nova", null)]
+    public void Codex_full_name_tier_and_blank_model_are_accepted_with_an_empty_list(string? requested, string? model, string? effort)
+    {
+        using var fixture = new JobFixture();
+        var accept = CodexAccept(fixture, _ => new UnreadableModelCollection(UnreadableModelCollection.ExitedWithError));
+
+        var accepted = SubmitCodex(accept, "full", requested);
+
+        Assert.Null(accepted.Error);
+        Assert.Equal((model, effort), (accepted.Job!.Model, accepted.Job.Effort));
+        Assert.Single(fixture.List().Execute(new ListJobsRequest()).Page!.Jobs);
+    }
+
+    [Fact]
+    public void Refused_short_name_is_accepted_after_the_list_can_be_read()
+    {
+        using var dir = new TempStateDir();
+        using var fixture = new JobFixture();
+        var cli = FakeCli(dir, "cli", exit: 1);
+        var discovery = new BackendModelDiscovery(TimeSpan.FromSeconds(20), _ => cli, unknownTtl: TimeSpan.Zero);
+        var accept = CodexAccept(fixture, discovery.GetModels);
+
+        var refused = SubmitCodex(accept, "first", "sol");
+        FakeCli(dir, "cli", SolList);
+        var accepted = SubmitCodex(accept, "second", "sol");
+
+        Assert.NotNull(refused.Error);
+        Assert.Equal("gpt-6.2-sol", accepted.Job!.Model);
+        Assert.Single(fixture.List().Execute(new ListJobsRequest()).Page!.Jobs);
+    }
+
+    [Fact]
+    public async Task Submit_and_follow_up_tools_return_the_refusal()
+    {
+        using var fixture = new JobFixture();
+        IReadOnlyCollection<string> catalog = ["sol"];
+        var accept = CodexAccept(fixture, _ => catalog);
+        var endpoint = new JobsEndpoint(accept, fixture.Get(), new FollowUpJob(fixture.Store, JobFixture.Operator, accept), fixture.List(),
+            new StopJob(fixture.Store, JobFixture.Operator, _ => { }), DurabilityCheckpoints.None, () => { });
+        IpcRequest Submit(string key) => new() { Op = IpcProtocol.JobSubmit, IdempotencyKey = key, Instruction = "task", Backend = "codex", Model = "sol" };
+
+        var parent = endpoint.Handle(Submit("parent")).Job!;
+        var backend = new ScriptedBackend(r =>
+        [
+            new BackendEvidence.Ack(r.Correlation),
+            new BackendEvidence.Session(r.Correlation, "session-1"),
+            new BackendEvidence.Result(r.Correlation, "done"),
+            new BackendEvidence.EndOfOutput(),
+        ]);
+        using var dispatcher = new DispatchJob(fixture.Store, new BackendCatalog().Register("codex", () => backend), fixture.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+        var before = fixture.Store.GetJob(parent.JobId)!;
+        Assert.Equal((JobStatus.Completed, "sol"), (before.Status, parent.Model));
+        catalog = new UnreadableModelCollection(UnreadableModelCollection.NoAnswer);
+
+        IpcRequest FollowUp(string key) => new() { Op = IpcProtocol.JobFollowUp, JobId = parent.JobId, Instruction = "again", IdempotencyKey = key };
+        foreach (var request in new[]
+        {
+            Submit("new"), Submit("parent"), FollowUp("named") with { Model = "sol" }, FollowUp("effort") with { Effort = "low" },
+        })
+        {
+            var result = JobsMcpBridge.ToolResult(endpoint.Handle(request));
+            using var json = JsonDocument.Parse(((ModelContextProtocol.Protocol.TextContentBlock)Assert.Single(result.Content)).Text);
+
+            Assert.True(result.IsError);
+            Assert.False(json.RootElement.GetProperty("ok").GetBoolean());
+            var error = json.RootElement.GetProperty("error").GetString()!;
+            Assert.Contains("'sol'", error, StringComparison.Ordinal);
+            Assert.Contains(UnreadableModelCollection.NoAnswer, error, StringComparison.Ordinal);
+        }
+        Assert.Single(fixture.List().Execute(new ListJobsRequest()).Page!.Jobs);
+        Assert.Equal(before.Status, fixture.Store.GetJob(parent.JobId)!.Status);
+        Assert.Equal("sol", fixture.Get().Execute(parent.JobId).Job!.Model);
+
+        var inherited = endpoint.Handle(FollowUp("plain"));
+        Assert.True(inherited.Ok, inherited.Error);
+        Assert.Equal("sol", inherited.Job!.Model);
+        Assert.Equal(2, fixture.List().Execute(new ListJobsRequest()).Page!.Jobs.Count);
     }
 }

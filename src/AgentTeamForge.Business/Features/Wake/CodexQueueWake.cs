@@ -206,7 +206,7 @@ public sealed partial class CodexQueueWake(Func<WakeRegistration, bool>? verify 
     internal static string Diagnostic(int? exitCode, bool timedOut, string stdout, string stderr, string outcome) =>
         $"codex queue exit_code={exitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"} timeout={timedOut} outcome={outcome} stdout_tail={SafeTail(stdout)} stderr_tail={SafeTail(stderr)}";
 
-    static string SafeTail(string value)
+    internal static string SafeTail(string value)
     {
         // The capture buffer may begin halfway through a credential-bearing line.
         if (value.Length >= 8192)

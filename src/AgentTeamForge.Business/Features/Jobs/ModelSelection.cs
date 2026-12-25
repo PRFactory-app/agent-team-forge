@@ -58,6 +58,10 @@ public static class ModelSelection
         key.Contains('-') || available.Contains(key) ? null
         : TierModels.FirstOrDefault(model => model.EndsWith("-" + key.ToLowerInvariant(), StringComparison.Ordinal) && available.Contains(model));
 
+    /// <summary>A codex family without a version, such as "sol".</summary>
+    static bool IsFamilyName(string key) =>
+        !key.Contains('-') && TierModels.Any(model => model.EndsWith("-" + key, StringComparison.OrdinalIgnoreCase));
+
     static readonly string[] DroidEfforts = ["none", "low", "medium", "high", "xhigh", "max"];
     public static IReadOnlyList<string> TierNames(string backend) => backend == "pi"
         ? [.. SharedTierOrder.Take(3), "medium-fast", .. SharedTierOrder.Skip(3)]
@@ -261,6 +265,11 @@ public static class ModelSelection
         var tier = TierNames(backend).Contains(key, StringComparer.OrdinalIgnoreCase)
             ? tierMap?.Override(backend, key.ToLowerInvariant()) ?? DefaultTier(backend, key.ToLowerInvariant(), available)
             : ((string Model, string Effort)?)null;
+        if (backend == "codex" && tier is null && available.Count == 0 && IsFamilyName(key))
+        {
+            var reason = (available as UnreadableModelCollection)?.Reason ?? UnreadableModelCollection.NoModels;
+            throw new ArgumentException($"Model '{key}' needs the Codex model list, and the Codex model list could not be read: {reason}. See the daemon log.");
+        }
         var selected = tier?.Model ?? (backend == "codex" ? FamilyModel(key, available) : null) ?? key;
         var found = available.Count == 0 || backend == "cursor" && selected == "auto" || (backend == "pi"
             ? PiCatalogModel(selected, available) is not null

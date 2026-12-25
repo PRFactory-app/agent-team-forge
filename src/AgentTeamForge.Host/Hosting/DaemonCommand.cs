@@ -221,7 +221,7 @@ public static class DaemonCommand
         SandboxedWorktrees.Configure(state.Path);
         SandboxedWorktrees.Restore(store);
         dispatcher.RestoreAfterRestart(store.RestartCandidates());
-        var modelDiscovery = new BackendModelDiscovery();
+        var modelDiscovery = new BackendModelDiscovery(Log);
         // Settings and list_backends read the cached catalog; fill it now instead of on the first submit.
         if (profile.RealAgents)
         {
