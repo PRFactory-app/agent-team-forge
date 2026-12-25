@@ -91,6 +91,8 @@ sealed class ChainHarness : IDisposable
     public FollowUpJob FollowUp { get; }
     public StopJob Stop { get; }
     public PRFactoryAuthority Authority { get; }
+    /// <summary>What the daemon keeps in memory between ticks; a new instance is a daemon restart.</summary>
+    public PRFactoryQuestions Questions { get; set; } = new();
     public string WorkspaceRoot => root.File("workspaces");
     /// <summary>What the dispatcher's StopReconciled reports: NoRecord is the proof that no owned pane or marked process is left.</summary>
     public ReconcileStop Reconcile { get; set; } = ReconcileStop.Refused;
@@ -125,7 +127,7 @@ sealed class ChainHarness : IDisposable
     }
 
     public PRFactoryWorkItems Adapter(bool baseWip = false, Func<SubmitJobRequest, JobResult>? submit = null,
-        Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null, TimeProvider? clock = null) => new(ChainServer.Url,
+        Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null) => new(ChainServer.Url,
         Server.Item.RepositoryId is { } repositoryId
             ? SecondaryId is { } secondary ? [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch), new RepositoryMapping(secondary, SecondaryRepo!)]
                 : [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch)] : [], Teams, client ?? Server.Client(),
@@ -136,7 +138,7 @@ sealed class ChainHarness : IDisposable
         handovers: baseWip ? new PRFactoryHandoverStore(Database) : null,
         repositorySets: SecondaryId is null ? null : new PRFactoryRepositorySet(new PRFactoryRepositorySetStore(Database),
             new PRFactoryWorkspace(Workspaces), new PRFactoryWorkspaceStore(Database), new PRFactoryHandoverStore(Database)),
-        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, clock: clock);
+        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, questions: Questions);
 
     public Task TickAsync() => Adapter().TickAsync(Machine, CancellationToken.None);
 

@@ -200,7 +200,7 @@ public sealed class FencedQuestionTests
         using var rig = new Rig();
         await rig.FenceWith409();
 
-        PRFactoryWorkItems.ForgetTransportFailures(ChainServer.Url, rig.Id);
+        rig.Restart();
         await rig.Tick(60);
         Assert.Single(rig.Questions(rig.Id));
 
@@ -349,6 +349,198 @@ public sealed class FencedQuestionTests
         Assert.Equal(2, rig.Questions(rig.Id).Count);
     }
 
+    [Fact]
+    public async Task Held_fenced_question_delays_neither_new_work_nor_an_accepted_team()
+    {
+        using var rig = new Rig();
+        var fenced = rig.StoreFenced();
+        rig.Refuse(fenced);
+        var held = rig.Hold(fenced);
+
+        await rig.Tick(0, intake: true);
+        Assert.Equal(1, rig.Held);
+        Assert.Single(rig.Requests, r => r.Path.Contains("/claim/", StringComparison.Ordinal));
+        Assert.Single(rig.H.Teams.MemberJobs(ChainServer.Url, rig.Id));
+        rig.H.StartOne();
+        rig.Requests.Clear();
+
+        await rig.Ticks(2, 4, 6);
+        Assert.Equal(3, rig.Questions(rig.Id).Count);
+        Assert.Equal(3, rig.Requests.Count(r => r.Path == $"/api/worker/work-items/{rig.Id:D}/agent-commands"));
+        Assert.Equal(1, rig.Held);
+        Assert.Empty(rig.Questions(fenced)); // Still without an answer.
+
+        held.SetResult();
+        await rig.H.Questions.IdleAsync();
+        Assert.Single(rig.Questions(fenced));
+        Assert.Equal("reconciliation_needed", rig.Team(fenced).AcceptanceState);
+    }
+
+    [Fact]
+    public async Task Definitive_answer_within_the_budget_closes_the_item_within_six_minutes()
+    {
+        using var rig = new Rig();
+        await rig.FenceWith409();
+        rig.Answer = null;
+        rig.H.Server.Status = 5; // Directly after the stale answer at 0:00.
+        var held = rig.Hold(rig.Id);
+
+        await rig.Tick(Limit + 2);
+        rig.Clock.Second = Limit + 2 + (int)PRFactoryQuestions.AnswerBudget.TotalSeconds - 1;
+        Assert.True(rig.Clock.Second < 360);
+        held.SetResult();
+        await rig.H.Questions.IdleAsync();
+
+        Assert.Equal("failed", rig.Team(rig.Id).State);
+        Assert.Empty(rig.StatusLines());
+    }
+
+    [Fact]
+    public async Task Question_without_an_answer_in_the_budget_fails_and_the_next_one_closes_the_item()
+    {
+        using var rig = new Rig();
+        await rig.FenceWith409();
+        rig.Answer = null;
+        rig.H.Server.Status = 5;
+        rig.Hold(rig.Id);
+
+        await rig.Tick(Limit);
+        rig.Clock.Second = Limit + (int)PRFactoryQuestions.AnswerBudget.TotalSeconds;
+        await rig.H.Questions.IdleAsync().WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
+        rig.AssertStatusNamesFence();
+
+        await rig.Tick(2 * Limit - 1);
+        Assert.Equal(1, rig.Held);
+        rig.H.Server.Hold = null;
+        await rig.Tick(2 * Limit);
+        Assert.Equal("failed", rig.Team(rig.Id).State);
+    }
+
+    [Fact]
+    public async Task Late_answer_for_a_released_claim_does_not_touch_the_new_claim()
+    {
+        using var rig = new Rig();
+        await rig.FenceWith409();
+        var old = rig.Team(rig.Id).AtfJobId!;
+        rig.Answer = null;
+        var held = rig.Hold(rig.Id);
+        await rig.Tick(Limit);
+        rig.H.Server.Hold = _ => null;
+
+        Assert.Equal(PRFactoryReleaseResult.Released, rig.H.Teams.ReleaseFenced(ChainServer.Url, rig.Id));
+        rig.H.Server.Requeue();
+        await rig.Tick(Limit, intake: true);
+        Assert.NotEqual(old, rig.Team(rig.Id).AtfJobId);
+
+        rig.Answer = r => Rig.IsQuestion(r, rig.Id) ? Rig.Disposition(old, 5) : null;
+        held.SetResult();
+        await rig.H.Questions.IdleAsync();
+        Assert.Equal(("claimed", "accepted"), (rig.Team(rig.Id).State, rig.Team(rig.Id).AcceptanceState));
+        Assert.Equal("accepted", rig.Authority(rig.Id).Disposition);
+        Assert.True(rig.H.Authority.MayLaunch(rig.Id));
+    }
+
+    [Fact]
+    public async Task Released_item_that_is_not_queued_again_leaves_no_time_behind()
+    {
+        using var rig = new Rig();
+        await rig.FenceWith409();
+        Assert.Equal(1, rig.H.Questions.Count);
+
+        Assert.Equal(PRFactoryReleaseResult.Released, rig.H.Teams.ReleaseFenced(ChainServer.Url, rig.Id));
+        await rig.Tick(2);
+        Assert.Equal(0, rig.H.Questions.Count);
+    }
+
+    [Fact]
+    public async Task Fenced_question_is_asked_and_closes_the_item_while_another_item_holds_the_tick()
+    {
+        using var rig = new Rig();
+        await rig.Accept();
+        var fenced = rig.StoreFenced();
+        rig.Answer = r => Rig.Machines(r) ?? (Rig.IsQuestion(r, fenced) ? rig.Disposition(fenced, 5) : null);
+        var held = rig.Hold(rig.Id);
+        var closed = false;
+
+        await rig.Connect(async (_, stop, ct) =>
+        {
+            if (rig.Team(fenced).State == "failed")
+            {
+                closed = !held.Task.IsCompleted;
+                stop.Cancel();
+            }
+            await Task.Delay(10, ct);
+        });
+
+        Assert.True(closed, string.Join('\n', rig.H.Logs));
+        Assert.Single(rig.Questions(fenced));
+    }
+
+    [Fact]
+    public async Task Token_rejected_by_a_fenced_question_stops_the_connector()
+    {
+        using var rig = new Rig();
+        var fenced = rig.StoreFenced();
+        rig.H.Server.Offered = false;
+        rig.Answer = r => Rig.Machines(r) ?? (Rig.IsQuestion(r, fenced) ? new(HttpStatusCode.Unauthorized) : null);
+        var rejected = false;
+
+        await rig.Connect(async (state, stop, ct) =>
+        {
+            if (rejected = PRFactoryConnection.IsRejected(state)) { stop.Cancel(); }
+            await Task.Delay(10, ct);
+        });
+
+        Assert.True(rejected, string.Join('\n', rig.H.Logs));
+        Assert.True(rig.H.Authority.IntakeBlocked);
+        Assert.Single(rig.Questions(fenced));
+    }
+
+    [Fact]
+    public async Task Token_fence_that_failed_halfway_is_completed_after_a_reconnect()
+    {
+        using var rig = new Rig();
+        await rig.Accept();
+        var (first, _) = rig.H.StartOne();
+        var later = rig.StorePending(Guid.NewGuid(), rig.H.Server.Item.RepositoryId);
+        rig.H.Teams.SetAcceptance(ChainServer.Url, later, "accepted");
+        var laterJob = rig.H.Accept.Execute(new("later", "Do work", null, false) { Backend = "codex", Cwd = rig.H.Repo }).Job!.JobId;
+        rig.H.Teams.RecordMember(ChainServer.Url, later, "lead", 0, laterJob);
+        rig.H.StartOne();
+        var reject = false;
+        rig.Answer = r => reject ? new(HttpStatusCode.Unauthorized)
+            : Rig.Machines(r) ?? (Rig.IsQuestion(r, later) ? rig.Disposition(later, 1) : null);
+        using var sql = rig.H.Database.OpenConnection();
+        var phase = "confirm";
+        (string, string)? afterFailure = null;
+        var waits = 0;
+
+        await rig.Connect(async (state, stop, ct) =>
+        {
+            if (phase == "confirm" && rig.H.Authority.MayLaunch(rig.Id) && rig.H.Authority.MayLaunch(later))
+            {
+                Execute(sql, $"CREATE TRIGGER fail_later BEFORE UPDATE ON prfactory_authority WHEN NEW.work_item_id='{later:D}' BEGIN SELECT RAISE(ABORT, 'injected'); END");
+                (phase, reject) = ("reject", true);
+            }
+            else if (phase == "reject" && PRFactoryConnection.IsRejected(state) && rig.Authority(rig.Id).Disposition == "reconciliation-needed")
+            {
+                afterFailure = (rig.Authority(later).Disposition, rig.H.Store.GetJob(laterJob)!.Status);
+                Execute(sql, "DROP TRIGGER fail_later");
+                (phase, reject) = ("reconnected", false);
+                rig.Link(state, "new-token");
+            }
+            else if (phase == "reconnected" && ++waits == 20) { stop.Cancel(); }
+            await Task.Delay(10, ct);
+        });
+
+        Assert.True(phase == "reconnected", string.Join('\n', rig.H.Logs));
+        Assert.Equal<(string, string)?>(("accepted", JobStatus.Running), afterFailure);
+        rig.AssertAuthorityFenced(rig.Id, "token_rejected");
+        rig.AssertAuthorityFenced(later, "token_rejected");
+        Assert.NotEqual(JobStatus.Running, rig.H.Store.GetJob(first.JobId)!.Status);
+        Assert.NotEqual(JobStatus.Running, rig.H.Store.GetJob(laterJob)!.Status);
+    }
+
     static void Execute(SqliteConnection connection, string sql)
     {
         using var command = connection.CreateCommand();
@@ -365,6 +557,7 @@ public sealed class FencedQuestionTests
         public Rig()
         {
             H = new(NewItem(Guid.NewGuid()));
+            Restart();
             H.Server.Intercept = request =>
             {
                 Requests.Add(new(request.Method.Method, request.RequestUri!.AbsolutePath, Clock.Second));
@@ -378,11 +571,60 @@ public sealed class FencedQuestionTests
         public Func<HttpRequestMessage, HttpResponseMessage?>? Answer { get; set; }
         public Guid Id => H.Server.Item.Id;
 
-        public Task Tick(int second, bool intake = false)
+        /// <summary>A new daemon remembers no question.</summary>
+        public void Restart() => H.Questions = new(Clock);
+
+        /// <summary>One tick, and the answers to its questions about fenced items unless the server holds them.</summary>
+        public async Task Tick(int second, bool intake = false)
         {
             Clock.Second = second;
-            return H.Adapter(clock: Clock).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken, intake);
+            await H.Adapter().TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken, intake);
+            if (H.Server.Hold is null) { await H.Questions.IdleAsync(); }
         }
+
+        /// <summary>The server does not answer questions about this item until the returned source completes.</summary>
+        public TaskCompletionSource Hold(Guid id)
+        {
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            H.Server.Hold = request =>
+            {
+                if (!IsQuestion(request, id)) { return null; }
+                Held++;
+                return held.Task;
+            };
+            return held;
+        }
+
+        /// <summary>Questions that reached the server while it held its answers.</summary>
+        public int Held { get; private set; }
+
+        /// <summary>The daemon's connector on the stores of this rig. <paramref name="delay"/> replaces every wait of its loop.</summary>
+        public async Task Connect(Func<StateDirectory, CancellationTokenSource, CancellationToken, Task> delay)
+        {
+            var state = StateDirectory.Open(status.Path);
+            Link(state, "fake-token");
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            stop.CancelAfter(TimeSpan.FromSeconds(30));
+            var connector = new PRFactoryConnector(state, H.Teams, _ => H.Authority,
+                (client, _, _, _) => H.Adapter(client: client), H.Questions);
+            await connector.RunAsync(stop.Token, H.Logs.Add, H.Server.Handler, (_, ct) => delay(state, stop, ct));
+        }
+
+        public void Link(StateDirectory state, string token) => Assert.Equal(0, PRFactoryConnection.Run(state, "connect",
+            new Dictionary<string, string> { ["url"] = ChainServer.Url }, ["--repo", $"{H.Server.Item.RepositoryId:D}={H.Repo}"], new StringReader(token + "\n")));
+
+        public static HttpResponseMessage? Machines(HttpRequestMessage request) =>
+            request.RequestUri!.AbsolutePath.Contains("/machines/", StringComparison.Ordinal)
+                ? Json($"{{\"machineId\":\"{ChainHarness.Machine:D}\",\"heartbeatIntervalSeconds\":30}}") : null;
+
+        public HttpResponseMessage Disposition(Guid id, int status) => Disposition(Team(id).AtfJobId!, status);
+        public static HttpResponseMessage Disposition(string jobId, int status) =>
+            Json($"{{\"atfJobId\":\"{jobId}\",\"status\":{status}}}");
+
+        static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
+        };
 
         public async Task Ticks(params int[] seconds)
         {
@@ -408,9 +650,10 @@ public sealed class FencedQuestionTests
         public void Refuse(params Guid[] ids) =>
             Answer = request => ids.Any(id => IsQuestion(request, id)) ? new(HttpStatusCode.Conflict) : null;
 
-        public Guid StorePending(Guid? lease)
+        public Guid StorePending(Guid? lease, Guid? repository = null)
         {
             var item = NewItem(lease);
+            item.RepositoryId = repository ?? item.RepositoryId;
             Assert.True(H.Teams.CreateIfAbsent(ChainServer.Url, item.Id,
                 JsonSerializer.Serialize(item, PRFactoryWorkItemJson.Default.PRFactoryWorkItem), ChainHarness.Machine));
             return item.Id;
@@ -470,10 +713,55 @@ public sealed class FencedQuestionTests
     }
 }
 
-/// <summary>Monotonic seconds that only the test moves.</summary>
+/// <summary>Monotonic seconds that only the test moves; a move fires the timers that are due.</summary>
 sealed class ManualClock : TimeProvider
 {
-    public int Second { get; set; }
+    readonly Lock gate = new();
+    readonly List<ManualTimer> timers = [];
+
+    public int Second
+    {
+        get;
+        set
+        {
+            field = value;
+            ManualTimer[] due;
+            lock (gate)
+            {
+                due = [.. timers.Where(t => t.Due <= value)];
+                timers.RemoveAll(due.Contains);
+            }
+            foreach (var timer in due) { timer.Fire(); }
+        }
+    }
+
+    public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+    {
+        var timer = new ManualTimer(this, () => callback(state));
+        timer.Change(dueTime, period);
+        return timer;
+    }
+
+    sealed class ManualTimer(ManualClock clock, Action fire) : ITimer
+    {
+        public double Due { get; private set; }
+        public void Fire() => fire();
+
+        public bool Change(TimeSpan dueTime, TimeSpan period)
+        {
+            lock (clock.gate)
+            {
+                clock.timers.Remove(this);
+                Due = clock.Second + dueTime.TotalSeconds;
+                if (dueTime >= TimeSpan.Zero) { clock.timers.Add(this); }
+            }
+            return true;
+        }
+
+        public void Dispose() { lock (clock.gate) { clock.timers.Remove(this); } }
+        public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+    }
+
     public override long TimestampFrequency => 1;
     public override long GetTimestamp() => Second;
 }
