@@ -48,19 +48,17 @@ internal static partial class PRFactoryArtefacts
         }
         // PRFactory's built-in Phase 0 draft prompt asks for JSON on stdout rather than files.
         // Materialize that contract into the same artefacts as its local worker so the normal
-        // upload and checkpoint validation still apply. Files the agent wrote itself win.
+        // upload and checkpoint validation still apply. A PRD that the agent wrote as a file wins.
+        // The questions of the JSON win over a file: only the JSON is sure to have the options.
         string? resultError = null;
-        if (item.Type == "TicketRefinement" && IsPrdDraft(item) && !files.Any(f => f.Kind == "prd"))
+        if (item.Type == "TicketRefinement" && IsPrdDraft(item)
+            && TryPrdResult(resultText, out var prd, out var questions, out resultError))
         {
-            if (TryPrdResult(resultText, out var prd, out var questions, out resultError))
+            if (!files.Any(f => f.Kind == "prd")) { files.Add(new("prd.md", prd, "prd")); }
+            if (questions.Count > 0)
             {
-                files.Add(new("prd.md", prd, "prd"));
-                if (questions.Count > 0 && !files.Any(f => f.Kind == "qa-po"))
-                {
-                    var qa = "# Product-owner questions\n\n" + string.Join("\n\n", questions.Select((q, i) =>
-                        $"## Q{i + 1} [{q.Category}]\n\n{q.Text}\n\n**Answer:**"));
-                    files.Add(new("qa.md", qa + "\n", "qa-po"));
-                }
+                files.RemoveAll(f => f.Kind == "qa-po");
+                files.Add(new("qa.md", EscapedTextMarker + "\n# Product-owner questions\n\n" + string.Join("\n\n", questions) + "\n", "qa-po"));
             }
         }
         var required = RequiredKinds(item);
@@ -109,6 +107,10 @@ internal static partial class PRFactoryArtefacts
         return files;
     }
 
+    // PRFactory removes the escape of the question text only from a document that starts with this line
+    // (QaMarkdownParser.EscapedTextMarker). A qa.md that the agent wrote has no marker.
+    const string EscapedTextMarker = "<!-- prfactory:escaped-question-text -->";
+
     const string NoHtml = "no HTML in the final message";
 
     static bool IsPrdDraft(PRFactoryWorkItem item) => ContextValue(item, "phase") == "prd";
@@ -133,7 +135,8 @@ internal static partial class PRFactoryArtefacts
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
     }
 
-    static bool TryPrdResult(string? resultText, out string prd, out List<(string Text, string Category)> questions, out string? error)
+    /// <summary>Reads the PRD and the questions of the agent's JSON. Each question is a complete section of PRFactory's qa.md.</summary>
+    static bool TryPrdResult(string? resultText, out string prd, out List<string> questions, out string? error)
     {
         prd = string.Empty;
         questions = [];
@@ -154,7 +157,7 @@ internal static partial class PRFactoryArtefacts
                 if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("prd_markdown", out var value)
                     || value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(value.GetString()))
                 { continue; }
-                var parsed = new List<(string Text, string Category)>();
+                var parsed = new List<string>();
                 if (root.TryGetProperty("questions", out var array) && array.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var question in array.EnumerateArray())
@@ -166,10 +169,10 @@ internal static partial class PRFactoryArtefacts
                         { error = $"question {q} needs string text and category"; return false; }
                         // Keep each question inside PRFactory's "## Q<n> [<Category>]" / "**Answer:**" grammar.
                         var category = string.Join(' ', c.GetString()!.Split(['[', ']', '\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
-                        var body = string.Join('\n', t.GetString()!.Trim().Replace("\r\n", "\n").Split('\n')
-                            .Select(line => QaControlLine().IsMatch(line) ? "\\" + line.TrimStart() : line));
+                        // PRFactory removes the added backslash again (QaMarkdownParser.EscapeQuestionText has the same rule).
+                        var body = QaControlLine().Replace(t.GetString()!.Trim().Replace("\r\n", "\n"), @"$1\$2");
                         if (category.Length == 0 || body.Length == 0) { error = $"question {q} has empty text or category"; return false; }
-                        parsed.Add((body, category));
+                        parsed.Add(QaSection(q, category, body, question));
                     }
                 }
                 prd = value.GetString()!;
@@ -182,6 +185,27 @@ internal static partial class PRFactoryArtefacts
         return false;
     }
 
+    // PRFactory writes the same section for a PRD that arrives over MCP (CliWorkflowService.Prd.cs). An optional
+    // field with an incorrect JSON type counts as absent; PRFactory shows the user what is missing.
+    static string QaSection(int number, string category, string text, JsonElement question)
+    {
+        var type = string.Equals(OneLine(question, "type"), "engineering", StringComparison.OrdinalIgnoreCase) ? "engineering" : "business";
+        var section = $"## Q{number} [{category}]\n\n{text}\n**Type:** {type}\n";
+        if (OneLine(question, "proposed_default") is { Length: > 0 } proposed) { section += $"**Proposed default:** {proposed}\n"; }
+        string[] options = question.TryGetProperty("options", out var list) && list.ValueKind == JsonValueKind.Array
+            ? [.. list.EnumerateArray().Select(OneLine).Where(o => o.Length > 0)]
+            : [];
+        if (options.Length > 0) { section += "**Options:**\n" + string.Concat(options.Select(o => $"- {o}\n")); }
+        return section + "\n**Answer:**";
+    }
+
+    static string OneLine(JsonElement question, string name) => question.TryGetProperty(name, out var value) ? OneLine(value) : "";
+
+    // A line break ends a value in qa.md.
+    static string OneLine(JsonElement value) => value.ValueKind == JsonValueKind.String
+        ? string.Join(' ', value.GetString()!.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        : "";
+
     [GeneratedRegex(@"^```[^\n]*\n(.*?)^```", RegexOptions.Multiline | RegexOptions.Singleline)]
     private static partial Regex Fence();
 
@@ -191,7 +215,7 @@ internal static partial class PRFactoryArtefacts
     [GeneratedRegex(@"(<!doctype html|<html\b).*</html>", RegexOptions.Singleline | RegexOptions.IgnoreCase)]
     private static partial Regex HtmlDocument();
 
-    [GeneratedRegex(@"^\s*(##\s*Q|\*\*Answer:\*\*\s*$)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^([^\S\n]*)(\\*(?:##[^\S\n]*Q|\*\*(?:Answer|Type|Proposed default|Depends on|Options):\*\*))", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
     private static partial Regex QaControlLine();
 
     static string RepositoryName(PRFactoryWorkItem item, string cwd)
