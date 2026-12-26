@@ -148,7 +148,7 @@ public sealed class ModelSelectionTests
     }
 
     [Fact]
-    public void Discovery_parses_live_shapes_caches_results_and_times_out()
+    public async Task Discovery_parses_live_shapes_caches_results_and_times_out()
     {
         if (!OperatingSystem.IsLinux())
         {
@@ -162,6 +162,7 @@ public sealed class ModelSelectionTests
         var discovery = new BackendModelDiscovery(TimeSpan.FromSeconds(2), _ => script);
 
         Assert.Equal(["gpt-6-sol"], discovery.GetModels("codex"));
+        await discovery.Warm(["pi"]);
         Assert.Equal(["openai-codex/gpt-6-luna"], discovery.GetModels("pi"));
         Assert.Equal(["gpt-6-sol"], discovery.GetModels("codex"));
         Assert.Equal("xx", File.ReadAllText(calls));
@@ -603,7 +604,7 @@ public sealed class ModelSelectionTests
     [InlineData("pi", "no-models-message", UnreadableModelCollection.NoModels)]
     [InlineData("codex", "garbage", UnreadableModelCollection.Unreadable)]
     [InlineData("pi", "garbage", UnreadableModelCollection.Unreadable)]
-    public void Unreadable_list_is_logged_with_backend_and_reason(string backend, string fault, string reason)
+    public async Task Unreadable_list_is_logged_with_backend_and_reason(string backend, string fault, string reason)
     {
         using var dir = new TempStateDir();
         var cli = fault switch
@@ -618,8 +619,10 @@ public sealed class ModelSelectionTests
             _ => FakeCli(dir, "cli", backend == "pi" ? "Please sign in\n" : "not json"),
         };
         var log = new List<string>();
-        var discovery = new BackendModelDiscovery(fault == "slow" ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(20), _ => cli, log: log.Add);
+        var limit = fault == "slow" ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(20);
+        var discovery = new BackendModelDiscovery(limit, _ => cli, log: log.Add, piTimeout: limit);
 
+        await discovery.Warm([backend]);
         var models = discovery.GetModels(backend);
         discovery.GetModels(backend);
 

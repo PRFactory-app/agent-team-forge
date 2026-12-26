@@ -900,6 +900,8 @@ public sealed partial class PRFactoryWorkItems(
         }
         await FinishAsync(team, item, failed is null || !waitForManaged && lead.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation,
             failed is { ReasonCode: "agent_rate_limited" } || failed is { ReasonCode: "backend_not_started" or "launch_failed" or "agent_login_required" or "antigravity_error", ResultText.Length: > 0 }
+                // Pi accepts a job before it has a model list, so its error text is what names a wrong model.
+                || failed is { Backend: "pi", ReasonCode: "agent_api_error", ResultText.Length: > 0 }
                 ? failed.ReasonCode + ": " + client.Mask(failed.ResultText!)
                 : failed is { Status: JobStatus.Cancelled, IdempotencyKey: { } key } && key.StartsWith("prf-revive:", StringComparison.Ordinal)
                     ? "agent_gone: the agent exited again after one revive"

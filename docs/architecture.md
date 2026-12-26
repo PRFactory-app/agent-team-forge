@@ -190,7 +190,9 @@ Notes from backend research:
 - Model catalogs are discovered from the backend CLIs and cached; an
   unavailable tier target is rejected at admission with an upgrade hint. A
   failed Codex, Pi or Cursor lookup is logged with its reason, and a Codex
-  short name such as `sol` is refused while that list is empty.
+  short name such as `sol` is refused while that list is empty. Pi is read in
+  the background with a 60-second limit: callers get the last known list, and a
+  failed read keeps it and reports why.
 - Cursor and Droid's JSON result supplies the native session ID and final text.
   ATF refuses follow-up if no native session was bound. Cursor supports MCP
   through `.cursor/mcp.json` and Droid through its project/user MCP config, but
