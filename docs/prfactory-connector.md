@@ -238,7 +238,7 @@ POST /api/worker/work-items/{id}/agent-stream
 | Reason | State | Meaning |
 | --- | --- | --- |
 | `interrupt_unsupported` | `waiting` | The turn cannot be interrupted. The message waits for its end. |
-| `interrupt_unconfirmed` | `waiting`, `starting` | A stop was requested but not confirmed. The agent can still work. |
+| `interrupt_unconfirmed` | `waiting`, `starting` | The turn is not confirmed as stopped. The agent can still work. |
 | `account_limit` | `waiting`, `starting` | The account usage limit blocks new turns. |
 | `no_capacity` | `waiting`, `starting` | No other cause explains why no turn started. |
 | `member_closed`, `member_left`, `member_not_found`, `follow_up_unsupported`, or another error or job reason code | `notDelivered` (also as `reason` of `accepted: false`) | Show the code as text. |
@@ -260,12 +260,13 @@ Known limits:
   shows "Interrupting" until that turn ends, although the agent works on the
   message. A second interrupt waits for that turn. Interactive agents, headless
   Codex and Pi confirm early.
-- An interrupt of the first turn of a headless Claude session can wait up to
-  10 seconds for its transcript. It also delays the connector tick.
-- The daemon can stop between the accepted job and its receipt. The command is
-  then handled again. If the session ID became known in between, the replay can
-  end as `idempotency_conflict`, and the page can show "Not delivered" although
-  the job runs.
+- The first turn of a headless Claude session cannot be interrupted before its
+  transcript exists. The turn keeps running. After 10 seconds the message shows
+  `starting` with `interrupt_unconfirmed`.
+- ATF records the start and the end of the prompt write of a message turn. If a
+  daemon crash occurs before the write starts, ATF queues the turn again one
+  time. If the crash occurs during the write, nothing proves the delivery. The
+  message stays `starting`, and the failed turn decides the phase.
 - ATF cannot prove that a headless process is gone after a daemon crash on
   Windows. It does not repair an interrupted terminal tab after a restart. The
   message then waits with `interrupt_unconfirmed` until a person stops the agent.
