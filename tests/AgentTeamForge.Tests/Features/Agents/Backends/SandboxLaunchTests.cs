@@ -389,8 +389,7 @@ public sealed class SandboxLaunchTests : IDisposable
         const string name = "ATF_TEST_UNLISTED_CREDENTIAL";
         var script = _dir.File("claude-" + Guid.NewGuid().ToString("N"));
         var envFile = _dir.File("env-" + sandboxed);
-        File.WriteAllText(script, $"#!/usr/bin/env bash\nprintenv > '{envFile}'\ncat > /dev/null\necho '{{\"type\":\"result\",\"result\":\"ok\"}}'\n".ReplaceLineEndings("\n"));
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, $"#!/usr/bin/env bash\nprintenv > '{envFile}'\ncat > /dev/null\necho '{{\"type\":\"result\",\"result\":\"ok\"}}'\n".ReplaceLineEndings("\n"));
         Environment.SetEnvironmentVariable(name, "secret");
         try
         {

@@ -41,8 +41,7 @@ public sealed class PiBackendTests : IDisposable
     public PiBackendTests()
     {
         var script = _dir.File("pi");
-        File.WriteAllText(script, FakePi.ReplaceLineEndings("\n") + "\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, FakePi.ReplaceLineEndings("\n") + "\n");
         _backend = new PiBackend(script);
     }
 
@@ -129,8 +128,7 @@ public sealed class PiBackendTests : IDisposable
     public async Task Unknown_model_before_a_turn_is_a_proven_launch_failure()
     {
         var script = _dir.File("pi-unknown-model");
-        File.WriteAllText(script, UnknownProvider);
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, UnknownProvider);
 
         var evidence = await RunAsync(Request("x"), new PiBackend(script));
 
@@ -152,7 +150,7 @@ public sealed class PiBackendTests : IDisposable
     public async Task Wrong_model_ends_the_job_failed_with_pi_error_in_get_job()
     {
         var script = _dir.File("pi-wrong-model");
-        File.WriteAllText(script, """
+        FakeExecutable.Write(script, """
             #!/bin/sh
             case "$*" in
               *nosuchprovider/foo*) cat > /dev/null; echo 'Error: Model "nosuchprovider/foo" not found.' >&2; exit 1 ;;
@@ -163,7 +161,6 @@ public sealed class PiBackendTests : IDisposable
             echo '{"type":"agent_settled"}'
 
             """.ReplaceLineEndings("\n"));
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         using var fixture = new JobFixture();
         var accept = new AcceptJob(fixture.Store, JobFixture.Operator, fixture.Limits, fixture.TestProfile, fixture.Admission,
             ["pi"], _ => []);
@@ -221,8 +218,7 @@ public sealed class PiBackendTests : IDisposable
     public async Task Unknown_option_before_a_turn_is_a_proven_launch_failure()
     {
         var script = _dir.File("pi-unknown-option");
-        File.WriteAllText(script, "#!/usr/bin/env bash\necho 'Error: Unknown option: --mcp-config' >&2\nexit 1\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, "#!/usr/bin/env bash\necho 'Error: Unknown option: --mcp-config' >&2\nexit 1\n");
 
         var evidence = await RunAsync(Request("x"), new PiBackend(script));
 
@@ -235,7 +231,7 @@ public sealed class PiBackendTests : IDisposable
     {
         // Captured from `pi -p --mode json` with no credentials (HOME without ~/.pi/agent/auth.json).
         var script = _dir.File("pi-signed-out");
-        File.WriteAllText(script, """
+        FakeExecutable.Write(script, """
             #!/usr/bin/env bash
             cat > /dev/null
             echo "Warning: No project session found with id 'b881f901'; creating a new session with that id." >&2
@@ -244,7 +240,6 @@ public sealed class PiBackendTests : IDisposable
             exit 1
 
             """.ReplaceLineEndings("\n"));
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         List<string> log = [];
         var request = Request("x") with
         {
@@ -266,7 +261,7 @@ public sealed class PiBackendTests : IDisposable
     public async Task Settled_turn_completes_even_when_stderr_or_reply_mentions_a_missing_key()
     {
         var script = _dir.File("pi-mentions-login");
-        File.WriteAllText(script, """
+        FakeExecutable.Write(script, """
             #!/usr/bin/env bash
             cat > /dev/null
             echo 'No API key found for the selected model.' >&2
@@ -275,7 +270,6 @@ public sealed class PiBackendTests : IDisposable
             echo '{"type":"agent_settled"}'
 
             """.ReplaceLineEndings("\n"));
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
 
         var evidence = await RunAsync(Request("x"), new PiBackend(script));
 
@@ -337,8 +331,7 @@ public sealed class PiBackendTests : IDisposable
             """{"type":"agent_settled"}""",
         ]);
         var script = _dir.File("pi-large");
-        File.WriteAllText(script, "#!/usr/bin/env bash\ncat >/dev/null\ncat '" + output + "'\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, "#!/usr/bin/env bash\ncat >/dev/null\ncat '" + output + "'\n");
 
         var evidence = await RunAsync(Request("x"), new PiBackend(script));
 

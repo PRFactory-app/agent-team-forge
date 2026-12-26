@@ -116,16 +116,13 @@ public sealed class CodexExecBackendTests : IDisposable
     {
         if (OperatingSystem.IsWindows()) { return; }
         var script = _dir.File("codex-failed-hang");
-        await File.WriteAllTextAsync(script, $$$"""
+        FakeExecutable.Write(script, $$$"""
             #!/bin/sh
-            [ $# -eq 0 ] && exit 0
             cat > /dev/null
             echo $$ > '{{{_dir.File("pid")}}}'
             echo '{"type":"turn.failed","error":{"message":"stream disconnected"}}'
             exec sleep 300
-            """.ReplaceLineEndings("\n"), TestContext.Current.CancellationToken);
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        WaitUntilExecutable(script);
+            """.ReplaceLineEndings("\n"));
 
         await RunAsync(new CodexExecBackend(script), new BackendRequest("job-hang", "corr-hang", "x", ""), TimeSpan.FromSeconds(30));
 
@@ -187,8 +184,7 @@ public sealed class CodexExecBackendTests : IDisposable
     public async Task Terminate_kills_the_owned_process_tree()
     {
         var script = _dir.File("codex-hang");
-        await File.WriteAllTextAsync(script, $"#!/usr/bin/env bash\nsleep 300 &\necho $! > '{_dir.File("grandchild")}'\nwait\n", TestContext.Current.CancellationToken);
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, $"#!/usr/bin/env bash\nsleep 300 &\necho $! > '{_dir.File("grandchild")}'\nwait\n");
         await using var run = new CodexExecBackend(script).Start(new BackendRequest("job-6", "corr-6", "x", ""));
         await Bounded.Until(() => File.Exists(_dir.File("grandchild")) && File.ReadAllText(_dir.File("grandchild")).Trim().Length > 0, "grandchild pid");
         var grandchild = int.Parse(File.ReadAllText(_dir.File("grandchild")).Trim(), System.Globalization.CultureInfo.InvariantCulture);
@@ -202,8 +198,7 @@ public sealed class CodexExecBackendTests : IDisposable
     public async Task Terminating_an_already_exited_child_succeeds()
     {
         var script = _dir.File("codex-exit");
-        File.WriteAllText(script, "#!/bin/sh\nexit 0\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, "#!/bin/sh\nexit 0\n");
         await using var run = new CodexExecBackend(script).Start(new BackendRequest("job-exit", "corr-exit", "x", ""));
         await foreach (var _ in run.ReadEvidenceAsync(TestContext.Current.CancellationToken)) { }
 
@@ -265,16 +260,14 @@ public sealed class CodexExecBackendTests : IDisposable
             $$"""{"type":"error","message":"Reconnecting... 2/5 ({{MissingCredential}})"}""",
         ]);
         var script = _dir.File("codex-signed-out");
-        File.WriteAllText(script, $"""
+        FakeExecutable.Write(script, $"""
             #!/usr/bin/env bash
-            input="$(cat)"
+            cat > /dev/null
             cat '{_dir.File("out.jsonl")}'
-            # Signed-out codex keeps retrying; the executable probe sends no input and exits.
-            [ -n "$input" ] && exec sleep 300
+            # Signed-out codex keeps retrying.
+            exec sleep 300
 
             """);
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        WaitUntilExecutable(script);
         List<string> log = [];
         var request = new BackendRequest("job-login", "corr-login", "x", "")
         {
@@ -328,7 +321,7 @@ public sealed class CodexExecBackendTests : IDisposable
     {
         File.WriteAllLines(_dir.File("out.jsonl"), lines);
         var script = _dir.File("codex");
-        File.WriteAllText(script, $"""
+        FakeExecutable.Write(script, $"""
             #!/usr/bin/env bash
             printf '%s\n' "$@" > '{_dir.File("argv")}'
             pwd > '{_dir.File("cwd")}'
@@ -336,41 +329,7 @@ public sealed class CodexExecBackendTests : IDisposable
             cat '{_dir.File("out.jsonl")}'
 
             """);
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        WaitUntilExecutable(script);
         return script;
-    }
-
-    // A parallel test's fork can briefly inherit our write fd, so exec fails with ETXTBSY (26) even though the
-    // file is closed here. Probe with a throwaway exec until the window has passed; the real run then never sees it.
-    static void WaitUntilExecutable(string script)
-    {
-        static void Probe(string script)
-        {
-            using var probe = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(script)
-            {
-                RedirectStandardInput = true,
-                RedirectStandardOutput = true,
-                UseShellExecute = false
-            })!;
-            probe.StandardInput.Close();
-            probe.StandardOutput.ReadToEnd();
-            probe.WaitForExit();
-        }
-
-        for (var i = 0; i < 100; i++)
-        {
-            try
-            {
-                Probe(script);
-                return;
-            }
-            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 26)
-            {
-                Thread.Sleep(20);
-            }
-        }
-        Probe(script);
     }
 
     string[] Argv() => File.ReadAllLines(_dir.File("argv"));

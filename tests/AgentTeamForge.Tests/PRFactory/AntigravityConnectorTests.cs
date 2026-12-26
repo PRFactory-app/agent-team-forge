@@ -35,8 +35,7 @@ public sealed class AntigravityConnectorTests : IDisposable
     async Task RunItem(ChainHarness h, string agy, string? lookupError = null)
     {
         var script = _state.File("agy");
-        File.WriteAllText(script, "#!/bin/sh\n" + agy + "\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, "#!/bin/sh\n" + agy + "\n");
         var accept = new AcceptJob(h.Store, new BoundPrincipal("prfactory", "connector", "connector-lead"), new SpikeLimits(), true,
             new AdmissionGate(), [BackendCatalog.Antigravity], _ => lookupError is null ? ["gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"] : throw new ArgumentException(lookupError));
         var adapter = h.Adapter(submit: accept.Execute);
