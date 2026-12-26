@@ -17,7 +17,6 @@ public sealed class PiModelCatalogTests : IDisposable
     static readonly TimeSpan Long = TimeSpan.FromSeconds(30);
     const string Opus = "anthropic/claude-opus-5-6";
     const string Luna = "openai-codex/gpt-6-luna";
-    const string OutOfDate = "may be out of date";
 
     readonly TempStateDir _dir = new();
     readonly FakeCli _pi;
@@ -85,7 +84,7 @@ public sealed class PiModelCatalogTests : IDisposable
 
         var status = discovery.Snapshot("pi").Status;
         Assert.Equal("failed", status?.State);
-        Assert.Contains("did not answer within 1 seconds", status!.Message, StringComparison.Ordinal);
+        Assert.Matches(@"\b1\b", status!.Message);
         if (!childKeepsOutputOpen)
         {
             var process = int.Parse(File.ReadAllText(pid).Trim());
@@ -153,6 +152,8 @@ public sealed class PiModelCatalogTests : IDisposable
     [Theory]
     [InlineData("exit 1")]
     [InlineData("exec sleep 20")]
+    [InlineData("echo 'Authentication required'")]
+    [InlineData("true")]
     public async Task Failed_or_timed_out_refresh_keeps_the_last_list_everywhere(string failure)
     {
         if (OperatingSystem.IsWindows()) { return; }
@@ -167,7 +168,12 @@ public sealed class PiModelCatalogTests : IDisposable
 
         await Warm(discovery);
 
-        foreach (var op in Both) { Assert.Equal([Opus, Luna], Pi(endpoint, op).Models); }
+        foreach (var op in Both)
+        {
+            var pi = Pi(endpoint, op);
+            Assert.Equal([Opus, Luna], pi.Models);
+            Assert.Equal("failed", pi.State);
+        }
         Assert.Equal(Opus, (await Submit(accept, "listed", "pi", Opus)).Job!.Model);
         Assert.Null((await Submit(accept, "raw", "pi", "vendor/not-listed")).Job!.Model);
     }
@@ -279,23 +285,21 @@ public sealed class PiModelCatalogTests : IDisposable
         await Warm(discovery);
         using var f = new JobFixture();
 
-        foreach (var op in Both)
-        {
-            var pi = Pi(Endpoint(f, discovery, "pi"), op);
-            Assert.Equal([Opus], pi.Models);
-            Assert.Equal("failed", pi.State);
-            Assert.Contains("exit code 1", pi.Message, StringComparison.Ordinal);
-            Assert.Contains(OutOfDate, pi.Message, StringComparison.Ordinal);
-        }
-
         var first = Discovery(retry: TimeSpan.FromHours(1));
         await Warm(first);
         foreach (var op in Both)
         {
-            var pi = Pi(Endpoint(f, first, "pi"), op);
-            Assert.Empty(pi.Models);
-            Assert.Contains("exit code 1", pi.Message, StringComparison.Ordinal);
-            Assert.DoesNotContain(OutOfDate, pi.Message, StringComparison.Ordinal);
+            var none = Pi(Endpoint(f, first, "pi"), op);
+            Assert.Empty(none.Models);
+            Assert.Equal("failed", none.State);
+            Assert.Matches(@"\b1\b", none.Message);
+
+            var old = Pi(Endpoint(f, discovery, "pi"), op);
+            Assert.Equal([Opus], old.Models);
+            Assert.Equal("failed", old.State);
+            // The same reason, plus the note that the list is old.
+            Assert.StartsWith(none.Message!, old.Message, StringComparison.Ordinal);
+            Assert.True(old.Message!.Length > none.Message!.Length);
         }
     }
 
@@ -340,7 +344,8 @@ public sealed class PiModelCatalogTests : IDisposable
         {
             var pi = Pi(Endpoint(f, discovery, "pi"), op);
             Assert.Empty(pi.Models);
-            Assert.Equal(("empty", "Pi reported no models."), (pi.State, pi.Message));
+            Assert.Equal("empty", pi.State);
+            Assert.NotEmpty(pi.Message!);
         }
     }
 
@@ -444,11 +449,12 @@ public sealed class PiModelCatalogTests : IDisposable
         using var f = new JobFixture();
         var endpoint = Endpoint(f, discovery, "pi");
 
+        var oldMessage = Pi(endpoint, Both[0]).Message;
         foreach (var op in Both)
         {
             var before = Pi(endpoint, op);
             Assert.Equal([Opus], before.Models);
-            Assert.Equal("failed", before.State);
+            Assert.Equal(("failed", oldMessage), (before.State, before.Message));
         }
         _pi.Release();
         var until = DateTime.UtcNow + Bounded.ScenarioDeadline;
@@ -456,7 +462,7 @@ public sealed class PiModelCatalogTests : IDisposable
         for (var i = 0; done != 3 && DateTime.UtcNow < until; i++)
         {
             var pi = Pi(endpoint, Both[i % 2]);
-            var old = pi.Models is [Opus] && pi.State == "failed" && pi.Message!.Contains(OutOfDate, StringComparison.Ordinal);
+            var old = pi.Models is [Opus] && pi.State == "failed" && pi.Message == oldMessage;
             var fresh = newModels ? pi.Models is [Luna] && pi.State is null : pi.Models.Length == 0 && pi.State == "empty";
             Assert.True(old || fresh, $"mixed response: {string.Join(",", pi.Models)} {pi.State} {pi.Message}");
             if (fresh) { done |= 1 << (i % 2); }

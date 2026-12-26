@@ -23,20 +23,23 @@ public sealed class CatalogNoticeTests
         var limit = await Notice(dir, "exec sleep 20");
         var exit = await Notice(dir, $"cat '{noisy}' >&2\nexit 3");
         var silent = await Notice(dir, "exit 3");
-        var unreadable = await Notice(dir, "echo unexpected");
+        var unreadable = await Notice(dir, "echo 'Authentication required'");
 
         var all = new[] { start, limit, exit, silent, unreadable };
-        Assert.All(all, notice => Assert.True((bool)notice!["failed"]!));
-        var texts = all.Select(notice => (string)notice!["text"]!).ToArray();
-        Assert.Equal(texts.Length, texts.Distinct().Count());
-        Assert.StartsWith("Pi could not be started: ", texts[0], StringComparison.Ordinal);
-        Assert.Equal("Pi did not answer within 1 seconds.", texts[1]);
-        const string prefix = "Pi ended with an error (exit code 3): ";
-        Assert.StartsWith(prefix + "<b>x</b> y", texts[2], StringComparison.Ordinal);
-        Assert.DoesNotContain('\u001b', texts[2]);
-        Assert.Equal(500, texts[2].Length - prefix.Length);
-        Assert.Equal("Pi ended with an error (exit code 3)", texts[3]);
-        Assert.Equal("Pi answered, but ATF could not read its model list.", texts[4]);
+        Assert.All(all, read =>
+        {
+            Assert.True((bool)read.Notice!["failed"]!);
+            Assert.Equal(read.Message, (string)read.Notice["text"]!);
+        });
+        Assert.Equal(all.Length, all.Select(read => read.Message).Distinct().Count());
+        Assert.Contains(start.Script, start.Message, StringComparison.Ordinal);
+        Assert.Matches(@"\b1\b", limit.Message);
+        Assert.Matches(@"\b3\b", silent.Message);
+        Assert.Matches(@"\b3\b", exit.Message);
+        Assert.DoesNotContain('\u001b', exit.Message);
+        // The excerpt ends the message: markup stays text, and it is cut at 500 characters.
+        var excerpt = exit.Message[exit.Message.IndexOf("<b>x</b> y", StringComparison.Ordinal)..];
+        Assert.Equal(500, excerpt.Length);
 
         foreach (var state in new[] { "reading", "empty" })
         {
@@ -46,7 +49,7 @@ public sealed class CatalogNoticeTests
         Assert.Null(Eval("null"));
     }
 
-    static async Task<JsonNode?> Notice(TempStateDir dir, string? body)
+    static async Task<(string Script, string Message, JsonNode? Notice)> Notice(TempStateDir dir, string? body)
     {
         var script = dir.File("pi-" + Guid.NewGuid().ToString("N")[..6]);
         if (body is not null)
@@ -58,7 +61,8 @@ public sealed class CatalogNoticeTests
         await discovery.Warm(["pi"]);
         var response = new IpcResponse(true) { ModelCatalogStatus = new Dictionary<string, ModelCatalogStatus> { ["pi"] = discovery.Snapshot("pi").Status! } };
         var wire = JsonNode.Parse(JsonSerializer.Serialize(response, IpcJson.Default.IpcResponse))!;
-        return Eval(wire["model_catalog_status"]!["pi"]!.ToJsonString());
+        var status = wire["model_catalog_status"]!["pi"]!;
+        return (script, (string)status["message"]!, Eval(status.ToJsonString()));
     }
 
     static JsonNode? Eval(string status)

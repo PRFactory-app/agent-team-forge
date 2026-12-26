@@ -297,7 +297,7 @@ public sealed class BackendModelDiscovery
 
     /// <summary>
     /// The rows under the table header of <c>pi --list-models</c>, or null when the output is neither that table
-    /// nor one of Pi's empty answers. Without the header, any two words would read as a model.
+    /// nor Pi's "No models" answer. Without the header, any two words would read as a model.
     /// </summary>
     static string[]? ParsePi(string output)
     {
@@ -306,7 +306,7 @@ public sealed class BackendModelDiscovery
         var header = Array.FindIndex(lines, parts => parts is ["provider", "model", ..]);
         if (header < 0)
         {
-            return lines is [] or [["No", "models", ..], ..] ? [] : null;
+            return lines is [["No", "models", ..], ..] ? [] : null;
         }
         // provider/model, so the same model id from two providers stays distinct and launches as listed.
         return [.. lines.Skip(header + 1).Where(parts => parts.Length > 1).Select(parts => parts[0] + "/" + parts[1])];
