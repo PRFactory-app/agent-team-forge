@@ -206,12 +206,13 @@ public sealed partial class PRFactoryWorkItems
                     var caughtUp = output is null || output.NextOffset >= output.EndOffset;
                     var final = job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled;
                     // A live turn has only provisional text, such as an account limit. Progress in it would cut the final result.
-                    if (!final && position.ResultOffset != 0)
+                    // An older version also counted that text. It left a final result only after full pages of 8192.
+                    var resultOffset = position.ResultFinal || (final && position.ResultOffset % 8192 == 0) ? position.ResultOffset : 0;
+                    if (resultOffset != position.ResultOffset)
                     {
-                        position = position with { ResultOffset = 0 };
+                        position = position with { ResultOffset = resultOffset };
                         teams.SaveStreamPosition(server, item.Id, job.JobId, position);
                     }
-                    var resultOffset = position.ResultOffset;
                     // Once the final status is published the result is complete; a longer clean text must not send its end again.
                     if (caughtUp && final && position.Status != job.Status && job.ResultText is { } stored)
                     {
@@ -247,7 +248,7 @@ public sealed partial class PRFactoryWorkItems
                         var batch = new PRFactoryStreamBatch(item.LeaseToken, $"managed:{job.JobId}:{seq}",
                             [new("member", item.Id.ToString("D"), member.Member, job.Backend, state, item.RepositoryId, member.Member == "lead" ? null : "lead")], lines);
                         position = new(output?.NextOffset ?? position.Offset, seq, caughtUp ? job.Status : position.Status,
-                            JsonSerializer.Serialize(batch, PRFactoryWorkItemJson.Default.PRFactoryStreamBatch), resultOffset);
+                            JsonSerializer.Serialize(batch, PRFactoryWorkItemJson.Default.PRFactoryStreamBatch), resultOffset, final);
                         // Persist exact bytes and positions before HTTP; a lost response replays the same batch.
                         teams.SaveStreamPosition(server, item.Id, job.JobId, position);
                     }
