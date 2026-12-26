@@ -503,7 +503,8 @@ For a capable server, the daemon fetches the claimed base branch before the
 lead's first turn. A clean lead with no commits moves to the new base; a lead
 with committed work rebases. A durable original HEAD lets a restart abort and
 restore an interrupted rebase. Conflicts stop dispatch, retain files and are
-reported with repository-relative paths. The repository-result reports the
+reported with repository-relative paths. ATF checks again after 15 seconds and
+then less often, at most every 5 minutes. The repository-result reports the
 recorded and current base SHAs and refresh action.
 
 The daemon pushes the committed lead tip to `wip/<machine-slug>/<ticket-key>`
