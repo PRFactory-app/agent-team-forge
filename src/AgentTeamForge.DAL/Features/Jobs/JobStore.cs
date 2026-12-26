@@ -1521,6 +1521,18 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         return (IReadOnlyList<JobRecord>)jobs;
     });
 
+    /// <summary>The jobs whose cwd is this directory or is below it.</summary>
+    public IReadOnlyList<JobRecord> GetJobsUnder(string directory) => Read(connection =>
+    {
+        using var command = Command(connection, null,
+            $"SELECT {JobColumns} FROM jobs j WHERE j.cwd=$d OR substr(j.cwd,1,length($d)+1)=$d||$s",
+            ("$d", directory), ("$s", Path.DirectorySeparatorChar.ToString()));
+        using var reader = command.ExecuteReader();
+        var jobs = new List<JobRecord>();
+        while (reader.Read()) { jobs.Add(ReadJob(reader)); }
+        return (IReadOnlyList<JobRecord>)jobs;
+    });
+
     public IReadOnlyList<JobRecord> GetJobsByWorktreePath(string path) => Read(connection =>
     {
         using var command = Command(connection, null, $"SELECT {JobColumns} FROM jobs j WHERE j.worktree_path=$p", ("$p", path));

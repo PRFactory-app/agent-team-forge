@@ -152,6 +152,13 @@ sealed class ChainHarness : IDisposable
 
     public Task TickAsync() => Adapter().TickAsync(Machine, CancellationToken.None);
 
+    /// <summary>The production phase cleanup over this harness's stores, with a clock that the test controls.</summary>
+    public PhaseWorkspaceCleanup Cleanup(TimeProvider clock, Func<string, Guid, PhaseUploads>? uploads = null,
+        IJobBackend? backend = null) => new(Store, new PRFactoryWorkspaceStore(Database), Teams, Authorities,
+        new PRFactoryHandoverStore(Database), new PRFactoryPublicationStore(Database),
+        new WorktreeCleanup(Store, new BackendCatalog().Register("codex", () => backend ?? new ScriptedBackend(_ => []))),
+        WorkspaceRoot, uploads ?? ((server, id) => PRFactoryUploads.Read(Teams, server, id)), clock);
+
     /// <summary>Claims queued connector turns and completes each after the agent action (the "backend").</summary>
     public List<JobRecord> RunQueued(Action<JobRecord> agent, Func<JobRecord, string>? reply = null)
     {

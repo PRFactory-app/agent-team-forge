@@ -82,6 +82,7 @@ public static class DaemonCommand
         }
 
         daemonLock.WriteOwnerPid();
+        var skipFirstPrune = TakeSkipFirstPrune(state);
 
         // Pin a relative CODEX_HOME to this daemon's startup directory before any
         // terminal or transcript reader captures its environment.
@@ -257,6 +258,13 @@ public static class DaemonCommand
         };
         var worktreeCleanup = new WorktreeCleanup(store, backends);
         var interactiveLaunch = launchMode is "herdr" or "terminal" or "wt";
+        var connectorWorkspaceStore = new PRFactoryWorkspaceStore(database);
+        var workspaceRoot = Path.Combine(state.Path, SandboxLaunch.PRFactoryWorkspaces);
+        var connectorPublications = new PRFactoryPublicationStore(database);
+        var connectorHandovers = new PRFactoryHandoverStore(database);
+        using var workspaceCleanup = new PhaseWorkspaceCleanup(store, connectorWorkspaceStore, connectorTeams, authorityRows, connectorHandovers,
+            connectorPublications, worktreeCleanup, workspaceRoot, (server, id) => PRFactoryUploads.Read(connectorTeams, server, id));
+        using var workspacePrune = new PhaseWorkspacePrune(workspaceCleanup);
         var stopAgent = new StopAgent(store, profile.Bound, backends, dispatcher.SettleCompletedInteractive,
             cancelRunning: dispatcher.CancelRunning, executionStopped: dispatcher.ExecutionStopped);
         var stopIdleAgents = new StopIdleAgents(store, profile.Bound, backends, stopAgent);
@@ -280,7 +288,7 @@ public static class DaemonCommand
                 var settings = PRFactoryConnection.LoadSettings(state);
                 return PRFactoryConnection.FenceLines(connectorTeams, settings?.Url,
                     settings is null ? null : PRFactoryConnection.ReadToken(state, settings.Url));
-            });
+            }, workspacePrune);
 
         var credential = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(StateDirectory.ReadPrivateFile(state.CredentialFile)).Trim());
         // The socket serves before dispatch resolves restart candidates; a request must not
@@ -328,7 +336,7 @@ public static class DaemonCommand
         var waking = new WakeCoordinator(wakeStore, new NativeWakePoster(state.Path, claudeMailbox), Log,
             pendingNativeInterrupt: store.HasPendingNativeInterruptForWake).RunAsync(lifetime.Token);
         var restoreSweep = herdrTerminal is null ? Task.CompletedTask : RunRestoreSweepAsync(herdrTerminal, state.Path, lifetime.Token);
-        var pruning = profile.AutoPrune ? RunPruneAsync(prune, worktreeCleanup, profile.PruneOlderThanDays, lifetime.Token) : Task.CompletedTask;
+        var pruning = profile.AutoPrune ? RunPruneAsync(prune, worktreeCleanup, workspacePrune, profile.PruneOlderThanDays, skipFirstPrune, lifetime.Token) : Task.CompletedTask;
         var connectorStop = new StopJob(store, connectorPrincipal,
             dispatcher.CancelRunning, dispatcher.CloseUnclaimedFollowUp, dispatcher.StopReconciled, dispatcher.ForgetReconciledOwnership,
             releaseNative: dispatcher.ReleaseNative, interruptRunning: dispatcher.InterruptRunning, signal: dispatcher.Signal,
@@ -336,12 +344,8 @@ public static class DaemonCommand
         var connectorStopAgent = new StopAgent(store, connectorPrincipal, backends, dispatcher.SettleCompletedInteractive,
             cancelRunning: dispatcher.CancelRunning, executionStopped: dispatcher.ExecutionStopped);
         // The daemon is the sole writer of team workspaces; the singleton serializes Git mutations.
-        var connectorWorkspaceStore = new PRFactoryWorkspaceStore(database);
         using var teamWorkspaces = new TeamWorkspace(connectorWorkspaceStore);
         var connectorWorkspaces = new PRFactoryWorkspace(teamWorkspaces);
-        var workspaceRoot = Path.Combine(state.Path, SandboxLaunch.PRFactoryWorkspaces);
-        var connectorPublications = new PRFactoryPublicationStore(database);
-        var connectorHandovers = new PRFactoryHandoverStore(database);
         var connectorRepositorySets = new PRFactoryRepositorySet(new PRFactoryRepositorySetStore(database),
             connectorWorkspaces, connectorWorkspaceStore, connectorHandovers);
         // One long-lived authority per connected server; ticks construct the adapter afresh.
@@ -439,6 +443,7 @@ public static class DaemonCommand
         }
         await waking;
         await pruning;
+        await workspacePrune.StopAsync();
         await restoreSweep;
         await prfactory;
         authority?.Dispose(); // Only after connector ticks have stopped.
@@ -550,8 +555,24 @@ public static class DaemonCommand
         }
     }
 
-    static async Task RunPruneAsync(PruneJob prune, WorktreeCleanup worktrees, int days, CancellationToken cancellationToken)
+    /// <summary>A dry run that started this daemon leaves this file: the first daily prune must not remove what the dry run shows.</summary>
+    static bool TakeSkipFirstPrune(StateDirectory state)
     {
+        var marker = Path.Combine(state.Path, ClientCommand.SkipFirstPruneFile);
+        if (!File.Exists(marker)) { return false; }
+        var fresh = DateTime.UtcNow - File.GetLastWriteTimeUtc(marker) < TimeSpan.FromMinutes(5);
+        File.Delete(marker);
+        return fresh;
+    }
+
+    static async Task RunPruneAsync(PruneJob prune, WorktreeCleanup worktrees, PhaseWorkspacePrune workspaces, int days, bool skipFirst,
+        CancellationToken cancellationToken)
+    {
+        if (skipFirst)
+        {
+            try { await Task.Delay(TimeSpan.FromDays(1), cancellationToken); }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+        }
         while (!cancellationToken.IsCancellationRequested)
         {
             try
@@ -569,6 +590,26 @@ public static class DaemonCommand
             catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
             {
                 Log($"worktree cleanup failed: {StorageException.Describe(ex)}");
+            }
+
+            // Before the job rows go: a completed job still names the checkout that it used.
+            try
+            {
+                int removed = 0, kept = 0;
+                await workspaces.RunAsync(dryRun: false, result =>
+                {
+                    if (result.Outcome == "removed") { removed++; } else { kept++; }
+                    if (result.Reason is PhaseWorkspaceReasons.GitRefused or PhaseWorkspaceReasons.RemoveFailed or PhaseWorkspaceReasons.ExaminationFailed)
+                    {
+                        Log($"prfactory workspaces: {result.Reason} {result.Path}: {string.Join("; ", result.Details ?? [])}");
+                    }
+                }, cancellationToken);
+                if (removed + kept > 0) { Log($"prfactory workspaces: removed {removed}, kept {kept}"); }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { return; }
+            catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
+            {
+                Log($"prfactory workspace cleanup failed: {StorageException.Describe(ex)}");
             }
 
             try
