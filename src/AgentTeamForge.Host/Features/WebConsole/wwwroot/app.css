@@ -72,6 +72,7 @@ h3 { font-size: 15px; }
 .note { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
 .theme-picker { display: grid; gap: 4px; color: var(--muted); font: 11px var(--font-mono); }
 .tier-backend { margin-top: 22px; min-width: 0; }
+.tier-note { margin: 0 0 8px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .tier-table { width: 100%; border-collapse: collapse; font: 12px var(--font-mono); }
 .tier-table th, .tier-table td { padding: 9px; border-bottom: 1px solid var(--border); text-align: left; }
 .tier-table th { color: var(--muted); font-weight: 500; }

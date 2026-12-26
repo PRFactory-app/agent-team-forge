@@ -31,6 +31,8 @@ public sealed class PRFactoryWorkItem
     public string? HandoverReleaseId { get; set; }
     public Guid? HandoverRepositoryId { get; set; }
     public string? HandoverBaseCommitSha { get; set; }
+    // Sent only for a Retry of a failed publication: the earlier work item whose finished commit this one publishes.
+    public Guid? PublishFromWorkItemId { get; set; }
     public string? Disposition { get; set; }
     public string? DispositionReason { get; set; }
     public PRFactoryWorkspaceRevision? Continuation { get; set; }
@@ -110,6 +112,10 @@ public sealed record PRFactoryAtfAcceptanceResponse(string? AtfJobId, System.Tex
 public sealed record PRFactoryLeaseHeartbeatRequest(Guid LeaseToken);
 public sealed record PRFactoryArtefactFile(string FileName, string Content, string? Kind);
 public sealed record PRFactoryArtefactRequest(List<PRFactoryArtefactFile> Artefacts, Guid? LeaseToken);
+// Local only: what a Retry uploads for a finished commit.
+public sealed record PRFactoryAttachmentFile(string FileName, string MediaType, byte[] Content);
+public sealed record PRFactoryRetainedOutput(string? ResultText, List<PRFactoryArtefactFile> Artefacts, List<PRFactoryAttachmentFile>? Attachments,
+    string? AttachmentError = null);
 public sealed record PRFactoryCompletionRequest(bool Success, string? ResultMarkdown, string? ResultBranch, string? ResultCommitSha, string Metadata, Guid? LeaseToken,
     PRFactoryRemotePublication? Publication = null, List<PRFactoryRepositoryFreshnessRequest>? RepositoryResults = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PRFactoryUsageReport? Usage = null);
@@ -131,15 +137,23 @@ public sealed record PRFactoryPullRequestResult(string Kind, int Version, int Nu
 public sealed record PRFactoryCompletionResponse(bool Accepted, string? CleanupWipBranch = null);
 public sealed record PRFactoryFailureResponse(bool Acknowledged);
 // QuestionId correlates a human answer to request_human_input (human-wait-v1); absent for ordinary sends.
-public sealed record PRFactoryCommand(Guid CommandId, string Kind, string TargetAgentName, string? Text, string? QuestionId = null);
+public sealed record PRFactoryCommand(Guid CommandId, string Kind, string TargetAgentName, string? Text, string? QuestionId = null, bool? Interrupt = null);
 public sealed record PRFactoryHumanWaitNotice(string QuestionId, string Question, string Status, Guid? AnswerCommandId, string? Error);
 public sealed record PRFactoryCommandDrainResponse(List<PRFactoryCommand> Commands);
-public sealed record PRFactoryCommandAck(Guid CommandId, bool Accepted, string? Reason);
+public sealed record PRFactoryCommandAck(Guid CommandId, bool Accepted, string? Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeliveryState = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? DeliveryReason = null);
 public sealed record PRFactoryCommandAckRequest(Guid LeaseToken, List<PRFactoryCommandAck> Acks);
 public sealed record PRFactoryCommandAckResponse(int Applied);
 public sealed record PRFactoryStreamLine(string AgentName, long Seq, DateTimeOffset At, string Stream, string Text, string? RecordKind);
 public sealed record PRFactoryStreamEvent(string Kind, string? TeamId, string AgentName, string Backend, string? State,
-    Guid? RepositoryId, string? SpawnedBy);
+    Guid? RepositoryId, string? SpawnedBy)
+{
+    // message-interrupt-v1, kind "message" only.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Guid? CommandId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DeliveryState { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public string? DeliveryReason { get; init; }
+}
 public sealed record PRFactoryStreamBatch(Guid? LeaseToken, string BatchId, List<PRFactoryStreamEvent> Events, List<PRFactoryStreamLine> Lines);
 public sealed record PRFactoryStreamResponse(bool Accepted, Dictionary<string, long> AcceptedThroughSeq, int CreditLines, int CreditBytes);
 
@@ -152,6 +166,7 @@ public sealed record PRFactoryStreamResponse(bool Accepted, Dictionary<string, l
 [JsonSerializable(typeof(PRFactoryAtfAcceptanceResponse))]
 [JsonSerializable(typeof(PRFactoryLeaseHeartbeatRequest))]
 [JsonSerializable(typeof(PRFactoryArtefactRequest))]
+[JsonSerializable(typeof(PRFactoryRetainedOutput))]
 [JsonSerializable(typeof(PRFactoryPlanBasis))]
 [JsonSerializable(typeof(PRFactoryCompletionRequest))]
 [JsonSerializable(typeof(PRFactoryUsageReport))]

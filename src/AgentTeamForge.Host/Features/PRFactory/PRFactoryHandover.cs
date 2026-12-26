@@ -73,6 +73,12 @@ public sealed partial class PRFactoryClient
         return (await ServerCapabilitiesAsync(ct)).Contains("multi-repo-v1", StringComparer.Ordinal);
     }
 
+    /// <summary>Only a server that lists it gets the message states and the <c>Interrupted</c> member state.</summary>
+    public async Task<bool> SupportsMessageInterruptAsync(CancellationToken ct)
+    {
+        return (await ServerCapabilitiesAsync(ct)).Contains(MessageInterruptV1, StringComparer.Ordinal);
+    }
+
     public async Task<bool> SupportsBaseWipAsync(CancellationToken ct)
     {
         return (await ServerCapabilitiesAsync(ct)).Contains("base-wip-v1", StringComparer.Ordinal);
@@ -93,8 +99,9 @@ public sealed partial class PRFactoryClient
 
     public async Task ReportBaseConflictAsync(Guid id, PRFactoryBaseConflictRequest request, CancellationToken ct)
     {
+        await ServerCapabilitiesAsync(ct); // sets workerVersion
         using var response = await httpClient.PostAsJsonAsync(
-            $"api/worker/work-items/{id:D}/base-conflict?workerVersion=1.0.0", request,
+            $"api/worker/work-items/{id:D}/base-conflict?workerVersion={workerVersion}", request,
             PRFactoryBaseWipJson.Default.PRFactoryBaseConflictRequest, ct);
         await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.Conflict)

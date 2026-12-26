@@ -48,6 +48,7 @@ internal static class JsonCliBackend
         readonly Task<string> _stderr = BackendSessionErrors.ReadStderrAsync(
             new CapturingReadStream(process.StandardError.BaseStream, "stderr", request.Output));
         bool _deliveryFailed;
+        public bool DeliveryFailed => _deliveryFailed;
 
         public int? ProcessId => process.Id;
         public bool OwnedChildAlive => !process.HasExited;

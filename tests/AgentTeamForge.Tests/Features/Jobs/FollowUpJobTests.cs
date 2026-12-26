@@ -449,4 +449,106 @@ public sealed class FollowUpJobTests
             }
         }
     }
+
+    /// <summary>P runs with a session, and ordinary messages wait behind it in the order given.</summary>
+    static (JobView P, RunRef Run, FollowUpJob Follow, List<string> Waiting) Queue(JobFixture f, params string[] waiting)
+    {
+        var p = f.Submit("p");
+        var claim = f.Store.BeginNextAttempt()!;
+        var run = new RunRef(p.JobId, claim.RunId, claim.Generation, claim.Correlation);
+        f.Store.RecordSession(run, "native");
+        var follow = new FollowUpJob(f.Store, JobFixture.Operator, f.Accept());
+        var ids = new List<string>();
+        foreach (var name in waiting) { ids.Add(Add(follow, ids.Count == 0 ? p.JobId : ids[^1], name, first: false)); }
+        return (p, run, follow, ids);
+    }
+
+    static string Add(FollowUpJob follow, string parent, string name, bool first)
+    {
+        var result = follow.Execute(new FollowUpRequest(parent, name, name) { Defer = true, QueueFirst = first });
+        Assert.Null(result.Error);
+        return result.Job!.JobId;
+    }
+
+    static List<string> Drain(JobFixture f)
+    {
+        var order = new List<string>();
+        while (f.Store.BeginNextAttempt() is { } claim)
+        {
+            var run = new RunRef(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation);
+            f.Store.RecordSession(run, "native");
+            Assert.True(f.Store.Complete(run, "done"));
+            order.Add(claim.Job.JobId);
+        }
+        return order;
+    }
+
+    [Fact]
+    public void Queue_first_goes_before_waiting_turns_and_leaves_no_prune_cycle()
+    {
+        using var f = new JobFixture();
+        var (p, run, follow, waiting) = Queue(f, "a", "b");
+
+        var m = Add(follow, waiting[1], "m", first: true);
+
+        Assert.Equal(p.JobId, f.Store.GetJob(m)!.ParentJobId);
+        using (var connection = f.Database.OpenConnection())
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT requested_parent_job_id FROM jobs WHERE job_id IN ($m,$a,$b) ORDER BY rowid";
+            command.Parameters.AddWithValue("$m", m);
+            command.Parameters.AddWithValue("$a", waiting[0]);
+            command.Parameters.AddWithValue("$b", waiting[1]);
+            using var reader = command.ExecuteReader();
+            var requested = new List<string>();
+            while (reader.Read()) { requested.Add(reader.GetString(0)); }
+            Assert.Equal([p.JobId, waiting[0], p.JobId], requested);
+        }
+        f.Store.Complete(run, "done");
+        Assert.Equal([m, waiting[0], waiting[1]], Drain(f));
+        Assert.Equal(4, new PruneJobs(f.Database).Execute(DateTimeOffset.UtcNow.AddMinutes(1), dryRun: false).Count);
+    }
+
+    [Fact]
+    public void Second_queue_first_goes_behind_the_first_and_before_waiting_turns()
+    {
+        using var f = new JobFixture();
+        var (_, run, follow, waiting) = Queue(f, "a", "b");
+
+        var m1 = Add(follow, waiting[1], "m1", first: true);
+        var m2 = Add(follow, waiting[1], "m2", first: true);
+        f.Store.Complete(run, "done");
+
+        Assert.Equal([m1, m2, waiting[0], waiting[1]], Drain(f));
+    }
+
+    [Fact]
+    public void Later_message_joins_the_end_of_a_queue_changed_by_queue_first()
+    {
+        using var f = new JobFixture();
+        var (_, run, follow, waiting) = Queue(f, "a", "b");
+        var m = Add(follow, waiting[1], "m", first: true);
+
+        var c = Add(follow, waiting[1], "c", first: false);
+
+        Assert.Equal(waiting[1], f.Store.GetJob(c)!.ParentJobId);
+        f.Store.Complete(run, "done");
+        Assert.Equal([m, waiting[0], waiting[1], c], Drain(f));
+    }
+
+    [Fact]
+    public void Queue_first_does_not_overtake_or_relink_a_queued_answer_turn()
+    {
+        using var f = new JobFixture();
+        var (p, run, follow, _) = Queue(f);
+        // An answer turn has no Defer; it is accepted while its parent's session is idle, so build it from a finished job.
+        f.Store.Complete(run, "done");
+        var answer = follow.Execute(new FollowUpRequest(p.JobId, "answer", "answer")).Job!.JobId;
+        var a = Add(follow, answer, "a", first: false);
+
+        var m = Add(follow, a, "m", first: true);
+
+        Assert.Equal(p.JobId, f.Store.GetJob(answer)!.ParentJobId);
+        Assert.Equal([answer, m, a], Drain(f));
+    }
 }

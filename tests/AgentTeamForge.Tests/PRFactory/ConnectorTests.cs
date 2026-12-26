@@ -106,7 +106,7 @@ public sealed class ConnectorTests
                     registrationCount++;
                     var capabilities = System.Text.Json.JsonElement.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult())
                         .GetProperty("capabilities").EnumerateArray().Select(c => c.GetString()!).ToArray();
-                    Assert.Equal(["authority-disposition-v1", "remote-publication-v1", "workspace-continuity-v1", "blob-attachments-v1", "base-branch-v1"], capabilities);
+                    Assert.Equal(["authority-disposition-v1", "remote-publication-v1", "workspace-continuity-v1", "blob-attachments-v1", "base-branch-v1", "message-interrupt-v1"], capabilities);
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = new StringContent("{\"machineId\":\"8ad6f5c0-a4f0-42dc-8c29-59677ea37949\",\"heartbeatIntervalSeconds\":1}", Encoding.UTF8, "application/json")
@@ -195,6 +195,26 @@ public sealed class ConnectorTests
         clock.Advance(TimeSpan.FromSeconds(16));
         Assert.True(await client.SupportsBaseWipAsync(TestContext.Current.CancellationToken));
         Assert.Equal(4, capabilityCalls);
+    }
+
+    [Theory]
+    [InlineData("multi-repo-v1", "1.1.0")]
+    [InlineData("base-wip-v1", "1.0.0")]
+    public async Task Base_conflict_sends_the_worker_version_for_the_server(string capability, string version)
+    {
+        string? query = null;
+        using var http = PRFactoryClient.CreateHttpClient("https://example.test", "token", new FakeHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/worker/capabilities")
+            {
+                return new(HttpStatusCode.OK) { Content = new StringContent($"{{\"capabilities\":[\"{capability}\"]}}") };
+            }
+            query = request.RequestUri.Query;
+            return new(HttpStatusCode.OK);
+        }));
+        await new PRFactoryClient(http).ReportBaseConflictAsync(Guid.NewGuid(),
+            new([Guid.NewGuid()], ["base.txt"], Guid.NewGuid()), TestContext.Current.CancellationToken);
+        Assert.Equal($"?workerVersion={version}", query);
     }
 
     [Fact]

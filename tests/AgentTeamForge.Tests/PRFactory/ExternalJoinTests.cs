@@ -525,7 +525,7 @@ public sealed class ExternalJoinTests
         public HttpResponseMessage Reply(HttpRequestMessage request)
         {
             var path = request.RequestUri!.AbsolutePath;
-            if (path == "/api/work-item-blobs/capabilities") { return new(HttpStatusCode.NotFound); }
+            if (path is "/api/work-item-blobs/capabilities" or "/api/worker/capabilities") { return new(HttpStatusCode.NotFound); }
             if (path.EndsWith("/poll", StringComparison.Ordinal))
             {
                 return Json("{\"workItems\":[" + JsonSerializer.Serialize(Item, PRFactoryWorkItemJson.Default.PRFactoryWorkItem) + "]}");

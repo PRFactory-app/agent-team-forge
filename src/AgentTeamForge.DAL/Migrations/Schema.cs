@@ -5,7 +5,7 @@ namespace AgentTeamForge.DAL.Migrations;
 
 static class Schema
 {
-    public const int CurrentVersion = 37;
+    public const int CurrentVersion = 39;
 
     internal const string V1 = """
         CREATE TABLE schema_migrations(
@@ -398,7 +398,21 @@ static class Schema
         CREATE INDEX native_claude_child ON native_claude_attempts(child_job_id);
         """;
 
-    static readonly string[] Migrations = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37];
+    internal const string V38 = """
+        CREATE TABLE prfactory_messages(
+            server TEXT NOT NULL, work_item_id TEXT NOT NULL, command_id TEXT NOT NULL,
+            member TEXT NOT NULL, interrupt INTEGER NOT NULL DEFAULT 0,
+            message_job TEXT, interrupted_job TEXT,
+            state TEXT NOT NULL, reason TEXT,
+            revision INTEGER NOT NULL DEFAULT 1, reported_revision INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY(server, work_item_id, command_id));
+        """;
+
+    /// <summary>v39: the documents of a finished commit whose push failed. They live with the publication, which a release keeps.</summary>
+    internal const string V39 = "ALTER TABLE prfactory_publications ADD COLUMN documents TEXT NULL;";
+
+    static readonly string[] Migrations = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39];
 
     /// <summary>
     /// Checks the stored version before any write. A newer version is refused

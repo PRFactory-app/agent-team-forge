@@ -90,6 +90,12 @@ public interface IBackendRun : IAsyncDisposable
     /// </summary>
     Task DeliverAsync(CancellationToken cancellationToken);
 
+    /// <summary>True when the write of the prompt failed, although <see cref="DeliverAsync"/> returned.</summary>
+    bool DeliveryFailed => false;
+
+    /// <summary>False while a stop of this turn would leave no session to resume.</summary>
+    bool Resumable => true;
+
     IAsyncEnumerable<BackendEvidence> ReadEvidenceAsync(CancellationToken cancellationToken);
 
     /// <summary>Terminates the process tree of the child this run started, via its held handle.</summary>

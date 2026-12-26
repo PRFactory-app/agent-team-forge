@@ -268,6 +268,106 @@ public sealed class BranchPublisherTests
         Assert.DoesNotContain("frag", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("wrong-origin")]
+    [InlineData("unreadable-remote")]
+    [InlineData("refused-push")]
+    public async Task Remote_failure_keeps_the_recorded_commit(string failure)
+    {
+        using var rig = await Rig.Create();
+        var cwd = rig.Request.LeadPath;
+        switch (failure)
+        {
+            case "wrong-origin": await Git(cwd, "remote", "set-url", "origin", rig.Request.Remote + "-wrong"); break;
+            case "unreadable-remote": Directory.Move(rig.Request.Remote, rig.Request.Remote + "-away"); break;
+            default: RefusePush(rig.Request.Remote, "refused"); break;
+        }
+        using var publisher = rig.Publisher();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => publisher.PublishAsync(rig.Request, TestContext.Current.CancellationToken));
+
+        var row = rig.Store.Get(rig.Request.PublicationId)!;
+        Assert.Equal((rig.Head, null), (row.Intent.HeadSha, row.VerifiedAt));
+    }
+
+    [Theory]
+    [InlineData("https://user:SECRET@host.test/r.git")]
+    [InlineData("https://host.test/r.git?token=SECRET")]
+    [InlineData("token=SECRET")]
+    [InlineData("password=SECRET")]
+    [InlineData("long")]
+    public async Task Git_reason_contains_no_credentials(string secret)
+    {
+        using var rig = await Rig.Create();
+        // The user info starts before the length limit of the reason and ends far after it.
+        if (secret == "long") { secret = new string('x', 800) + " https://user:SECRET" + new string('y', 1500) + "@host.test/r.git"; }
+        RefusePush(rig.Request.Remote, "MARKER " + secret);
+        using var publisher = rig.Publisher();
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => publisher.PublishAsync(rig.Request, TestContext.Current.CancellationToken));
+
+        Assert.Contains("MARKER", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("SECRET", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("yyyy", error.Message, StringComparison.Ordinal);
+        Assert.InRange(error.Message.Length, 1, 1100);
+    }
+
+    [Theory]
+    [InlineData("disabled")]
+    [InlineData("changed")]
+    [InlineData("push-instead-of")]
+    public async Task Retained_commit_is_not_pushed_to_an_unchanged_disabled_or_redirected_destination(string destination)
+    {
+        using var rig = await Rig.Create();
+        var cwd = rig.Request.LeadPath;
+        var other = rig.Request.Remote + "-other";
+        await Git(cwd, "init", "--bare", other);
+        switch (destination)
+        {
+            case "disabled": await Git(cwd, "remote", "set-url", "--push", "origin", "no_push"); break;
+            case "changed": await Git(cwd, "remote", "set-url", "--push", "origin", other); break;
+            default: await Git(cwd, "config", $"url.{other}.pushInsteadOf", rig.Request.Remote); break;
+        }
+        var authorized = 0;
+        using var publisher = new BranchPublisher(rig.Store, async (_, effect, _) => { authorized++; await effect(); return true; });
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            publisher.PublishRetainedAsync(rig.Request, rig.Head, TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, authorized); // Refused before the publisher asks to push.
+        Assert.Equal("", await Git(cwd, "ls-remote", rig.Request.Remote));
+        Assert.Equal("", await Git(cwd, "ls-remote", other));
+    }
+
+    [Fact]
+    public async Task Retained_commit_is_pushed_after_the_destination_is_corrected()
+    {
+        using var rig = await Rig.Create();
+        var cwd = rig.Request.LeadPath;
+        var other = rig.Request.Remote + "-other";
+        await Git(cwd, "init", "--bare", other);
+        await Git(cwd, "remote", "set-url", "--push", "origin", other);
+        using var publisher = rig.Publisher();
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            publisher.PublishRetainedAsync(rig.Request, rig.Head, TestContext.Current.CancellationToken));
+        await Git(cwd, "remote", "set-url", "--push", "origin", rig.Request.Remote);
+        // The checkout moved on: only the frozen commit is published.
+        await Git(cwd, "commit", "--allow-empty", "-m", "later");
+
+        var receipt = await publisher.PublishRetainedAsync(rig.Request, rig.Head, TestContext.Current.CancellationToken);
+
+        Assert.NotNull(receipt.VerifiedAt);
+        Assert.Equal(rig.Head, await rig.RemoteHead());
+        Assert.Equal("", await Git(cwd, "ls-remote", other));
+    }
+
+    static void RefusePush(string remote, string message)
+    {
+        var hook = Path.Combine(remote, "hooks", "pre-receive");
+        File.WriteAllText(hook, $"#!/bin/sh\ncat <<'MESSAGE' >&2\n{message}\nMESSAGE\nexit 1\n");
+        if (!OperatingSystem.IsWindows()) { File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+    }
+
     static async Task<string> Git(string cwd, params string[] args) =>
         await JobWorktree.GitAsync(cwd, TimeSpan.FromSeconds(15), TestContext.Current.CancellationToken, args)
         ?? throw new InvalidOperationException("Test git failed: " + args[0]);

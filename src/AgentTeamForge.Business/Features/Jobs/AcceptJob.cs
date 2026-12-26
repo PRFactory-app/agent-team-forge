@@ -184,7 +184,7 @@ public sealed class AcceptJob(JobStore store, BoundPrincipal principal, SpikeLim
     internal JobResult Admit(string operation, string key, string instruction, string options, string backend, string? cwd, string? parentJobId,
         string? wakeKey = null, long? wakeGeneration = null, bool createWorktree = false, string? worktreeBase = null,
         string? worktreePath = null, string? worktreeBranch = null, int? timeoutSeconds = null, int? queueTtlSeconds = null,
-        bool interruptParent = false, Action<string>? cancelRunning = null, string? leadSessionId = null, string? targetAgent = null, string? defaultAgent = null, bool deferParent = false,
+        bool interruptParent = false, Action<string>? cancelRunning = null, string? leadSessionId = null, string? targetAgent = null, string? defaultAgent = null, bool deferParent = false, bool queueFirst = false,
         string? worktreeCommonDir = null)
     {
         if (!admission.TryEnter())
@@ -212,6 +212,7 @@ public sealed class AcceptJob(JobStore store, BoundPrincipal principal, SpikeLim
                 ParentJobId = parentJobId,
                 InterruptParent = interruptParent,
                 DeferParent = deferParent,
+                QueueFirst = queueFirst && deferParent,
                 CreateWorktree = createWorktree,
                 WorktreeBase = worktreeBase,
                 WorktreeCommonDir = worktreeCommonDir,

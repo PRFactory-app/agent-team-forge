@@ -377,5 +377,10 @@
     return job?.status === 'needs_reconciliation' && job.release_available === true;
   }
 
-  globalThis.AtfLib = { parseMarkdown, safeHref, isSettled, connectorParts, threadChain, groupAgents, soundEvents, pickSound, canRelease };
+  // The Settings note under a backend's model tiers; only a failed read is shown as an error.
+  function catalogNotice(status) {
+    return status ? { text: status.message, failed: status.state === 'failed' } : null;
+  }
+
+  globalThis.AtfLib = { catalogNotice, parseMarkdown, safeHref, isSettled, connectorParts, threadChain, groupAgents, soundEvents, pickSound, canRelease };
 })();

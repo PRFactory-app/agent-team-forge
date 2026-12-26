@@ -89,6 +89,38 @@ public sealed class AntigravityConnectorTests : IDisposable
         Assert.Empty(h.Server.Completions);
     }
 
+    // T20
+    [Theory]
+    [InlineData("pi", PRFactoryAgentType.PiAgent, true)]
+    [InlineData("claude", PRFactoryAgentType.ClaudeCode, false)]
+    public async Task Agent_api_error_text_is_shown_on_the_step_for_pi_only(string backend, PRFactoryAgentType agent, bool shown)
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        var item = Item(PRFactoryEffort.High);
+        item.AgentType = agent;
+        item.Model = backend == "pi" ? "openai-codex/no-such-model" : "opus";
+        using var h = new ChainHarness(item);
+        var accept = new AcceptJob(h.Store, new BoundPrincipal("prfactory", "connector", "connector-lead"), new SpikeLimits(), true,
+            new AdmissionGate(), [backend], _ => []);
+        var adapter = h.Adapter(submit: accept.Execute);
+        await adapter.TickAsync(ChainHarness.Machine, CancellationToken.None);
+        using var dispatcher = new DispatchJob(h.Store, new BackendCatalog().Register(backend, () => new ScriptedBackend(r =>
+            [
+                new BackendEvidence.Ack(r.Correlation),
+                new BackendEvidence.AgentError("agent_api_error", "model rejected for fake-token", TurnEnded: true),
+                new BackendEvidence.EndOfOutput(),
+            ])), new SpikeLimits(), DurabilityCheckpoints.None, new AdmissionGate(), h.Logs.Add);
+        await dispatcher.RunAttemptAsync(h.Store.BeginNextAttempt()!, CancellationToken.None);
+
+        await adapter.TickAsync(ChainHarness.Machine, CancellationToken.None);
+
+        var error = System.Text.Json.JsonElement.Parse(Assert.Single(h.Server.Failures)).GetProperty("errorMessage").GetString()!;
+        Assert.Contains("agent_api_error", error, StringComparison.Ordinal);
+        Assert.Equal(shown, error.Contains("model rejected", StringComparison.Ordinal));
+        Assert.DoesNotContain("fake-token", error, StringComparison.Ordinal);
+        Assert.Empty(h.Server.Completions);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

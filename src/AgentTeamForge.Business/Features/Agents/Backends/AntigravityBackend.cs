@@ -31,6 +31,7 @@ public sealed class AntigravityBackend(string executable = "agy") : IJobBackend
         readonly Task<string> _stderr = ReadStderrAsync(
             new CapturingReadStream(process.StandardError.BaseStream, "stderr", request.Output));
         bool _deliveryFailed;
+        public bool DeliveryFailed => _deliveryFailed;
 
         public int? ProcessId => process.Id;
         public bool OwnedChildAlive => !process.HasExited;

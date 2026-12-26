@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AgentTeamForge.Business.Features.Jobs;
 
 namespace AgentTeamForge.Business.Features.Agents.Backends;
@@ -12,13 +13,26 @@ namespace AgentTeamForge.Business.Features.Agents.Backends;
 /// instruction travels on stdin (verbatim; no argv length or leading-character
 /// dispatch issues). Options: <c>model=...;thinking=...</c>.
 /// </summary>
-public sealed class PiBackend(string executable = "pi") : IJobBackend
+public sealed partial class PiBackend(string executable = "pi") : IJobBackend
 {
     public const int MaxLineBytes = 8 * 1024 * 1024;
     public const int MaxResultChars = 1_000_000;
 
     // Human-question tools would block a headless run forever (see reference).
     const string ExcludedTools = "ask_user,ask_question,ask_human,request_input";
+
+    internal static string StripAnsi(string text) => Ansi().Replace(text, "");
+
+    [GeneratedRegex(@"\x1B\[[0-?]*[ -/]*[@-~]")]
+    private static partial Regex Ansi();
+
+    /// <summary>Pi's own text when it refused to start a turn: an option or a model it does not know.</summary>
+    static string? StartupRejection(string stderr)
+    {
+        var text = StripAnsi(stderr).Trim();
+        return text.Contains("Unknown option", StringComparison.OrdinalIgnoreCase)
+            || text.Split('\n').Any(line => line.StartsWith("Error: Model \"", StringComparison.Ordinal)) ? text : null;
+    }
 
     public IBackendRun Start(BackendRequest request)
     {
@@ -106,6 +120,7 @@ public sealed class PiBackend(string executable = "pi") : IJobBackend
         readonly Stream _stdout = new CapturingReadStream(process.StandardOutput.BaseStream, "stdout", output);
         readonly Task<string> _stderrDrain = BackendSessionErrors.ReadStderrAsync(new CapturingReadStream(process.StandardError.BaseStream, "stderr", output));
         bool _deliveryFailed;
+        public bool DeliveryFailed => _deliveryFailed;
 
         public int? ProcessId => _process.Id;
         public bool OwnedChildAlive => !_process.HasExited;
@@ -129,9 +144,9 @@ public sealed class PiBackend(string executable = "pi") : IJobBackend
         {
             if (_deliveryFailed)
             {
-                if (await UnknownOptionAsync(cancellationToken) is { } unknownOption)
+                if (await StartupRejectionAsync(cancellationToken) is { } rejection)
                 {
-                    yield return new BackendEvidence.NotStarted(unknownOption);
+                    yield return new BackendEvidence.NotStarted(rejection);
                     yield break;
                 }
                 yield return new BackendEvidence.ProtocolError(resuming && await BackendSessionErrors.HasExpiredDiagnosticAsync(_stderrDrain, cancellationToken)
@@ -159,7 +174,7 @@ public sealed class PiBackend(string executable = "pi") : IJobBackend
                 yield break;
             }
 
-            if (!turn.Started && await UnknownOptionAsync(cancellationToken) is { } diagnostic)
+            if (!turn.Started && await StartupRejectionAsync(cancellationToken) is { } diagnostic)
             {
                 yield return new BackendEvidence.NotStarted(diagnostic);
                 yield break;
@@ -181,14 +196,14 @@ public sealed class PiBackend(string executable = "pi") : IJobBackend
             yield return new BackendEvidence.EndOfOutput();
         }
 
-        async Task<string?> UnknownOptionAsync(CancellationToken cancellationToken)
+        async Task<string?> StartupRejectionAsync(CancellationToken cancellationToken)
         {
             try
             {
                 var diagnostic = await _stderrDrain.WaitAsync(TimeSpan.FromSeconds(1), cancellationToken);
-                if (!diagnostic.Contains("Unknown option", StringComparison.OrdinalIgnoreCase)) { return null; }
+                if (StartupRejection(diagnostic) is not { } rejection) { return null; }
                 await _process.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(1), cancellationToken);
-                return diagnostic.Trim();
+                return rejection;
             }
             catch (TimeoutException) { return null; }
         }
@@ -298,7 +313,10 @@ public sealed class PiBackend(string executable = "pi") : IJobBackend
                 (null, _) => new BackendEvidence.Result(correlation, string.Empty),
                 (_, "error" or "aborted") when AccountLimitDetector.Inspect("pi", "default", "cli_nonzero_exit",
                     _errorMessage, DateTimeOffset.UtcNow) is not null => new BackendEvidence.AgentError("agent_rate_limited", _errorMessage!),
-                (_, "error" or "aborted") => new BackendEvidence.ProtocolError("pi_" + _stopReason),
+                // Only after agent_settled, so an error that Pi retried successfully never gets here.
+                (_, "error") => new BackendEvidence.AgentError("agent_api_error",
+                    "Pi: " + (string.IsNullOrWhiteSpace(_errorMessage) ? "turn failed" : _errorMessage), TurnEnded: true),
+                (_, "aborted") => new BackendEvidence.ProtocolError("pi_aborted"),
                 ({ Length: > MaxResultChars }, _) => new BackendEvidence.ProtocolError("backend_result_too_long"),
                 var (text, _) => new BackendEvidence.Result(correlation, text),
             };
