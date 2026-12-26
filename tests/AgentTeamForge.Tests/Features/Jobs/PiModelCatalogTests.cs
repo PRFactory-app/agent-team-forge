@@ -154,6 +154,12 @@ public sealed class PiModelCatalogTests : IDisposable
     [InlineData("exec sleep 20")]
     [InlineData("echo 'Authentication required'")]
     [InlineData("true")]
+    [InlineData("echo 'No models could be loaded because authentication failed'")]
+    [InlineData("echo 'No models available. Authentication failed'")]
+    [InlineData("printf 'No models available.\\nAuthentication failed\\n'")]
+    [InlineData("printf 'provider model context\\nAuthentication required\\n'")]
+    [InlineData("printf 'provider model context\\nAuthentication token expired\\n'")]
+    [InlineData("printf 'provider model context\\nanthropic claude-opus-5-6 1M\\nAuthentication required\\n'")]
     public async Task Failed_or_timed_out_refresh_keeps_the_last_list_everywhere(string failure)
     {
         if (OperatingSystem.IsWindows()) { return; }
@@ -347,6 +353,23 @@ public sealed class PiModelCatalogTests : IDisposable
             Assert.Equal("empty", pi.State);
             Assert.NotEmpty(pi.Message!);
         }
+    }
+
+    // Pi's full answer with its login help, and a table without rows.
+    [Theory]
+    [InlineData("printf '%s\\n' 'No models available. Use /login to log into a provider via OAuth or API key. See:' '  /opt/pi docs/providers.md' '  /opt/pi docs/models.md'")]
+    [InlineData("echo 'No models available.'")]
+    [InlineData("echo 'provider  model  context  max-out  thinking  images'")]
+    public async Task Documented_empty_answers_are_empty_not_failed(string answer)
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        _pi.Answer(answer);
+        var discovery = Discovery();
+
+        await Warm(discovery);
+
+        Assert.Empty(discovery.CachedModels("pi"));
+        Assert.Equal("empty", discovery.Snapshot("pi").Status?.State);
     }
 
     // T15
