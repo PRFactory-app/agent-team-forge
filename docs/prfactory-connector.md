@@ -276,6 +276,28 @@ completion. Completion sends that branch/SHA plus a verified `publication`
 block so PRFactory can open the PR without a server checkout. Dirty trees and
 push failures fail the phase; read-only phases never push.
 
+### Retry after a failed publication
+
+ATF records the finished commit before it contacts the remote. A git failure
+carries git's reason (credentials removed, at most 1000 characters). For a
+single-repository Implementation item, the failure report also carries
+`errorDetails`:
+
+```json
+{"kind":"publication-failed","baseBranch":"main","baseSha":"<sha>"}
+```
+
+A Retry can then send `publishFromWorkItemId` with the ID of that work item. ATF
+pushes the recorded commit to the earlier publish branch without an agent, and
+completes the new item with the earlier documents, result and patch. ATF saves
+the documents, attachments and result when the push fails, so a later change to
+the lead checkout does not change them. If the
+commit is provably gone, the failure carries
+`{"kind":"finished-work-missing"}`. A repository that ATF cannot read is an
+ordinary failure. If the earlier lead checkout is gone, ATF creates one in
+`<state>/prfactory-workspaces/publish-<work-item>/lead`. Without the field, the
+item starts as usual.
+
 ### When git cannot prepare the workspace
 
 The item fails before an agent starts, and the ticket shows

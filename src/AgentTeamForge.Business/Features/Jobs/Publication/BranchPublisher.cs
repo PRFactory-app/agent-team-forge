@@ -42,39 +42,68 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
         await gate.WaitAsync(ct);
         try
         {
-            var saved = await FreezeCore(request, ct);
-            var intent = saved.Intent;
-            var head = intent.HeadSha;
-            var remoteHead = await RemoteHead(request, ct);
-            if (remoteHead != head)
-            {
-                // An acknowledged receipt is historical evidence, not permission to overwrite later work.
-                if (saved.VerifiedAt is not null) { throw new InvalidOperationException("Published remote SHA changed; reconciliation required."); }
-                await ValidateRemote(request, ct);
-                var allowed = await authority(request.WorkItemId, async () =>
-                {
-                    await Git(request.LeadPath, ct, "push", "--no-follow-tags", "--", request.Remote,
-                        head + ":refs/heads/" + request.PublishBranch);
-                }, ct);
-                if (!allowed) { throw new InvalidOperationException("Publication authority is not confirmed."); }
-                checkpoints?.Hit("publication.after-push");
-            }
-            if (await RemoteHead(request, CancellationToken.None) != head)
-            {
-                throw new InvalidOperationException("Remote SHA does not match frozen publication head; reconciliation required.");
-            }
-            checkpoints?.Hit("publication.before-receipt");
-            return store.Verify(intent);
+            return await PushCore(request, await FreezeCore(request, ct), request.Remote, ct);
         }
         finally { gate.Release(); }
     }
+
+    /// <summary>
+    /// Publishes a commit that an earlier work item froze. The request names the new publication; its lead checkout only has to
+    /// share the repository that holds the commit, so no clean tree or checked-out branch is required.
+    /// </summary>
+    public async Task<PublicationReceipt> PublishRetainedAsync(PublicationRequest request, string headSha, CancellationToken ct = default)
+    {
+        await gate.WaitAsync(ct);
+        try
+        {
+            var saved = store.Get(request.PublicationId) ?? store.SaveIntent(Intent(request, headSha, null));
+            if (saved.Intent.HeadSha != headSha || saved.Intent.PublishBranch != request.PublishBranch || saved.Intent.Remote != request.Remote)
+            {
+                throw new InvalidOperationException("Publication identity or frozen output changed; reconciliation required.");
+            }
+            checkpoints?.Hit("publication.after-intent");
+            await Git(request.LeadPath, ct, "check-ref-format", "refs/heads/" + request.PublishBranch);
+            await ValidateRemote(request, ct);
+            // "origin" was just checked against the approved remote, so git applies the same URL configuration that was checked.
+            return await PushCore(request, saved, "origin", ct);
+        }
+        finally { gate.Release(); }
+    }
+
+    async Task<PublicationReceipt> PushCore(PublicationRequest request, PublicationReceipt saved, string remote, CancellationToken ct)
+    {
+        var intent = saved.Intent;
+        var head = intent.HeadSha;
+        if (await RemoteHead(request, remote, ct) != head)
+        {
+            // An acknowledged receipt is historical evidence, not permission to overwrite later work.
+            if (saved.VerifiedAt is not null) { throw new InvalidOperationException("Published remote SHA changed; reconciliation required."); }
+            await ValidateRemote(request, ct);
+            var allowed = await authority(request.WorkItemId, async () =>
+            {
+                await Git(request.LeadPath, ct, "push", "--no-follow-tags", "--", remote,
+                    head + ":refs/heads/" + request.PublishBranch);
+            }, ct);
+            if (!allowed) { throw new InvalidOperationException("Publication authority is not confirmed."); }
+            checkpoints?.Hit("publication.after-push");
+        }
+        if (await RemoteHead(request, remote, CancellationToken.None) != head)
+        {
+            throw new InvalidOperationException("Remote SHA does not match frozen publication head; reconciliation required.");
+        }
+        checkpoints?.Hit("publication.before-receipt");
+        return store.Verify(intent);
+    }
+
+    static PublicationIntent Intent(PublicationRequest request, string head, string? expectedRemote) => new(request.PublicationId,
+        request.Server, request.WorkItemId, request.LeaseToken, request.MachineId, request.JobId, request.RepositoryId,
+        request.WorkspaceKey, request.LeadPath, request.Remote, request.InternalBranch, request.PublishBranch, request.BaseSha, head, expectedRemote);
 
     async Task<PublicationReceipt> FreezeCore(PublicationRequest request, CancellationToken ct)
     {
         var cwd = request.LeadPath;
         await Git(cwd, ct, "check-ref-format", "refs/heads/" + request.PublishBranch);
         await Git(cwd, ct, "check-ref-format", "refs/heads/" + request.InternalBranch);
-        await ValidateRemote(request, ct);
         if (await Git(cwd, ct, "symbolic-ref", "HEAD") != "refs/heads/" + request.InternalBranch)
         {
             throw new InvalidOperationException("Canonical lead branch changed.");
@@ -85,12 +114,11 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
         if (dirty.Length != 0) { throw new InvalidOperationException("Publication requires committed output. Dirty files:\n" + dirty); }
         var head = await Git(cwd, ct, "rev-parse", "--verify", "HEAD^{commit}");
         var prior = store.Get(request.PublicationId);
-        var remoteHead = await RemoteHead(request, ct);
-        var intent = new PublicationIntent(request.PublicationId, request.Server, request.WorkItemId, request.LeaseToken,
-            request.MachineId, request.JobId, request.RepositoryId, request.WorkspaceKey, cwd, request.Remote,
-            request.InternalBranch, request.PublishBranch, request.BaseSha, head, prior is null ? remoteHead : prior.Intent.ExpectedRemoteSha);
-        var saved = store.SaveIntent(intent); // FULL SQLite durability before any push.
+        // FULL SQLite durability before any contact with the remote, so a failed publication keeps the finished commit.
+        var saved = store.SaveIntent(Intent(request, head, prior?.Intent.ExpectedRemoteSha));
         checkpoints?.Hit("publication.after-intent");
+        await ValidateRemote(request, ct);
+        await RemoteHead(request, request.Remote, ct); // Every repository of a set must be readable before the first push.
         return saved;
     }
 
@@ -171,17 +199,26 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
         return cut < 0 ? bare : bare[..cut];
     }));
 
-    static async Task<string?> RemoteHead(PublicationRequest request, CancellationToken ct)
+    static async Task<string?> RemoteHead(PublicationRequest request, string remote, CancellationToken ct)
     {
         var reference = "refs/heads/" + request.PublishBranch;
-        var output = await Git(request.LeadPath, ct, "ls-remote", "--refs", "--", request.Remote, reference);
+        var output = await Git(request.LeadPath, ct, "ls-remote", "--refs", "--", remote, reference);
         if (output.Length == 0) { return null; }
         var parts = output.Split('\t');
         if (parts.Length != 2 || parts[1] != reference) { throw new InvalidOperationException("Ambiguous remote publication ref."); }
         return parts[0];
     }
 
-    static async Task<string> Git(string cwd, CancellationToken ct, params string[] args) =>
-        await JobWorktree.GitAsync(cwd, TimeSpan.FromMinutes(2), ct, args) ??
-        throw new InvalidOperationException($"Git {args[0]} failed; publication retained for retry.");
+    const int MaxReasonChars = 1000;
+
+    static async Task<string> Git(string cwd, CancellationToken ct, params string[] args)
+    {
+        var result = await JobWorktree.RunAsync(cwd, TimeSpan.FromMinutes(2), ct, args);
+        if (result is { ExitCode: 0 }) { return result.Output.Trim(); }
+        // Redact the full text first: a cut could leave a credential without the part that identifies it.
+        var reason = GitReason.Redact(result?.Error.Trim() ?? "");
+        if (reason.Length > MaxReasonChars) { reason = reason[..MaxReasonChars]; }
+        throw new InvalidOperationException($"Git {args[0]} failed; publication retained for retry."
+            + (reason.Length == 0 ? "" : "\n" + reason));
+    }
 }
