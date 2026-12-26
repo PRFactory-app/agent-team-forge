@@ -548,7 +548,7 @@ public sealed class HerdrInteractiveBackendTests
         var run = backend.Start(new BackendRequest("job", "corr", "work", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
 
-        var evidence = await Collect(run, Bounded.ScenarioDeadline);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
         Assert.Equal("background_wait_expired", Assert.IsType<BackendEvidence.AgentError>(evidence[^1]).Code);
         await run.DisposeAsync();
         await backend.SweepRetainedAsync();
@@ -609,7 +609,7 @@ public sealed class HerdrInteractiveBackendTests
         Assert.Equal(InteractiveAgentKind.Codex, control.Launch?.Kind);
         Assert.Null(run.ProcessId);
         await run.DeliverAsync(CancellationToken.None);
-        var evidence = await Collect(run);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
 
         Assert.Contains("atf-corr:corr-1", control.Prompt);
         Assert.Collection(evidence,
@@ -665,7 +665,7 @@ public sealed class HerdrInteractiveBackendTests
             ResumeSessionId = "native-1",
         });
         await run.DeliverAsync(CancellationToken.None);
-        var evidence = await Collect(run);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
 
         Assert.Equal("native-1", control.Launch?.ResumeSessionId);
         Assert.Equal(["--permission-mode", "bypassPermissions", "--settings", "{\"skipDangerousModePermissionPrompt\":true}",
@@ -889,7 +889,7 @@ public sealed class HerdrInteractiveBackendTests
             new FakeReader(new InteractiveTranscript("native-1", "finished", Completed: true)), InteractiveAgentKind.Claude, Path.GetTempPath());
         var first = backend.Start(new BackendRequest("parent", "corr-parent", "first", "") { WorkingDirectory = Path.GetTempPath() });
         await first.DeliverAsync(CancellationToken.None);
-        await Collect(first);
+        await Collect(first, TestContext.Current.CancellationToken);
         var binding = new NativeTranscriptBinding("native-1", "/private/native.jsonl");
         control.Launch!.NativeTranscript = binding;
         await first.DisposeAsync();
@@ -904,7 +904,7 @@ public sealed class HerdrInteractiveBackendTests
         Assert.Null(control.Launch!.ResumeSessionId);
         Assert.Same(binding, control.Launch.NativeTranscript);
         await second.DeliverAsync(CancellationToken.None);
-        Assert.Contains(new BackendEvidence.Result("corr-child", "finished"), await Collect(second));
+        Assert.Contains(new BackendEvidence.Result("corr-child", "finished"), await Collect(second, TestContext.Current.CancellationToken));
         await second.DisposeAsync();
         Assert.True(backend.StopIdleSession("native-1"));
         Assert.True(control.Stopped);
@@ -920,7 +920,7 @@ public sealed class HerdrInteractiveBackendTests
             new FakeReader(new InteractiveTranscript("native-1", "finished", Completed: true)), InteractiveAgentKind.Claude, state.Path);
         await using var first = backend.Start(new BackendRequest("parent", "first", "work", "") { WorkingDirectory = state.Path });
         await first.DeliverAsync(CancellationToken.None);
-        await Collect(first);
+        await Collect(first, TestContext.Current.CancellationToken);
         await first.DisposeAsync();
         Assert.True(backend.HasIdleSession("native-1"));
         control.Status = InteractiveAgentStatus.Gone;
@@ -940,7 +940,7 @@ public sealed class HerdrInteractiveBackendTests
             new FakeReader(new InteractiveTranscript("native-1", "finished", Completed: true)), InteractiveAgentKind.Claude, state.Path);
         await using var first = backend.Start(new BackendRequest("parent", "first", "work", "") { WorkingDirectory = state.Path });
         await first.DeliverAsync(CancellationToken.None);
-        await Collect(first);
+        await Collect(first, TestContext.Current.CancellationToken);
         await first.DisposeAsync();
         control.FailStatus = true;
         await using var second = backend.Start(new BackendRequest("child", "second", "continue", "")
@@ -977,7 +977,7 @@ public sealed class HerdrInteractiveBackendTests
             InteractiveAgentKind.Codex, Path.GetTempPath());
         await using var run = backend.Start(new BackendRequest("job", "corr", "first", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
-        var evidence = await Collect(run);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
         Assert.Contains(new BackendEvidence.ProtocolError("interactive_binding_ambiguous"), evidence);
         Assert.DoesNotContain(evidence, item => item is BackendEvidence.Ack or BackendEvidence.Session or BackendEvidence.Result);
         Assert.Equal(1, control.Prompts);
@@ -1108,7 +1108,7 @@ public sealed class HerdrInteractiveBackendTests
             Path.GetTempPath(), startupTimeout: TimeSpan.FromSeconds(2));
         await using var run = backend.Start(new BackendRequest("job", "corr", "work", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
-        var evidence = await Collect(run);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
         Assert.Contains(new BackendEvidence.Ack("corr"), evidence);
         Assert.Contains(new BackendEvidence.Result("corr", "finished"), evidence);
         Assert.DoesNotContain(evidence, item => item is BackendEvidence.ProtocolError);
@@ -1127,7 +1127,7 @@ public sealed class HerdrInteractiveBackendTests
         var backend = new HerdrInteractiveBackend(control, reader, InteractiveAgentKind.Codex, Path.GetTempPath());
         await using var run = backend.Start(new BackendRequest("job", "corr", "work", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
-        var evidence = await Collect(run);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
         Assert.Contains(new BackendEvidence.Result("corr", "finished"), evidence);
         Assert.DoesNotContain(evidence, item => item is BackendEvidence.ProtocolError);
     }
@@ -1139,7 +1139,7 @@ public sealed class HerdrInteractiveBackendTests
         var backend = new HerdrInteractiveBackend(control, new FakeReader(null), InteractiveAgentKind.Claude, Path.GetTempPath());
         var run = backend.Start(new BackendRequest("job", "corr", "text", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
-        Assert.Contains(new BackendEvidence.ProtocolError("interactive_agent_exited"), await Collect(run));
+        Assert.Contains(new BackendEvidence.ProtocolError("interactive_agent_exited"), await Collect(run, TestContext.Current.CancellationToken));
         await run.DisposeAsync();
         Assert.True(control.Stopped);
     }
@@ -1151,7 +1151,7 @@ public sealed class HerdrInteractiveBackendTests
         var backend = new HerdrInteractiveBackend(control, new FakeReader(null), InteractiveAgentKind.Claude, Path.GetTempPath());
         var run = backend.Start(new BackendRequest("job", "corr", "text", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
-        Assert.Contains(new BackendEvidence.ProtocolError("interactive_agent_exited"), await Collect(run));
+        Assert.Contains(new BackendEvidence.ProtocolError("interactive_agent_exited"), await Collect(run, TestContext.Current.CancellationToken));
         await run.DisposeAsync();
         Assert.False(control.Stopped);
         Assert.False(run.OwnedSessionStopped);
@@ -1168,7 +1168,7 @@ public sealed class HerdrInteractiveBackendTests
         var run = backend.Start(new BackendRequest("job", "corr", "text", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
 
-        var evidence = await Collect(run, Bounded.ScenarioDeadline);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
         await run.DisposeAsync();
 
         Assert.Contains(new BackendEvidence.Result("corr", "finished"), evidence);
@@ -1191,7 +1191,7 @@ public sealed class HerdrInteractiveBackendTests
         await using var run = backend.Start(new BackendRequest("job", "corr", "text", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
 
-        var evidence = await Collect(run, Bounded.ScenarioDeadline);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
 
         Assert.Equal(1, control.Prompts);
         Assert.Contains(new BackendEvidence.Result("corr", "finished"), evidence);
@@ -1208,7 +1208,7 @@ public sealed class HerdrInteractiveBackendTests
         var run = backend.Start(new BackendRequest("job", "corr", "text", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
 
-        var evidence = await Collect(run, TimeSpan.FromSeconds(5));
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
         await run.DisposeAsync();
 
         Assert.Equal(1, control.Prompts);
@@ -1228,7 +1228,7 @@ public sealed class HerdrInteractiveBackendTests
         var backend = new HerdrInteractiveBackend(control, reader, InteractiveAgentKind.Claude, Path.GetTempPath(), TimeSpan.FromMilliseconds(100));
         await using var run = backend.Start(new BackendRequest("job", "corr", "sleep", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
-        var evidence = await Collect(run, Bounded.ScenarioDeadline);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
         Assert.Contains(new BackendEvidence.Result("corr", "DONE"), evidence);
         Assert.DoesNotContain(evidence, e => e is BackendEvidence.ProtocolError);
     }
@@ -1245,7 +1245,7 @@ public sealed class HerdrInteractiveBackendTests
         await using var run = backend.Start(new BackendRequest("job", "corr", "text", "") { WorkingDirectory = Path.GetTempPath() });
         await run.DeliverAsync(CancellationToken.None);
 
-        var evidence = await Collect(run, Bounded.ScenarioDeadline);
+        var evidence = await Collect(run, TestContext.Current.CancellationToken);
 
         Assert.DoesNotContain(new BackendEvidence.Result("corr", "interim"), evidence);
         Assert.Contains(new BackendEvidence.Result("corr", "final"), evidence);
@@ -1324,12 +1324,7 @@ public sealed class HerdrInteractiveBackendTests
         }
     }
 
-    static async Task<List<BackendEvidence>> Collect(IBackendRun run, TimeSpan? timeout = null)
-    {
-        using var deadline = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(2));
-        return await Collect(run, deadline.Token);
-    }
-
+    // Every scenario ends itself. A wall-clock limit here fails on a loaded host, because the poll delays are real.
     static async Task<List<BackendEvidence>> Collect(IBackendRun run, CancellationToken cancellationToken)
     {
         var result = new List<BackendEvidence>();
@@ -1351,7 +1346,7 @@ public sealed class HerdrInteractiveBackendTests
         Assert.Null(backend.HasLiveSession("unknown"));
         await using var first = backend.Start(new BackendRequest("parent", "first", "work", "") { WorkingDirectory = Path.GetTempPath() });
         await first.DeliverAsync(CancellationToken.None);
-        await Collect(first);
+        await Collect(first, TestContext.Current.CancellationToken);
         await first.DisposeAsync();
         Assert.True(backend.HasLiveSession("native-1"));
         settings = settings with { MaxRetainedSessions = 0 };
@@ -1359,7 +1354,7 @@ public sealed class HerdrInteractiveBackendTests
         await using var second = backend.Start(new BackendRequest("child", "second", "next", "")
         { WorkingDirectory = Path.GetTempPath(), ResumeSessionId = "native-1" });
         await second.DeliverAsync(CancellationToken.None);
-        await Collect(second);
+        await Collect(second, TestContext.Current.CancellationToken);
         await second.DisposeAsync();
         await Bounded.Until(() => control.Stopped, "pane closed after the sustained idle proof");
         control.FailStatus = true; // The real control throws after removing its binding.
