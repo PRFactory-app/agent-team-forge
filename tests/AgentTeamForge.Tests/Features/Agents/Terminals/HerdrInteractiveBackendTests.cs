@@ -101,6 +101,36 @@ public sealed class HerdrInteractiveBackendTests
         Assert.Equal(next.JobId, f.Store.BeginNextAttempt(hasMarkedProcess: (_, _) => true)!.Job.JobId);
     }
 
+    [Fact]
+    public async Task Transcript_credentials_are_not_in_the_job_log()
+    {
+        using var f = new JobFixture();
+        using var state = new TempStateDir();
+        var logs = new JobLogs(state.Path);
+        var file = Path.Combine(state.Path, "native.jsonl");
+        var backend = new HerdrInteractiveBackend(new FakeControl { Status = InteractiveAgentStatus.Working },
+            new FixtureTranscriptReader(file), InteractiveAgentKind.Codex, state.Path);
+        var job = f.Submit("secrets");
+        var claim = f.Store.BeginNextAttempt()!;
+        File.WriteAllLines(file,
+        [
+            """{"type":"session_meta","payload":{"id":"native-1","source":"cli"}}""",
+            $$$"""{"type":"event_msg","payload":{"type":"user_message","message":"atf-corr:{{{claim.Correlation}}}"}}""",
+            """{"timestamp":"2026-01-01T00:00:00Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"timed Bearer timedsecret1"}]}}""",
+            """{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"untimed Bearer untimedsecret1"}]}}""",
+            """{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"done"}}"""
+        ]);
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { }, logs);
+
+        await dispatcher.RunAttemptAsync(claim, TestContext.Current.CancellationToken);
+
+        var text = logs.Read(job.JobId).Text;
+        Assert.Contains("\"text\":\"timed Bearer [redacted]\"", text, StringComparison.Ordinal);
+        Assert.Contains("untimed Bearer [redacted]\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret1", text, StringComparison.Ordinal);
+        Assert.Equal(JobStatus.Completed, f.Store.GetJob(job.JobId)!.Status);
+    }
+
     sealed class FixtureTranscriptReader(string file) : IInteractiveTranscriptReader
     {
         readonly InteractiveTranscriptReader _reader = new(_ => null);
