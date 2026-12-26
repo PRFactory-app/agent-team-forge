@@ -913,16 +913,30 @@ public sealed partial class PRFactoryWorkItems(
             await IntegrateAndFinalizeAsync(team, item, workspace, lead, MemberFindings(item, managedMembers), ct);
             return;
         }
+        var revivedAway = failed is { Status: JobStatus.Cancelled, IdempotencyKey: { } key } && key.StartsWith("prf-revive:", StringComparison.Ordinal);
+        string error;
+        var agentFailure = false;
+        if (failed is { ReasonCode: "agent_rate_limited" })
+        {
+            error = failed.ReasonCode + ": " + client.Mask(failed.ResultText!);
+        }
+        else if (revivedAway)
+        {
+            error = "agent_gone: the agent exited again after one revive";
+        }
+        else
+        {
+            // Only a failed job: the text of a cancelled one can be ordinary output. Clean before Mask, which joins all lines.
+            var message = failed is { Status: JobStatus.Failed, ResultText: { Length: > 0 } raw }
+                ? client.Mask(FailureText.Clean(raw)) : "";
+            var code = failed?.ReasonCode ?? "job failed";
+            error = message.Length > 0 ? code + ": " + message : code;
+            agentFailure = true;
+        }
         await FinishAsync(team, item, failed is null || !waitForManaged && lead.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation,
-            failed is { ReasonCode: "agent_rate_limited" } || failed is { ReasonCode: "backend_not_started" or "launch_failed" or "agent_login_required" or "antigravity_error", ResultText.Length: > 0 }
-                // Pi accepts a job before it has a model list, so its error text is what names a wrong model.
-                || failed is { Backend: "pi", ReasonCode: "agent_api_error", ResultText.Length: > 0 }
-                ? failed.ReasonCode + ": " + client.Mask(failed.ResultText!)
-                : failed is { Status: JobStatus.Cancelled, IdempotencyKey: { } key } && key.StartsWith("prf-revive:", StringComparison.Ordinal)
-                    ? "agent_gone: the agent exited again after one revive"
-                : failed?.ReasonCode ?? "job failed", repo?.Directory, ct,
+            error, repo?.Directory, ct,
             lead.ResultText ?? (!waitForManaged ? "External members completed their work; replies are in the agent stream." : null),
-            retryable);
+            retryable, agentFailure);
     }
 
     /// <summary>"KEY-1_refinement_lead": agent names allow only letters, digits, '-' and '_' and start with a letter or digit.
@@ -1694,7 +1708,7 @@ public sealed partial class PRFactoryWorkItems(
     }
 
     async Task FinishAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item, bool success, string error,
-        string? cwd, CancellationToken ct, string? result = null, bool retryable = false)
+        string? cwd, CancellationToken ct, string? result = null, bool retryable = false, bool agentFailure = false)
     {
         var retry = IsPublishRetry(item);
         // A publish retry has no agent: the result text and the documents are those of the source item's lead.
@@ -1761,7 +1775,14 @@ public sealed partial class PRFactoryWorkItems(
             string? payload = null;
             if (!success && leadId is not null)
             {
-                error += $". Lead job: {leadId}; worktree: {cwd ?? "none"}; inspect local job results and logs";
+                var suffix = $". Lead job: {leadId}; worktree: {cwd ?? "none"}; inspect local job results and logs";
+                if (agentFailure)
+                {
+                    // The job ID matters more than a very long path.
+                    if (suffix.Length > 1000) { suffix = $". Lead job: {leadId}; inspect local job results and logs"; }
+                    error = GitReason.Bound(error, GitReason.Limit - suffix.Length);
+                }
+                error += suffix;
             }
             if (success)
             {

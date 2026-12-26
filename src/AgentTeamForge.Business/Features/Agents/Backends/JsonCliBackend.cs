@@ -85,8 +85,9 @@ internal static class JsonCliBackend
             await process.WaitForExitAsync(cancellationToken);
             var stderr = await _stderr.WaitAsync(cancellationToken);
             // Only a failed run is inspected: stderr of a non-zero exit, or the CLI's own is_error record.
+            var reported = oversized ? null : ErrorResult(buffer.ToArray());
             var login = (process.ExitCode != 0 ? BackendLoginErrors.Inspect(name, stderr) : null)
-                ?? (oversized ? null : BackendLoginErrors.Inspect(name, ErrorResult(buffer.ToArray())));
+                ?? BackendLoginErrors.Inspect(name, reported);
             if (login is not null)
             {
                 BackendLoginErrors.Report(request.Output, login);
@@ -100,7 +101,9 @@ internal static class JsonCliBackend
                     yield return new BackendEvidence.ProtocolError("session_expired");
                     yield break;
                 }
-                yield return new BackendEvidence.AgentError(name + "_error", stderr.Length > 0 ? stderr : $"{name} exited with code {process.ExitCode}");
+                // The CLI's own error first: stderr can hold an unrelated warning.
+                yield return new BackendEvidence.AgentError(name + "_error",
+                    !string.IsNullOrWhiteSpace(reported) ? reported : !string.IsNullOrWhiteSpace(stderr) ? stderr : "");
                 yield break;
             }
             if (oversized)
@@ -158,11 +161,11 @@ internal static class JsonCliBackend
             }
             if (root.TryGetProperty("is_error", out var error) && error.ValueKind == JsonValueKind.True)
             {
-                return [new BackendEvidence.AgentError("agent_error", root.TryGetProperty("result", out var detail) ? detail.ToString() : "Agent reported an error")];
+                return [new BackendEvidence.AgentError("agent_error", root.TryGetProperty("result", out var detail) ? detail.ToString() : "")];
             }
             if (root.TryGetProperty("subtype", out var subtype) && subtype.ValueKind == JsonValueKind.String && subtype.GetString() != "success")
             {
-                return [new BackendEvidence.AgentError("agent_error", subtype.GetString() ?? "Agent reported an error")];
+                return [new BackendEvidence.AgentError("agent_error", subtype.GetString()!)];
             }
             if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.String || string.IsNullOrEmpty(session))
             {

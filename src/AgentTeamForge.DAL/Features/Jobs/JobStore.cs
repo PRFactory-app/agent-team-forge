@@ -1411,7 +1411,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
             return true;
         }
         var updated = Execute(connection, tx, """
-            UPDATE jobs SET status='failed', session_fenced=0, reason_code='daemon_restart_agent_gone', updated_at=$now
+            UPDATE jobs SET status='failed', session_fenced=0, reason_code='daemon_restart_agent_gone', result_text=NULL, updated_at=$now
             WHERE job_id=$id AND status='needs_reconciliation' AND (reason_code='daemon_restart_uncertain' OR $pending=1)
             """, ("$id", jobId), ("$now", Now()), ("$pending", pending ? 1 : 0));
         if (updated != 1) { return false; }

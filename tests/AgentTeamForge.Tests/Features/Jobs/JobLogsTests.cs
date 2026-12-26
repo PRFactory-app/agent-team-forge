@@ -9,6 +9,44 @@ namespace AgentTeamForge.Tests.Features.Jobs;
 
 public sealed class JobLogsTests
 {
+    [Fact]
+    public void Only_the_codex_failure_event_is_cleaned()
+    {
+        using var state = new TempStateDir();
+        var logs = new JobLogs(state.Path);
+        const string warning = "warning: https://example.test/v1?sig=abc123xyz failed";
+        const string ordinary = """{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"Bearer abc123xyz","status":"error"}, "key":"error"}""";
+        string[] failures =
+        [
+            """{"type":"error","message":"Rejected Bearer abc123xyz"}""",
+            """{"type":"turn.failed","error":{"message":"Rejected Bearer abc123xyz"}}""",
+            """{"type":"turn.failed","error":"Rejected Bearer abc123xyz"}""",
+        ];
+        string Body(string jobId, string backend)
+        {
+            var write = logs.BeginRun(jobId, "run", backend);
+            void Line(string stream, string line)
+            {
+                var bytes = Encoding.UTF8.GetBytes(line + "\n");
+                for (var i = 0; i < bytes.Length; i += 7) { write(stream, bytes.AsMemory(i, Math.Min(7, bytes.Length - i))); }
+            }
+            Line("stderr", warning);
+            Line("stdout", ordinary);
+            foreach (var failure in failures) { Line("stdout", failure); }
+            var text = logs.Read(jobId).Text;
+            return text[(text.IndexOf("===\n", StringComparison.Ordinal) + 4)..];
+        }
+
+        var codex = Body("codex-job", "codex").Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l is not ("[stdout]" or "[stderr]")).ToArray();
+
+        Assert.Equal([warning, ordinary,
+            """{"type":"error","message":"Rejected Bearer [redacted]"}""",
+            """{"type":"turn.failed","error":{"message":"Rejected Bearer [redacted]"}}""",
+            """{"type":"turn.failed","error":"Rejected Bearer [redacted]"}"""], codex);
+        var claude = Body("claude-job", "claude");
+        Assert.All([warning, ordinary, .. failures], line => Assert.Contains(line + "\n", claude, StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(7)]

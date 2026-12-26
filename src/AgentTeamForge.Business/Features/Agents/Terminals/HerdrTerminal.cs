@@ -802,7 +802,7 @@ public sealed class HerdrTerminal
         catch (JsonException)
         {
         }
-        var err = r.Stderr.Trim();
+        var err = FailureText.Clean(r.Stderr.Trim());
         return err.Length > 300 ? err[..300] : err;
     }
 

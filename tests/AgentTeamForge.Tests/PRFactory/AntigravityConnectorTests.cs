@@ -91,9 +91,9 @@ public sealed class AntigravityConnectorTests : IDisposable
 
     // T20
     [Theory]
-    [InlineData("pi", PRFactoryAgentType.PiAgent, true)]
-    [InlineData("claude", PRFactoryAgentType.ClaudeCode, false)]
-    public async Task Agent_api_error_text_is_shown_on_the_step_for_pi_only(string backend, PRFactoryAgentType agent, bool shown)
+    [InlineData("pi", PRFactoryAgentType.PiAgent)]
+    [InlineData("claude", PRFactoryAgentType.ClaudeCode)]
+    public async Task Agent_api_error_text_is_shown_on_the_step_for_pi_and_claude(string backend, PRFactoryAgentType agent)
     {
         if (OperatingSystem.IsWindows()) { return; }
         var item = Item(PRFactoryEffort.High);
@@ -116,7 +116,7 @@ public sealed class AntigravityConnectorTests : IDisposable
 
         var error = System.Text.Json.JsonElement.Parse(Assert.Single(h.Server.Failures)).GetProperty("errorMessage").GetString()!;
         Assert.Contains("agent_api_error", error, StringComparison.Ordinal);
-        Assert.Equal(shown, error.Contains("model rejected", StringComparison.Ordinal));
+        Assert.Contains("model rejected", error, StringComparison.Ordinal);
         Assert.DoesNotContain("fake-token", error, StringComparison.Ordinal);
         Assert.Empty(h.Server.Completions);
     }

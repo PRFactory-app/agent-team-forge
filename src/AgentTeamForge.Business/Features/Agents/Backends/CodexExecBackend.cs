@@ -137,11 +137,12 @@ public sealed class CodexExecBackend(string executable = "codex") : IJobBackend
 
                 foreach (var evidence in parser.Parse(line))
                 {
-                    if (evidence is BackendEvidence.ProtocolError or BackendEvidence.AgentError { Code: BackendLoginErrors.Code })
+                    if (evidence is BackendEvidence.ProtocolError
+                        || evidence is BackendEvidence.AgentError { Code: not "agent_rate_limited" })
                     {
-                        // A signed-out codex keeps retrying the 401; the turn is already lost.
+                        // The turn is already lost, and a signed-out codex keeps retrying the 401.
                         TerminateOwnedChild();
-                        if (evidence is BackendEvidence.AgentError login)
+                        if (evidence is BackendEvidence.AgentError { Code: BackendLoginErrors.Code } login)
                         {
                             BackendLoginErrors.Report(output, login);
                         }
@@ -299,14 +300,16 @@ public sealed class CodexExecBackend(string executable = "codex") : IJobBackend
 /// <summary>
 /// Maps <c>codex exec --json</c> events to evidence: thread.started → Ack +
 /// Session; the last agent_message item is the turn result, emitted on
-/// turn.completed; turn.failed is fatal; a stream error without a completed
-/// turn is fatal at end of output, and a 401 with no credential at all is fatal
-/// at once. Unknown events are ignored.
+/// turn.completed; turn.failed is an agent error with its message; a stream error
+/// without a completed turn is an agent error with the last message at end of
+/// output, and a 401 with no credential at all is fatal at once. Unknown events
+/// are ignored.
 /// </summary>
 internal sealed class CodexEventParser(string correlation)
 {
     string? _lastMessage;
     string? _error;
+    bool _errorSeen;
     bool _completed;
     bool _skippedLine;
 
@@ -354,14 +357,16 @@ internal sealed class CodexEventParser(string correlation)
                     return [new BackendEvidence.Result(correlation, output.Length > CodexExecBackend.MaxResultChars ? output[..CodexExecBackend.MaxResultChars] : output)];
                 case "turn.failed":
                     _completed = true;
-                    var failure = root.TryGetProperty("error", out var turnError) ? String(turnError, "message") : null;
+                    var failure = root.TryGetProperty("error", out var turnError) && turnError.ValueKind == JsonValueKind.Object
+                        ? String(turnError, "message") : null;
                     if (AccountLimitDetector.Inspect("codex", "default", "cli_nonzero_exit", failure, DateTimeOffset.UtcNow) is not null)
                     {
                         return [new BackendEvidence.AgentError("agent_rate_limited", failure!)];
                     }
-                    return [BackendLoginErrors.Inspect("codex", failure) ?? (BackendEvidence)new BackendEvidence.ProtocolError("codex_turn_failed")];
+                    return [BackendLoginErrors.Inspect("codex", failure) ?? new BackendEvidence.AgentError("codex_turn_failed", failure ?? "")];
                 case "error":
-                    _error = String(root, "message") ?? "error";
+                    _errorSeen = true;
+                    _error = String(root, "message");
                     if (!_completed && BackendLoginErrors.IsCodexMissingCredential(_error))
                     {
                         _completed = true;
@@ -375,10 +380,10 @@ internal sealed class CodexEventParser(string correlation)
     }
 
     /// <summary>At end of output: a stream error that never reached a completed turn is fatal.</summary>
-    public BackendEvidence? Finish() => !_completed && _error is not null
+    public BackendEvidence? Finish() => !_completed && _errorSeen
         ? AccountLimitDetector.Inspect("codex", "default", "cli_nonzero_exit", _error, DateTimeOffset.UtcNow) is not null
-            ? new BackendEvidence.AgentError("agent_rate_limited", _error)
-            : BackendLoginErrors.Inspect("codex", _error) ?? (BackendEvidence)new BackendEvidence.ProtocolError("codex_error")
+            ? new BackendEvidence.AgentError("agent_rate_limited", _error!)
+            : BackendLoginErrors.Inspect("codex", _error) ?? new BackendEvidence.AgentError("codex_error", _error ?? "")
         : null;
 
     static string? String(JsonElement element, string name) =>

@@ -178,7 +178,10 @@ public sealed class JobLogs(string stateDirectory, Action<string>? diagnostic = 
                     }
                     else
                     {
-                        TryAppendLocked(jobId, line.GetBuffer().AsSpan(0, (int)line.Length));
+                        var captured = line.GetBuffer().AsSpan(0, (int)line.Length);
+                        // Cleaned when written, not when sent: a page of the stream can divide a credential.
+                        TryAppendLocked(jobId, backend == "codex" && stream == "stdout"
+                            ? FailureText.CleanCodexFailure(captured.ToArray()) : captured);
                         TryAppendLocked(jobId, "\n"u8);
                     }
                     line.SetLength(0);

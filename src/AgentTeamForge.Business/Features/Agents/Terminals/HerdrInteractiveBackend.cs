@@ -620,7 +620,8 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                         }
                         if (output.Completed || apiError.TurnEnded || DateTimeOffset.UtcNow - _apiErrorSince >= apiError.QuietWindow)
                         {
-                            yield return new BackendEvidence.AgentError(apiError.Code, apiError.Message, output.Completed || apiError.TurnEnded);
+                            yield return new BackendEvidence.AgentError(apiError.Code, apiError.Message, output.Completed || apiError.TurnEnded,
+                                apiError.LimitText);
                             yield break;
                         }
                     }
@@ -899,7 +900,7 @@ internal sealed record InteractiveTranscript(string SessionId, string? Message, 
 /// (e.g. seconds after "Connection lost mid-response"), so ordinary API errors settle only once
 /// the turn has ended or the transcript stays quiet. Rate limits keep the live TUI under observation.
 /// </summary>
-internal sealed record InteractiveApiError(string Code, string Message, bool TurnEnded = false)
+internal sealed record InteractiveApiError(string Code, string Message, bool TurnEnded = false, string? LimitText = null)
 {
     public TimeSpan QuietWindow => TurnEnded || Code == "agent_login_required" ? TimeSpan.FromSeconds(1) : TimeSpan.FromSeconds(30);
 }

@@ -396,6 +396,10 @@ accepts `--worktree`; follow-ups reuse the parent's worktree.
 | `cancelled` | Stopped, timed out, expired in the queue or interrupted (see `reason_code`) |
 | `needs_reconciliation` | ATF cannot prove whether the prompt ran or how it ended |
 
+A headless Codex turn that Codex reports as failed ends as `failed`, with
+Codex's message if it gave one: `codex_turn_failed` for a failed turn, or
+`codex_error` for an error without a completed turn.
+
 A headless agent whose CLI reports that it is signed out (Claude, Codex, Pi,
 Droid, Cursor or Antigravity) fails with `agent_login_required`; the job's details and
 latest activity name the command that logs it in. Interactive agents report it
