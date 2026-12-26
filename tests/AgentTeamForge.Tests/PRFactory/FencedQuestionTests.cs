@@ -2,7 +2,6 @@ using System.Net;
 using System.Text.Json;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
-using AgentTeamForge.Host.Hosting;
 using AgentTeamForge.Tests.Support;
 using Microsoft.Data.Sqlite;
 
@@ -451,11 +450,7 @@ public sealed class FencedQuestionTests
         }
 
         /// <summary>The lines that <c>atf prfactory status</c> prints.</summary>
-        public string[] StatusLines()
-        {
-            PRFactoryConnection.PublishJoinTickets(StateDirectory.Open(status.Path), H.Teams, ChainServer.Url, "fake-token");
-            return JsonSerializer.Deserialize(File.ReadAllText(status.File("prfactory-joins.json")), PRFactorySettingsJson.Default.StringArray)!;
-        }
+        public string[] StatusLines() => PRFactoryConnection.FenceLines(H.Teams, ChainServer.Url, "fake-token");
 
         public void AssertStatusNamesFence()
         {

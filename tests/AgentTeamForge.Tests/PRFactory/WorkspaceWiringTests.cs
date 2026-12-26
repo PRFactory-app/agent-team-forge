@@ -45,7 +45,10 @@ public sealed class WorkspaceWiringTests
         await h.TickAsync();
 
         Assert.Null(h.Workspaces.Get($"{ChainServer.Url}|{h.Server.Item.Id:D}"));
-        Assert.Contains("not on remote branch implementation", Assert.Single(h.Server.Failures));
+        var failure = JsonElement.Parse(Assert.Single(h.Server.Failures)).GetProperty("errorMessage").GetString();
+        Assert.Contains("git fetch failed", failure);
+        Assert.Contains(unpublished, failure);
+        Assert.DoesNotContain("not on remote branch", failure);
     }
 
     [Fact]

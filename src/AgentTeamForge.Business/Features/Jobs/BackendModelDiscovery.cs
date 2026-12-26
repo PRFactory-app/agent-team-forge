@@ -175,16 +175,13 @@ public sealed class BackendModelDiscovery
             IReadOnlyCollection<string> models;
             if (backend == "pi")
             {
-                if (output.TrimStart().StartsWith("No models available", StringComparison.Ordinal))
+                if (ParsePi(output) is not { } listed)
                 {
-                    return Unreadable(backend, UnreadableModelCollection.NoModels, "", error);
+                    piFailure = "Pi answered, but ATF could not read its model list.";
+                    return Unreadable(backend, UnreadableModelCollection.Unreadable, "",
+                        string.IsNullOrWhiteSpace(error) ? output : error);
                 }
-
-                // provider/model, so the same model id from two providers stays distinct and launches as listed.
-                models = [.. output.Split('\n').Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-                    .Where(parts => parts.Length > 1 && parts[0] is not ("provider" or "No") && parts[1] != "model")
-                    .Select(parts => parts[0] + "/" + parts[1])];
-                if (models.Count == 0) { piFailure = "Pi answered, but ATF could not read its model list."; }
+                models = listed;
             }
             else if (backend == "cursor")
             {
@@ -296,6 +293,23 @@ public sealed class BackendModelDiscovery
             catch (Exception killError) when (killError is not OutOfMemoryException) { }
             throw;
         }
+    }
+
+    /// <summary>
+    /// The rows under the table header of <c>pi --list-models</c>, or null when the output is neither that table
+    /// nor one of Pi's empty answers. Without the header, any two words would read as a model.
+    /// </summary>
+    static string[]? ParsePi(string output)
+    {
+        string[][] lines = [.. output.Split('\n').Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+            .Where(parts => parts.Length > 0)];
+        var header = Array.FindIndex(lines, parts => parts is ["provider", "model", ..]);
+        if (header < 0)
+        {
+            return lines is [] or [["No", "models", ..], ..] ? [] : null;
+        }
+        // provider/model, so the same model id from two providers stays distinct and launches as listed.
+        return [.. lines.Skip(header + 1).Where(parts => parts.Length > 1).Select(parts => parts[0] + "/" + parts[1])];
     }
 
     /// <summary>Listed API models from <c>codex debug models</c>, with each model's reasoning levels when it reports them.</summary>

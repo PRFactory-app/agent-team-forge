@@ -5,6 +5,7 @@ using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Text;
 using AgentTeamForge.Business.Features.Agents.Backends;
+using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Files;
 
 namespace AgentTeamForge.Business.Features.Agents.Terminals;
@@ -320,6 +321,13 @@ internal sealed class WtTabControl : IWtTabControl
                 .Replace("__START_ERROR__", Quote(Path.ChangeExtension(sidecar, ".start-error")), StringComparison.Ordinal),
             "exit 0"
         };
+        if (launch.LongPaths)
+        {
+            // Same rule as GitLongPaths.Apply: keep an existing value, and the entry is the last one.
+            const string variable = "$env:" + GitLongPaths.Variable;
+            lines.Insert(lines.FindIndex(line => line.StartsWith("Set-Location ", StringComparison.Ordinal)) + 1,
+                $"if (-not \"{variable}\".EndsWith({Quote(GitLongPaths.Entry)})) {{ {variable} = (\"{variable} \" + {Quote(GitLongPaths.Entry)}).Trim() }}");
+        }
         if (launch.Sandbox is not null)
         {
             lines.Insert(2, SandboxEnvironment.PowerShellPrologue());

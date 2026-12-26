@@ -104,8 +104,8 @@ public sealed class AccountAdmission(AccountWindowStore windows)
     public void PermitAccountRecovery(string backend, string accountKey, DateTimeOffset now) =>
         windows.PermitAccountRecovery(backend, accountKey, now);
 
-    public string? ReserveClaim(int maxAcceptedTeams, DateTimeOffset now) =>
-        windows.TryReserveTeam(maxAcceptedTeams, now, TimeSpan.FromMinutes(2));
+    public string? ReserveClaim(string server, int maxAcceptedTeams, DateTimeOffset now) =>
+        windows.TryReserveTeam(server, maxAcceptedTeams, now, TimeSpan.FromMinutes(2));
 
     public void ReleaseClaim(string token) => windows.ReleaseTeamReservation(token);
 }

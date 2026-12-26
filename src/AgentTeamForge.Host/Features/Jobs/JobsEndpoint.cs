@@ -21,7 +21,8 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
     Func<string?, string?, string?, HumanInputRequestResult>? humanInput = null, ExternalMemberStore? externalMembers = null,
     GetJob? connectorGet = null, Func<string, string, AttemptClaim?>? takeNativeClaude = null,
     RemoveWorktree? removeWorktree = null, WorktreeCleanup? worktreeCleanup = null, Func<string?, string?, string, bool?>? agentLive = null, InteractiveRetentionConfiguration? retentionSettings = null, Action<string, string>? releaseNativeTurn = null, AgentTeamForge.Business.Features.Usage.SessionTokenUsage? usage = null,
-    StopIdleAgents? stopIdle = null, ArchiveJobs? archive = null, SandboxConfiguration? sandboxSettings = null)
+    StopIdleAgents? stopIdle = null, ArchiveJobs? archive = null, SandboxConfiguration? sandboxSettings = null,
+    Func<IReadOnlyList<string>>? prfactoryFences = null)
 {
     JobResult ReadJob(IpcRequest request)
     {
@@ -233,6 +234,9 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
         }
         switch (request.Op)
         {
+            case IpcProtocol.PRFactoryFences:
+                return prfactoryFences is null ? new IpcResponse(false, JobErrors.InvalidRequest)
+                    : new IpcResponse(true, Outcome: "prfactory_fences") { Fences = prfactoryFences() };
             case IpcProtocol.JobCapabilities:
                 _ = modelDiscovery?.Warm(configuredBackends ?? []);
                 var installed = BackendAvailability.ReadInstalled(configuredBackends ?? []);
