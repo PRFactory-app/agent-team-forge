@@ -24,7 +24,7 @@ public sealed partial class PRFactoryWorkItems(
     PRFactoryPullRequests? pullRequests = null, Func<JobRecord, bool>? reconcileIdleInteractive = null,
     Func<JobRecord, TokenUsage?>? sessionUsage = null, Func<string, string?>? sandboxDowngrade = null,
     Func<string, JobResult>? cancelAndClose = null, TimeProvider? clock = null,
-    Func<string, JobResult>? interruptJob = null, Func<JobRecord, string?>? interruptBlock = null)
+    Func<string, JobResult>? interruptJob = null, Func<JobRecord, string?>? interruptBlock = null, DurabilityCheckpoints? checkpoints = null)
 {
     readonly TimeProvider clock = clock ?? TimeProvider.System;
 
@@ -138,7 +138,8 @@ public sealed partial class PRFactoryWorkItems(
             {
                 continue;
             }
-            if (accounts is not null && BlockedBackend(item) is { } blocked)
+            // A publish retry starts no agent, so a usage limit of its backend does not apply.
+            if (accounts is not null && !IsPublishRetry(item) && BlockedBackend(item) is { } blocked)
             {
                 log?.Invoke($"PRFactory work item {item.Id:D} not claimed: {blocked} default account is blocked by a usage limit");
                 continue;
@@ -523,6 +524,11 @@ public sealed partial class PRFactoryWorkItems(
             await FinishAsync(team, item, false, "repository has no approved local mapping", null, ct);
             return;
         }
+        if (IsPublishRetry(item))
+        {
+            await FinishAsync(team, item, true, "", null, ct);
+            return;
+        }
         var plan = item.TeamPlan;
         var members = (plan?.Members ?? []).Where(m => !m.IsLead).OrderBy(m => m.Order).ToArray();
         // A repo's external mapping applies only to members this item's recipe declares.
@@ -590,6 +596,12 @@ public sealed partial class PRFactoryWorkItems(
             catch (InvalidOperationException ex)
             {
                 // Identity mismatch, missing continuation SHA or an unreachable branch: fail visibly, keep files.
+                if (!multiRepo && await FinishedButRedirectedAsync(item, managedMembers.Length))
+                {
+                    // Publication records the finished commit and then refuses the remote, so a Retry can publish it.
+                    await FinishAsync(team, item, true, "", repo?.Directory, ct);
+                    return;
+                }
                 await FinishAsync(team, item, false, $"workspace preparation failed: {ex.Message}", repo?.Directory, ct);
                 return;
             }
@@ -1244,6 +1256,55 @@ public sealed partial class PRFactoryWorkItems(
 
     string WorkspaceKey(Guid id) => $"{server}|{id:D}";
 
+    // Only single-repository implementation work publishes an earlier commit; everything else starts as usual.
+    bool IsPublishRetry(PRFactoryWorkItem item) => item is { PublishFromWorkItemId: { } source, RepositoryId: not null, Type: "Implementation", ReadOnly: false }
+        && source != Guid.Empty && source != item.Id && publications is not null && workspaceRoot is not null
+        && !PRFactoryRepositorySet.HasSecondaries(item);
+
+    // True only when the work is complete and origin is gone or names another remote, so publication must fail.
+    async Task<bool> FinishedButRedirectedAsync(PRFactoryWorkItem item, int managedMembers)
+    {
+        var jobs = teams.ManagedMembers(server, item.Id).GroupBy(m => m.Member).Select(g => getJob(g.Last().JobId)).ToArray();
+        if (jobs.Length != managedMembers + 1 || jobs.Any(j => j?.Status != JobStatus.Completed)
+            || managedMembers > 0 && teams.MemberJob(server, item.Id, "lead", FinalizeTurn) is null
+            || workspaces?.Get(WorkspaceKey(item.Id)) is not { RepositoryPath: { } repository, Remote: { } remote, ReadOnly: false })
+        {
+            return false;
+        }
+        try { return await TeamWorkspace.OriginAsync(repository) != remote; }
+        catch (InvalidOperationException) { return true; } // No origin. Publication makes the same branch and cleanliness checks.
+    }
+
+    PublicationReceipt? PublicationOf(Guid workItemId, Guid repositoryId) => publications?.Get($"{server}|{workItemId:D}|{repositoryId:D}");
+
+    /// <summary>Pushes the commit that the source work item froze. A null receipt means that the commit is provably gone.</summary>
+    async Task<(PublicationReceipt? Receipt, string? Lead)> PublishRetainedAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item,
+        string repository, CancellationToken ct)
+    {
+        var repositoryId = item.RepositoryId!.Value;
+        // The own row exists after a restart; its checkout and frozen head stay authoritative.
+        var row = (PublicationOf(item.Id, repositoryId) ?? PublicationOf(item.PublishFromWorkItemId!.Value, repositoryId))?.Intent;
+        if (row is null) { return (null, null); }
+        if (!Directory.Exists(workspaceRoot))
+        {
+            throw new InvalidOperationException($"Workspace root {workspaceRoot} is not available.");
+        }
+        if (!await RetainedCommit.ExistsAsync(repository, row.HeadSha, ct)) { return (null, null); }
+        var lead = "";
+        await Guard(item.Id, async () => lead = await RetainedCommit.CheckoutAsync(repository, row.LeadPath,
+            Path.Combine(workspaceRoot!, $"publish-{item.Id:D}", "lead"), $"atf/publish/{item.Id:N}", row.HeadSha, ct), ct);
+        var request = new PublicationRequest($"{server}|{item.Id:D}|{repositoryId:D}", server, item.Id, item.LeaseToken ?? Guid.Empty,
+            team.MachineId?.ToString("D") ?? "legacy", team.AtfJobId ?? "legacy", repositoryId.ToString("D"), WorkspaceKey(item.Id),
+            lead, row.Remote, row.InternalBranch, row.PublishBranch, row.BaseSha, item.Type!,
+            ProjectInit: string.Equals(item.TicketSource, "ProjectInit", StringComparison.OrdinalIgnoreCase));
+        using var publisher = new BranchPublisher(publications!, async (id, effect, token) =>
+        {
+            if (authority is null) { await effect(); return true; }
+            return await authority.RunAsync(id, effect, token) ? true : throw new PRFactoryFencedException(id);
+        }, checkpoints);
+        return (await publisher.PublishRetainedAsync(request, row.HeadSha, ct), lead);
+    }
+
     /// <summary>False when the phase publishes no branch: nothing to hand over, the caller proceeds normally.</summary>
     async Task<bool> HandleHandoverAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item,
         WorkspaceSnapshot? workspace, PRFactoryHandoverRequest request, CancellationToken ct)
@@ -1635,19 +1696,41 @@ public sealed partial class PRFactoryWorkItems(
     async Task FinishAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item, bool success, string error,
         string? cwd, CancellationToken ct, string? result = null, bool retryable = false)
     {
-        var leadId = teams.ManagedMembers(server, item.Id).LastOrDefault(m => m.Member == "lead")?.JobId;
+        var retry = IsPublishRetry(item);
+        // A publish retry has no agent: the result text and the documents are those of the source item's lead.
+        var leadId = teams.ManagedMembers(server, retry ? item.PublishFromWorkItemId!.Value : item.Id)
+            .LastOrDefault(m => m.Member == "lead")?.JobId;
         var job = leadId is null ? null : getJob(leadId);
+        if (retry) { result = job?.ResultText; }
         cwd = job is null ? cwd : JobWorktree.WorkingDirectory(job) ?? cwd;
         var workspace = workspaces?.Get(WorkspaceKey(item.Id));
+        // What the source item kept when its push failed. Its checkout can have changed or be gone since then.
+        var kept = retry && publications?.Documents($"{server}|{item.PublishFromWorkItemId:D}|{item.RepositoryId:D}") is { } documents
+            ? JsonSerializer.Deserialize(documents, PRFactoryWorkItemJson.Default.PRFactoryRetainedOutput)
+            : null;
+        if (kept is not null) { result = kept.ResultText; }
         PublicationReceipt? receipt = null;
         List<PRFactoryRepositoryFreshnessRequest>? repositoryResults = null;
+        var failureKind = "";
+        string? retainedLead = null;
         if (success && teams.ArtefactDelivery(server, item.Id)?.Failure is null)
         {
             // Push the frozen lead head and verify the remote before any artefact upload or completion;
             // a retry after a lost response re-verifies the same intent instead of producing another commit.
             try
             {
-                if (repositorySets?.Get(WorkspaceKey(item.Id)) is { } set)
+                if (retry)
+                {
+                    (receipt, var lead) = await PublishRetainedAsync(team, item,
+                        repositories.Single(r => r.Id == item.RepositoryId).Directory, ct);
+                    if (receipt is null)
+                    {
+                        (success, error, failureKind) = (false, "The finished commit of the earlier work item was not found on this machine.", MissingWorkFailure);
+                    }
+                    cwd = lead ?? cwd;
+                    retainedLead = lead;
+                }
+                else if (repositorySets?.Get(WorkspaceKey(item.Id)) is { } set)
                 {
                     if (!await client.SupportsMultiRepoAsync(ct))
                     {
@@ -1659,7 +1742,17 @@ public sealed partial class PRFactoryWorkItems(
             }
             catch (InvalidOperationException ex)
             {
-                (success, error) = (false, $"Publication of {workspace?.PublishBranch} failed: {ex.Message} Local output retained in {workspace?.LeadPath}");
+                var row = item.RepositoryId is { } repositoryId ? PublicationOf(item.Id, repositoryId) : null;
+                var unverified = row is { VerifiedAt: null };
+                (success, error) = (false, $"Publication of {workspace?.PublishBranch ?? row?.Intent.PublishBranch} failed: {ex.Message}"
+                    + (unverified ? $" Finished commit {row!.Intent.HeadSha}." : "")
+                    + $" Local output retained in {workspace?.LeadPath ?? row?.Intent.LeadPath}");
+                // The row exists only for a clean, committed branch. PRFactory already knows the source of a publish retry.
+                if (unverified && !retry && item.Type == "Implementation" && repositorySets?.Get(WorkspaceKey(item.Id)) is null)
+                {
+                    failureKind = PublicationFailure;
+                    await KeepOutputAsync(item, row!.Intent.PublicationId, cwd, job?.ResultText, ct);
+                }
             }
         }
         var delivery = teams.ArtefactDelivery(server, item.Id);
@@ -1678,7 +1771,7 @@ public sealed partial class PRFactoryWorkItems(
                         ? planSet.Members.Select(entry => (Guid.Parse(entry.Id), entry.Name,
                             workspaces!.Get(entry.WorkspaceKey)!.LeadPath,
                             workspaces.Get(entry.WorkspaceKey)!.BaseSha, workspaces.Get(entry.WorkspaceKey)!.BaseBranch)).ToArray() : null;
-                    var artefacts = await PRFactoryArtefacts.CollectAsync(item,
+                    var artefacts = kept?.Artefacts ?? await PRFactoryArtefacts.CollectAsync(item,
                         cwd ?? throw new InvalidDataException("Missing lead worktree"), job?.ResultText, ct, planRepositories,
                         workspace?.BaseSha, workspace?.BaseBranch);
                     payload = JsonSerializer.Serialize(new PRFactoryArtefactRequest(artefacts, item.LeaseToken), PRFactoryWorkItemJson.Default.PRFactoryArtefactRequest);
@@ -1690,13 +1783,15 @@ public sealed partial class PRFactoryWorkItems(
                 }
             }
             // The retry decision is frozen with the failure, so a replay after a lost response reports the same one.
-            teams.FreezeArtefacts(server, item.Id, payload, success ? null : retryable ? RetryableFailure + error : error);
+            teams.FreezeArtefacts(server, item.Id, payload, success ? null : (retryable ? RetryableFailure : failureKind) + error);
             delivery = teams.ArtefactDelivery(server, item.Id)!;
         }
         if (delivery.Failure is { } failure)
         {
             retryable = failure.StartsWith(RetryableFailure, StringComparison.Ordinal);
-            (success, error) = (false, retryable ? failure[RetryableFailure.Length..] : failure);
+            failureKind = failure.StartsWith(PublicationFailure, StringComparison.Ordinal) ? PublicationFailure
+                : failure.StartsWith(MissingWorkFailure, StringComparison.Ordinal) ? MissingWorkFailure : "";
+            (success, error) = (false, failure[(retryable ? RetryableFailure : failureKind).Length..]);
         }
         if (success && !team.Uploaded)
         {
@@ -1724,8 +1819,14 @@ public sealed partial class PRFactoryWorkItems(
                 var pending = pendingBlobs;
                 if (pending is null)
                 {
+                    // A recovered checkout lacks the untracked attachments, so it cannot replace files that were not kept.
+                    if (kept?.AttachmentError is { } lost && retainedLead != PublicationOf(item.PublishFromWorkItemId!.Value,
+                        item.RepositoryId!.Value)?.Intent.LeadPath)
+                    {
+                        throw new InvalidDataException(lost);
+                    }
                     var uploads = await PRFactoryAttachments.CollectAsync(team, item,
-                        cwd ?? throw new InvalidDataException("Missing attachment workspace"), receipt, ct);
+                        cwd ?? throw new InvalidDataException("Missing attachment workspace"), receipt, ct, kept?.Attachments);
                     teams.FreezeAttachments(server, item.Id, uploads);
                     pending = teams.PendingAttachments(server, item.Id)!;
                 }
@@ -1759,7 +1860,7 @@ public sealed partial class PRFactoryWorkItems(
             var (branch, commit) = receipt is not null ? (receipt.Intent.PublishBranch, receipt.Intent.HeadSha)
                 : item.RepositoryId is null || workspace is not null || item.ReadOnly || cwd is null ? (null, null) : (JobWorktree.Branch(cwd), JobWorktree.Head(cwd));
             var publication = receipt is null ? null : new PRFactoryRemotePublication(true, branch!, commit!, true);
-            var usage = sessionUsage is null ? null
+            var usage = sessionUsage is null || retry ? null
                 : UsageFor(item, job, teams.MemberJobs(server, item.Id).Select(getJob).OfType<JobRecord>(), sessionUsage,
                     hasExternalMembers: teams.ExternalMembers(server, item.Id).Count > 0);
             string? cleanupWip = null;
@@ -1782,12 +1883,61 @@ public sealed partial class PRFactoryWorkItems(
         {
             // A restart that killed the agent again after its one revive is not the work's fault: PRFactory retries it with the current mode.
             var rateLimited = error.StartsWith("agent_rate_limited", StringComparison.Ordinal);
-            await Guard(item.Id, () => client.FailAsync(item.Id, item.LeaseToken, error, ct,
-                rateLimited || retryable, rateLimited ? RateLimitDetails(error) : ""), ct);
+            var details = rateLimited ? RateLimitDetails(error)
+                : failureKind == MissingWorkFailure ? "{\"kind\":\"finished-work-missing\"}"
+                : failureKind == PublicationFailure && workspace is { BaseBranch: { } baseBranch, BaseSha: { } baseSha }
+                    ? PublicationDetails(baseBranch, baseSha) : "";
+            await Guard(item.Id, () => client.FailAsync(item.Id, item.LeaseToken, error, ct, rateLimited || retryable, details), ct);
             StopManagedJobs(item.Id);
             FinishTeam(item.Id, error.StartsWith("multi-repository", StringComparison.Ordinal) ? "refused" : "failed");
             await Observe(item.Id, "completed", "failure_reported", ct);
         }
+    }
+
+    /// <summary>Saves the documents of a finished commit whose push failed, so a Retry uploads what the agent left.</summary>
+    async Task KeepOutputAsync(PRFactoryWorkItem item, string publicationId, string? cwd, string? result, CancellationToken ct)
+    {
+        if (cwd is null) { return; }
+        try
+        {
+            var artefacts = await PRFactoryArtefacts.CollectAsync(item, cwd, result, ct);
+            List<PRFactoryAttachmentFile>? attachments = null;
+            string? attachmentError = null;
+            try
+            {
+                attachments = await PRFactoryAttachments.ReadFilesAsync(item, cwd, 0, ct);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+            {
+                attachmentError = ex.Message;
+                log?.Invoke($"PRFactory work item {item.Id:D} attachments not kept for Retry: {ex.Message}");
+            }
+            var output = new PRFactoryRetainedOutput(result, artefacts, attachments, attachmentError);
+            publications!.SaveDocuments(publicationId, JsonSerializer.Serialize(output, PRFactoryWorkItemJson.Default.PRFactoryRetainedOutput));
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+        {
+            // The push failure stays the reported one. The Retry then reads the checkout and reports what is wrong there.
+            log?.Invoke($"PRFactory work item {item.Id:D} documents not kept for Retry: {ex.Message}");
+        }
+    }
+
+    // Mark a frozen failure with the kind of its details; stripped before the failure is reported.
+    const string PublicationFailure = "publication-failed:";
+    const string MissingWorkFailure = "finished-work-missing:";
+
+    static string PublicationDetails(string baseBranch, string baseSha)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("kind", "publication-failed");
+            writer.WriteString("baseBranch", baseBranch);
+            writer.WriteString("baseSha", baseSha);
+            writer.WriteEndObject();
+        }
+        return System.Text.Encoding.UTF8.GetString(stream.ToArray());
     }
 
     /// <summary>Best-effort: the ticket already completed, so a failed delete is logged and never fails the item.</summary>

@@ -101,6 +101,7 @@ sealed class ChainHarness : IDisposable
             || status == JobStatus.NeedsReconciliation && Reconcile != ReconcileStop.Refused);
     public string? MappingBaseBranch { get; set; }
     public AccountAdmission? Accounts { get; set; }
+    public DurabilityCheckpoints? Checkpoints { get; set; }
     public string[]? ExternalMembers { get; set; }
     public bool AllowRepoLess { get; set; }
     public AgentTeamForge.Business.Features.External.ExternalTeam External => new(
@@ -139,7 +140,7 @@ sealed class ChainHarness : IDisposable
         handovers: baseWip ? new PRFactoryHandoverStore(Database) : null,
         repositorySets: SecondaryId is null ? null : new PRFactoryRepositorySet(new PRFactoryRepositorySetStore(Database),
             new PRFactoryWorkspace(Workspaces), new PRFactoryWorkspaceStore(Database), new PRFactoryHandoverStore(Database)),
-        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, clock: clock);
+        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, clock: clock, checkpoints: Checkpoints);
 
     DispatchJob? dispatcher;
     /// <summary>Only asked which turns may be interrupted; the test still plays the backend.</summary>

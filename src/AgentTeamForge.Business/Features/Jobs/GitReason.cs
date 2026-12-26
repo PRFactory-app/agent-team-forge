@@ -149,10 +149,11 @@ public static partial class GitReason
 
     // The name does not follow a path separator, so a file name in a path does not match. After a closing quote the rest of the word
     // is removed too, because the quote can be a part of the secret.
-    [GeneratedRegex(@"(?<![\\/.\w-])([\w-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|private[_-]key)[""']?[ \t]*[:=][ \t]*)(?:""[^""\r\n]*""?\S*|'[^'\r\n]*'?\S*|\S+)",
+    [GeneratedRegex(@"(?<![\\/.\w-])([\w-]*(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|private[_-]key)[""']?[ \t]*[:=][ \t]*)(?:""(?:\\.|[^""\\\r\n])*""?\S*|'(?:\\.|[^'\\\r\n])*'?\S*|\S+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NamedSecret();
 
-    [GeneratedRegex(@"gh[a-z]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_.-]{16,}|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")]
+    // GitHub, GitLab, Atlassian (Bitbucket), Azure DevOps and JWT token formats.
+    [GeneratedRegex(@"gh[a-z]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_.-]{10,}|\b(?:(?:ATBB|ATCTT3|ATATT3)[A-Za-z0-9_=-]{10,}|[A-Za-z0-9]{70,}AZDO[A-Za-z0-9]{4,}|[a-z2-7]{52})\b|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*")]
     private static partial Regex KnownToken();
 }

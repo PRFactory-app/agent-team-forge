@@ -46,6 +46,27 @@ public sealed class PRFactoryPublicationStore(JobDatabase database)
         return found;
     }
 
+    /// <summary>The documents kept for a Retry of this publication, or null.</summary>
+    public string? Documents(string id)
+    {
+        using var db = database.OpenConnection();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT documents FROM prfactory_publications WHERE publication_id=$id";
+        cmd.Parameters.AddWithValue("$id", id);
+        return cmd.ExecuteScalar() as string;
+    }
+
+    /// <summary>The first saved documents stay: a replay after a restart must not replace them.</summary>
+    public void SaveDocuments(string id, string documents)
+    {
+        using var db = database.OpenConnection();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "UPDATE prfactory_publications SET documents=COALESCE(documents,$documents) WHERE publication_id=$id";
+        cmd.Parameters.AddWithValue("$id", id);
+        cmd.Parameters.AddWithValue("$documents", documents);
+        cmd.ExecuteNonQuery();
+    }
+
     public PublicationReceipt SaveIntent(PublicationIntent intent)
     {
         using var db = database.OpenConnection();
