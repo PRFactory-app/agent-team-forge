@@ -191,10 +191,11 @@ public sealed class WorkspacePruneScenarios
 
     // T19
     [Fact]
-    public async Task Prune_shows_600_workspaces_while_the_daemon_accepts_work()
+    public async Task Prune_shows_503_workspaces_while_the_daemon_accepts_work()
     {
         using var site = await Site.Create();
-        for (var i = 0; i < 100; i++) { await site.Add(); }
+        // Few removals: each one starts many git processes. The kept workspaces are cheap and give the pages.
+        for (var i = 0; i < 3; i++) { await site.Add(); }
         var store = new PRFactoryWorkspaceStore(site.Database);
         for (var i = 0; i < 500; i++)
         {
@@ -206,6 +207,8 @@ public sealed class WorkspacePruneScenarios
         }
         await site.Rig.StartDaemonAsync();
 
+        // A removal needs the repository lock, so the pass cannot end while the test holds it.
+        using var held = WorktreeLock.Acquire(Path.Combine(site.Repo, ".git"), TestContext.Current.CancellationToken);
         var command = site.Prune();
         await Bounded.Until<IpcResponse>(async () =>
         {
@@ -215,11 +218,12 @@ public sealed class WorkspacePruneScenarios
         var job = (await site.Rig.SubmitAsync("during-prune", "hello")).Job!;
         await site.Rig.WaitForStatusAsync(job.JobId, "completed");
         Assert.Equal("running", (await site.Send(new IpcRequest { Op = "job_prune_workspaces_status", Offset = 0 })).Outcome);
+        held.Dispose();
         var (results, total, output) = await command;
 
-        Assert.Equal(600, results.Count);
-        Assert.Equal(600, results.Select(r => r.Path).Distinct().Count());
-        Assert.Equal("worktrees: removed 100, kept 500", total);
+        Assert.Equal(503, results.Count);
+        Assert.Equal(503, results.Select(r => r.Path).Distinct().Count());
+        Assert.Equal("worktrees: removed 3, kept 500", total);
         Assert.DoesNotContain("outcome_unknown", output);
     }
 
