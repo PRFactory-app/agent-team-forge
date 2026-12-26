@@ -1144,7 +1144,7 @@ public sealed class DispatchJob : IDisposable
                             End(run, error.Code == JobErrors.SessionExpired ? JobStatus.Failed : JobStatus.NeedsReconciliation, error.Code, error.Details);
                             return;
                         case BackendEvidence.AgentError error:
-                            End(run, JobStatus.Failed, error.Code, string.IsNullOrWhiteSpace(error.Details) ? null : error.Details, error.TurnEnded);
+                            End(run, JobStatus.Failed, error.Code, string.IsNullOrWhiteSpace(error.Details) ? null : FailureText.Clean(error.Details), error.TurnEnded);
                             ObserveAgentError(claim.Job.JobId, error.Code, error.LimitText ?? error.Details);
                             return;
                         case BackendEvidence.AccountLimit limit:

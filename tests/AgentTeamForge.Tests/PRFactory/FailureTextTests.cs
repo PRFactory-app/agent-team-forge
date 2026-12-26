@@ -370,6 +370,7 @@ public sealed class FailureTextTests : IDisposable
         using var h = await Run(Fails("agent_api_error", message.Replace("{sk}", key, StringComparison.Ordinal)));
 
         Assert.Equal("agent_api_error: " + expected, Text(ErrorMessage(h)));
+        Assert.Equal(expected, Job(h).ResultText);
     }
 
     // T10
