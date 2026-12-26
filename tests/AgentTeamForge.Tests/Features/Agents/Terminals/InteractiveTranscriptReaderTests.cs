@@ -379,7 +379,7 @@ public sealed class InteractiveTranscriptReaderTests
         const string end = " Authorization: Bearer abc123xyz — usage limit reached";
         const string url = "https://u:aaaaaaaaaabbbbbbbbbbcccccccccc@example.test/x";
         // The cut of the raw text is between the two halves of the password.
-        var after = new string('y', limit - end.Length - (url.Length - url.IndexOf("bbbb", StringComparison.Ordinal)) - 1) ;
+        var after = new string('y', limit - end.Length - (url.Length - url.IndexOf("bbbb", StringComparison.Ordinal)) - 1);
         var text = new string('x', 100) + " " + url + " " + after + end;
         File.WriteAllLines(file, [ClaudeUser(Marker),
             "{\"type\":\"assistant\",\"isSidechain\":false,\"sessionId\":\"claude-native\",\"isApiErrorMessage\":true,\"error\":\"server_error\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\""
