@@ -317,6 +317,11 @@ public sealed class DispatchJob : IDisposable
         if (running.Backend is BackendCatalog.Cursor or BackendCatalog.Droid) { return "unsupported"; }
         // A message handed to Codex's own queue runs while its parent turn still does.
         if (running.ParentJobId is { } parent && store.GetJob(parent)?.Status == JobStatus.Running) { return "unsupported"; }
+        // Stopping now would lose the session: the turn keeps running until it can be resumed.
+        if (_running.TryGetValue(running.JobId, out var active) && Volatile.Read(ref active.BackendRun) is { Resumable: false })
+        {
+            return "not_yet";
+        }
         var confirmed = store.GetRuns(running.JobId) is [.., { Acked: true }];
         return running.SessionId is null || Interactive(backend) && !confirmed ? "not_yet" : null;
     }
@@ -1097,11 +1102,15 @@ public sealed class DispatchJob : IDisposable
             if (recovered is null)
             {
                 TryRecord(run, backendRun.ProcessId, acked: false);
+                // Restart recovery queues a message again only if its write never started, so this record must not be lost.
+                var message = claim.Job.Options.Contains(";hold_native=1", StringComparison.Ordinal);
+                if (message) { RetryBusy(() => store.RecordPrompt(run, sent: false)); }
                 await BackendCall(async () =>
                 {
                     await backendRun.DeliverAsync(deadline.Token).WaitAsync(deadline.Token);
                     return true;
                 }, "backend_failed");
+                if (message && !backendRun.DeliveryFailed) { RetryBusy(() => store.RecordPrompt(run, sent: true)); }
             }
             var evidenceReader = await BackendCall(
                 () => Task.FromResult(backendRun.ReadEvidenceAsync(deadline.Token).GetAsyncEnumerator(deadline.Token)), "backend_failed");

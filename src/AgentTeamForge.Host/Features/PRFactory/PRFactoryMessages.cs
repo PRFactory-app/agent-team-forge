@@ -95,19 +95,31 @@ public sealed partial class PRFactoryWorkItems
         if (getJob(jobId) is not { } job) { return (PRFactoryMessageState.NotDelivered, "not_found"); }
         var run = teams.LatestRun(jobId);
         if (job.Status == JobStatus.Completed || run is { Acked: true }) { return (PRFactoryMessageState.Started, null); }
-        // A headless turn has no earlier confirmation: its end proves the delivery, unless the prompt was not written.
-        if (job.Status is JobStatus.Failed or JobStatus.NeedsReconciliation && run is { HasProcess: true }
-            && job.ReasonCode is not ("backend_delivery_failed" or "session_expired" or "backend_failed"))
+        // A headless turn has no earlier confirmation: its end proves the delivery if the prompt was written.
+        var written = job.ReasonCode is not ("backend_delivery_failed" or "session_expired" or "backend_failed");
+        if (job.Status is JobStatus.Failed or JobStatus.NeedsReconciliation && written && run is { HasProcess: true, PromptSent: true })
         {
             return (PRFactoryMessageState.Started, null);
         }
         if (job.Status == JobStatus.Running) { return (PRFactoryMessageState.Starting, null); }
+        // Unresolved: nothing proves whether the agent has the message.
+        if (written && (job.Status == JobStatus.NeedsReconciliation
+            || job is { Status: JobStatus.Failed, ReasonCode: DaemonRestartAgentGone } && run is { PromptSending: true }))
+        {
+            return (PRFactoryMessageState.Starting, null);
+        }
         if (job.Status != JobStatus.Queued) { return (PRFactoryMessageState.NotDelivered, job.ReasonCode ?? job.Status); }
 
         var parent = job.ParentJobId is { } parentId ? getJob(parentId) : null;
         var behind = parent is not null && Unended(parent.Status);
         if (behind && message.Interrupt && message.Reason == InterruptUnsupported) { return (PRFactoryMessageState.Waiting, InterruptUnsupported); }
         if (Unconfirmed()) { return (PRFactoryMessageState.Starting, "interrupt_unconfirmed"); }
+        // The running turn cannot be stopped yet, so the agent may still work on it.
+        if (late && message.Interrupt && parent is { Status: JobStatus.Running } && parent.JobId != message.InterruptedJob
+            && interruptBlock?.Invoke(parent) == "not_yet")
+        {
+            return (PRFactoryMessageState.Starting, "interrupt_unconfirmed");
+        }
         if (behind && parent!.JobId != message.InterruptedJob) { return (PRFactoryMessageState.Waiting, null); }
         return (PRFactoryMessageState.Starting, !late ? null : AccountClosed(job.Backend) ? "account_limit" : "no_capacity");
     }

@@ -17,14 +17,14 @@ public sealed class MessageInterruptTests
 {
     static CancellationToken Cancel => TestContext.Current.CancellationToken;
 
-    sealed class TestClock : TimeProvider
+    internal sealed class TestClock : TimeProvider
     {
         DateTimeOffset now = DateTimeOffset.UtcNow;
         public override DateTimeOffset GetUtcNow() => now;
         public void Advance(TimeSpan span) => now += span;
     }
 
-    sealed class Rig : IDisposable
+    internal sealed class Rig : IDisposable
     {
         public Rig(string[]? members = null, bool readOnly = true, bool capability = true, string[]? external = null,
             PRFactoryAgentType agent = PRFactoryAgentType.Codex)
@@ -59,7 +59,16 @@ public sealed class MessageInterruptTests
         public Func<FollowUpRequest, JobResult>? FollowUp { get; set; }
         public Func<string, JobResult>? Interrupt { get; set; }
 
-        public PRFactoryWorkItems Adapter() => H.Adapter(clock: Clock, followUp: FollowUp, interruptJob: Interrupt);
+        public Func<JobRecord, string?>? Block { get; set; }
+
+        public PRFactoryWorkItems Adapter() => H.Adapter(clock: Clock, followUp: FollowUp, interruptJob: Interrupt, interruptBlock: Block);
+
+        /// <summary>What the dispatcher records around the write of a message turn's prompt.</summary>
+        public void WritePrompt(RunRef run)
+        {
+            Store.RecordPrompt(run, sent: false);
+            Store.RecordPrompt(run, sent: true);
+        }
 
         public async Task Tick(int times = 1)
         {
@@ -839,6 +848,7 @@ public sealed class MessageInterruptTests
         await rig.Tick();
         var next = rig.Start();
         rig.Store.RecordBackendEvidence(next.Run, 4242, acked: false);
+        rig.WritePrompt(next.Run);
 
         await rig.Tick(2);
         Assert.Equal("starting", rig.State(m));
@@ -966,6 +976,144 @@ public sealed class MessageInterruptTests
         Assert.Empty(rig.H.Server.Failures);
         Assert.Single(rig.H.Server.Completions);
         Assert.Contains(rig.H.Logs, l => l.Contains("message event rejected", StringComparison.Ordinal));
+    }
+
+    /// <summary>The daemon stopped after it recorded the process of a message turn: restart recovery must look at the prompt.</summary>
+    static (JobRecord Job, RunRef Run) ClaimWithoutSession(Rig rig)
+    {
+        var claim = rig.Store.BeginNextAttempt()!;
+        var run = new RunRef(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation);
+        // No process has this id, so the restart can prove that the agent is gone.
+        rig.Store.RecordBackendEvidence(run, int.MaxValue, acked: false);
+        return (claim.Job, run);
+    }
+
+    [Fact]
+    public async Task Restart_before_the_prompt_write_queues_the_message_again_one_time()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "process markers are read from /proc");
+        using var rig = new Rig();
+        await rig.Working();
+        var m = rig.Send();
+        await rig.Tick();
+        var first = ClaimWithoutSession(rig);
+        rig.Store.QuarantineUncertainAttempts();
+        await rig.Tick();
+        Assert.Equal("starting", rig.State(m));
+
+        var restarted = rig.H.Database;
+        var store = new JobStore(restarted, DurabilityCheckpoints.None);
+        using var dispatcher = new DispatchJob(store, new BackendCatalog().Register(BackendCatalog.Codex,
+                () => new ScriptedBackend(r => [new BackendEvidence.Result(r.Correlation, "corrected")])),
+            new SpikeLimits(), DurabilityCheckpoints.None, new AdmissionGate(), rig.H.Logs.Add);
+        dispatcher.RestoreAfterRestart(store.RestartCandidates());
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(Cancel);
+        var loop = dispatcher.RunAsync(lifetime.Token);
+        await Bounded.Until(() => rig.Job(first.Job.JobId).Status == JobStatus.Completed, "the message turn to run again");
+        await lifetime.CancelAsync();
+        try { await loop; }
+        catch (OperationCanceledException) { }
+        await rig.Tick(2);
+
+        Assert.Equal(2, rig.Store.GetRuns(first.Job.JobId).Count);
+        Assert.Equal((true, true), (rig.H.Teams.LatestRun(first.Job.JobId)!.Value.PromptSending, rig.H.Teams.LatestRun(first.Job.JobId)!.Value.PromptSent));
+        Assert.Equal("started", rig.Events(m)[^1].State);
+    }
+
+    [Fact]
+    public async Task Second_restart_before_the_prompt_write_is_reported_as_not_delivered()
+    {
+        using var rig = new Rig();
+        await rig.Working();
+        var m = rig.Send();
+        await rig.Tick();
+        foreach (var _ in Enumerable.Range(0, 2))
+        {
+            var turn = ClaimWithoutSession(rig);
+            rig.Store.QuarantineUncertainAttempts();
+            Assert.True(rig.Store.FailUnattached(turn.Job.JobId));
+        }
+
+        await rig.Tick(2);
+
+        Assert.Equal([("notDelivered", "daemon_restart_agent_gone")], rig.Events(m).TakeLast(1));
+        Assert.Null(rig.Store.BeginNextAttempt());
+    }
+
+    [Fact]
+    public async Task Restart_during_the_prompt_write_leaves_the_delivery_unresolved()
+    {
+        using var rig = new Rig();
+        await rig.Working();
+        var m = rig.Send();
+        await rig.Tick();
+        var turn = ClaimWithoutSession(rig);
+        rig.Store.RecordPrompt(turn.Run, sent: false);
+        rig.Store.QuarantineUncertainAttempts();
+        await rig.Tick();
+        Assert.Equal("starting", rig.State(m));
+
+        Assert.True(rig.Store.FailUnattached(turn.Job.JobId));
+        await rig.Tick(3);
+
+        Assert.Equal("starting", rig.State(m));
+        Assert.DoesNotContain(rig.Events(m), e => e.State is "started" or "notDelivered");
+        Assert.Null(rig.Store.BeginNextAttempt());
+        // The failed turn still decides the phase; the unresolved message does not hold it open.
+        Assert.Single(rig.H.Server.Failures);
+    }
+
+    [Fact]
+    public async Task Message_sent_after_a_priority_turn_waits_behind_the_last_queued_turn()
+    {
+        using var rig = new Rig();
+        var p = await rig.Working();
+        var a = rig.Send("A", interrupt: false);
+        var b = rig.Send("B", interrupt: false);
+        await rig.Tick();
+        rig.Send("M");
+        await rig.Tick();
+        rig.Complete(rig.Start().Run);
+        var first = rig.Start();
+        Assert.Equal(rig.Turn(a).JobId, first.Job.JobId);
+        var c = rig.Send("C", interrupt: false);
+
+        await rig.Tick();
+
+        Assert.Equal(rig.Turn(b).JobId, rig.Turn(c).ParentJobId);
+        Assert.Equal("waiting", Text(rig.Ack(c), "deliveryState"));
+        Assert.Null(Text(rig.Ack(c), "deliveryReason"));
+    }
+
+    [Fact]
+    public async Task Accepted_message_is_recovered_after_the_session_was_bound()
+    {
+        using var rig = new Rig();
+        await rig.Tick();
+        var claim = rig.Store.BeginNextAttempt()!;
+        var run = new RunRef(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation);
+        var crash = true;
+        rig.FollowUp = request =>
+        {
+            var accepted = rig.H.FollowUp.Execute(request);
+            return crash ? throw new IOException("the daemon stopped after the acceptance") : accepted;
+        };
+        var m = rig.Send();
+        try { await rig.Tick(); }
+        catch (IOException) { }
+        Assert.Null(rig.Row(m)!.MessageJob);
+        crash = false;
+        rig.Store.RecordSession(run, "bound-later");
+
+        await rig.Tick();
+
+        Assert.True(rig.Ack(m)!.Value.GetProperty("accepted").GetBoolean());
+        Assert.Equal(2, rig.TurnsOf("lead").Count);
+        var next = rig.Start();
+        Assert.Equal(rig.Turn(m).JobId, next.Job.JobId);
+        rig.Complete(next.Run);
+        await rig.Tick(3);
+        Assert.Equal("started", rig.State(m));
     }
 
     static bool IsMessageBatch(HttpRequestMessage request)

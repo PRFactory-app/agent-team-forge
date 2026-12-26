@@ -40,8 +40,9 @@ public sealed partial class PRFactoryTeamStore
     public IReadOnlyList<PRFactoryMessage> AllMessages(string server, Guid id) => Messages(server, id, "1");
 
     /// <summary>Accepted managed messages whose turn has not started. External messages have no job and do not count.</summary>
-    public bool HasUndeliveredMessage(string server, Guid id) =>
-        Messages(server, id, "state IN ('waiting','starting') AND message_job IS NOT NULL").Count > 0;
+    /// <remarks>A failed turn does not count: its delivery can stay unresolved, and the failure decides the phase.</remarks>
+    public bool HasUndeliveredMessage(string server, Guid id) => Messages(server, id,
+        "state IN ('waiting','starting') AND message_job IS NOT NULL AND message_job NOT IN (SELECT job_id FROM jobs WHERE status='failed')").Count > 0;
 
     public void SetMessageJob(string server, Guid id, Guid commandId, string jobId) => MessageWrite(server, id, commandId,
         "UPDATE prfactory_messages SET message_job=$job WHERE server=$server AND work_item_id=$id AND command_id=$command",
@@ -63,15 +64,23 @@ public sealed partial class PRFactoryTeamStore
         "UPDATE prfactory_messages SET reported_revision=max(reported_revision,$revision) WHERE server=$server AND work_item_id=$id AND command_id=$command",
         ("$revision", revision));
 
-    /// <summary>The newest run of a turn: whether the backend confirmed it, and whether ATF started a process for it.</summary>
-    public (bool Acked, bool HasProcess)? LatestRun(string jobId)
+    /// <summary>
+    /// The newest run of a turn: whether the backend confirmed it, whether ATF started a process for it,
+    /// and whether the write of its prompt started and ended.
+    /// </summary>
+    public (bool Acked, bool HasProcess, bool PromptSending, bool PromptSent)? LatestRun(string jobId)
     {
         using var connection = database.OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT acked,backend_pid IS NOT NULL FROM runs WHERE job_id=$job ORDER BY generation DESC LIMIT 1";
+        command.CommandText = """
+            SELECT acked,backend_pid IS NOT NULL,
+                EXISTS (SELECT 1 FROM events e WHERE e.job_id=r.job_id AND e.run_id=r.run_id AND e.kind='prompt_sending'),
+                EXISTS (SELECT 1 FROM events e WHERE e.job_id=r.job_id AND e.run_id=r.run_id AND e.kind='prompt_sent')
+            FROM runs r WHERE job_id=$job ORDER BY generation DESC LIMIT 1
+            """;
         command.Parameters.AddWithValue("$job", jobId);
         using var reader = command.ExecuteReader();
-        return reader.Read() ? (reader.GetInt32(0) != 0, reader.GetInt32(1) != 0) : null;
+        return reader.Read() ? (reader.GetInt32(0) != 0, reader.GetInt32(1) != 0, reader.GetInt32(2) != 0, reader.GetInt32(3) != 0) : null;
     }
 
     public bool IsSessionFencedJob(string jobId)

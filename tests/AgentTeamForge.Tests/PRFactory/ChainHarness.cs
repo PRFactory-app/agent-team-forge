@@ -126,12 +126,13 @@ sealed class ChainHarness : IDisposable
 
     public PRFactoryWorkItems Adapter(bool baseWip = false, Func<SubmitJobRequest, JobResult>? submit = null,
         Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null, TimeProvider? clock = null,
-        Func<FollowUpRequest, JobResult>? followUp = null, Func<string, JobResult>? interruptJob = null) => new(ChainServer.Url,
+        Func<FollowUpRequest, JobResult>? followUp = null, Func<string, JobResult>? interruptJob = null,
+        Func<JobRecord, string?>? interruptBlock = null) => new(ChainServer.Url,
         Server.Item.RepositoryId is { } repositoryId
             ? SecondaryId is { } secondary ? [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch), new RepositoryMapping(secondary, SecondaryRepo!)]
                 : [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch)] : [], Teams, client ?? Server.Client(),
         submit ?? Accept.Execute, Store.GetJob, () => { }, log: Logs.Add, externalTeam: External, stopJob: Stop.Execute, followUp: followUp ?? FollowUp.Execute,
-        interruptJob: interruptJob ?? (id => Stop.Execute(id, true)), interruptBlock: Dispatcher.InterruptBlock,
+        interruptJob: interruptJob ?? (id => Stop.Execute(id, true)), interruptBlock: interruptBlock ?? Dispatcher.InterruptBlock,
         authority: Authority, workspaces: new PRFactoryWorkspace(Workspaces), workspaceRoot: WorkspaceRoot, accounts: Accounts,
         publications: new PRFactoryPublicationStore(Database),
         interaction: new PRFactoryInteraction(HumanWaits, Teams, Store, FollowUp.Execute), humanWaits: HumanWaits, allowRepoLess: AllowRepoLess,

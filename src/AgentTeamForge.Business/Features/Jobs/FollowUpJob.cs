@@ -52,6 +52,24 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
             return deliveryError;
         }
 
+        // A ticket-page message is offered again after a crash. Its delivery options can differ by then, for example
+        // because the session is bound now, so the accepted job is found by its key and its immutable inputs.
+        if (request.HoldNative && request.LeadSessionId is null)
+        {
+            try
+            {
+                if (store.FindByKey(principal.Principal, principal.Team, Operation, request.IdempotencyKey) is { } accepted)
+                {
+                    return accepted.Instruction == request.Instruction && accepted.TargetAgent == parent.TargetAgent
+                        && accepted.Options.Contains(";queue_first=1", StringComparison.Ordinal) == (request.QueueFirst && request.Defer)
+                        && store.GetSessionJobs(parent.JobId).Contains(accepted.JobId)
+                        ? JobResult.Ok(GetJob.ToView(accepted), "existing")
+                        : JobResult.Fail(JobErrors.IdempotencyConflict);
+                }
+            }
+            catch (StorageException ex) { return JobResult.Fail(JobErrors.FromStorage(ex)); }
+        }
+
         // Queued descendants have no own session yet; inherit native delivery
         // capability from the chain, while retaining the addressed job for idempotency.
         string? sessionId;

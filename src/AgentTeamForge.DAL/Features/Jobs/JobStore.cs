@@ -431,14 +431,15 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
             }
             else
             {
-                // A priority turn can have the highest rowid without being the end of the queue.
-                while (TextValue(connection, tx,
-                    "SELECT job_id FROM jobs WHERE parent_job_id=$id AND status='queued' AND instr(options,';defer=1')>0 ORDER BY rowid DESC LIMIT 1",
-                    ("$id", tail)) is { } next)
-                {
-                    tail = next;
-                }
-                job = job with { ParentJobId = tail };
+                // A priority turn can have the highest rowid without being the end of the queue: the end is the
+                // queued turn that no queued turn waits behind, else the turn that runs.
+                var last = TextValue(connection, tx, $"""
+                    SELECT w.job_id FROM jobs w WHERE w.job_id IN ({SessionPeers}) AND w.status='queued'
+                        AND NOT EXISTS (SELECT 1 FROM jobs c WHERE c.parent_job_id=w.job_id AND c.status='queued')
+                    ORDER BY w.rowid DESC LIMIT 1
+                    """, ("$id", parent.JobId))
+                    ?? Pick("status='running'");
+                job = job with { ParentJobId = last ?? tail };
             }
         }
 
@@ -954,6 +955,25 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         return 0;
     });
 
+    /// <summary>
+    /// Records that the prompt of a turn is about to be written (<paramref name="sent"/> false), or was written.
+    /// A run without the first record has provably not received its prompt.
+    /// </summary>
+    public void RecordPrompt(RunRef run, bool sent) => Write(connection =>
+    {
+        using var tx = connection.BeginTransaction(deferred: false);
+        Execute(connection, tx, "INSERT INTO events(job_id, run_id, kind, created_at) VALUES ($id, $run, $kind, $now)",
+            ("$id", run.JobId), ("$run", run.RunId), ("$kind", sent ? "prompt_sent" : "prompt_sending"), ("$now", Now()));
+        tx.Commit();
+        return 0;
+    });
+
+    /// <summary>The job accepted under this scoped key, if any.</summary>
+    public JobRecord? FindByKey(string principal, string team, string operation, string key) => Read(connection =>
+        QuerySingle(connection, null,
+            $"SELECT {JobColumns}, j.fingerprint FROM jobs j WHERE j.principal=$p AND j.team=$t AND j.operation=$o AND j.idempotency_key=$k",
+            ("$p", principal), ("$t", team), ("$o", operation), ("$k", key))?.Job);
+
     /// <summary>Records the backend's native session on the job, fenced to the current started run.</summary>
     public bool RecordSession(RunRef run, string sessionId) => Write(connection =>
     {
@@ -1369,6 +1389,27 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     {
         using var tx = connection.BeginTransaction(deferred: false);
         var pending = releaseNative && NativeInterrupt(connection, tx, jobId) is not null;
+        // A ticket-page message whose prompt was provably never written is queued again, one time.
+        if (!releaseNative && Execute(connection, tx, """
+                UPDATE jobs SET status='queued', session_fenced=0, reason_code=NULL, updated_at=$now
+                WHERE job_id=$id AND status='needs_reconciliation' AND reason_code='daemon_restart_uncertain'
+                  AND instr(options,';hold_native=1')>0
+                  AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id=$id AND acked=1)
+                  AND NOT EXISTS (SELECT 1 FROM events WHERE job_id=$id AND kind IN ('prompt_sending','prompt_requeued'))
+                  AND NOT EXISTS (SELECT 1 FROM native_claude_attempts WHERE job_id=$id)
+                  AND NOT EXISTS (SELECT 1 FROM native_codex_attempts WHERE job_id=$id)
+                """, ("$id", jobId), ("$now", Now())) == 1)
+        {
+            Execute(connection, tx, """
+                UPDATE runs SET state='failed', reason_code='daemon_restart_agent_gone'
+                WHERE job_id=$id AND state='needs_reconciliation';
+                UPDATE dispatch_intents SET state='unattempted' WHERE job_id=$id;
+                INSERT INTO events(job_id, kind, created_at) VALUES ($id, 'prompt_requeued', $now);
+                """, ("$id", jobId), ("$now", Now()));
+            RearmWake(connection, tx, jobId);
+            tx.Commit();
+            return true;
+        }
         var updated = Execute(connection, tx, """
             UPDATE jobs SET status='failed', session_fenced=0, reason_code='daemon_restart_agent_gone', updated_at=$now
             WHERE job_id=$id AND status='needs_reconciliation' AND (reason_code='daemon_restart_uncertain' OR $pending=1)
