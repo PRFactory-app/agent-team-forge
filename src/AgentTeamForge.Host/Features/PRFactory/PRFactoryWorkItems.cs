@@ -617,11 +617,19 @@ public sealed partial class PRFactoryWorkItems(
         if ((baseWip || multiRepo) && workspace is { RepositoryPath: not null }
             && teams.MemberJob(server, item.Id, "lead", 0) is null)
         {
+            var refreshKey = $"{server}|{item.Id:D}";
+            // The accepted job is the head: a retry of the same item is a new acceptance and is checked at once.
+            var acceptedJob = team.AtfJobId ?? "";
+            if (!refreshBackoff.Due(refreshKey, acceptedJob, clock.GetUtcNow())) { return; }
             if (multiRepo)
             {
                 var set = repositorySets!.Get(workspace.Key)!;
                 IReadOnlyList<(RepositorySetMember Entry, BaseFreshnessResult Result)> results = [];
                 await Guard(item.Id, async () => results = await repositorySets.RefreshAsync(set, item.PlanBasisCommitSha), ct);
+                var mayRun = results.Count == set.Members.Length && results.All(r => r.Result.AgentMayRun);
+                // Recorded before the reports, so a failed report does not bring the fast loop back.
+                if (mayRun) { refreshBackoff.Succeeded(refreshKey); }
+                else { refreshBackoff.Failed(refreshKey, acceptedJob, clock.GetUtcNow()); }
                 foreach (var (entry, refreshed) in results)
                 {
                     if (item.LeaseToken is not Guid multiLease) { throw new InvalidOperationException("Missing repository lease."); }
@@ -639,7 +647,7 @@ public sealed partial class PRFactoryWorkItems(
                             refreshed.AgentMayRun ? null : "Base drift requires checkpoint or conflict resolution",
                             repositoryWorkspace.BaseBranch!, refreshed.CurrentBaseSha, refreshed.CommitsBehind, action), ct), ct);
                 }
-                if (results.Count != set.Members.Length || results.Any(r => !r.Result.AgentMayRun)) { return; }
+                if (!mayRun) { return; }
                 workspace = workspaces!.Get(workspace.Key)!;
             }
             else
@@ -647,6 +655,8 @@ public sealed partial class PRFactoryWorkItems(
                 BaseFreshnessResult freshness = null!;
                 await Guard(item.Id, async () => freshness = await workspaces!.Freshness(handovers!)
                     .EnsureFreshAsync(workspace, item.PlanBasisCommitSha), ct);
+                if (freshness.AgentMayRun) { refreshBackoff.Succeeded(refreshKey); }
+                else { refreshBackoff.Failed(refreshKey, acceptedJob, clock.GetUtcNow()); }
                 workspace = workspaces!.Get(workspace.Key)!;
                 if (item.LeaseToken is not Guid lease || item.RepositoryId is not Guid repository)
                 {
@@ -1436,6 +1446,7 @@ public sealed partial class PRFactoryWorkItems(
 
     // Daemon-lived for the same reason: a WIP push that keeps failing backs off up to 5 minutes instead of every heartbeat.
     static readonly WipBackoff wipBackoff = new(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(5));
+    static readonly WipBackoff refreshBackoff = new(TimeSpan.FromSeconds(15), TimeSpan.FromMinutes(5));
 
     internal static bool HasHeldNotice(string server, Guid itemId) => heldReasons.ContainsKey((server, itemId));
 

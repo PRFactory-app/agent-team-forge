@@ -3,8 +3,8 @@ using System.Collections.Concurrent;
 namespace AgentTeamForge.Business.Features.Jobs;
 
 /// <summary>
-/// Capped exponential backoff for a WIP publication that keeps failing for the same head, so a persistent
-/// failure is retried (and logged) once per step instead of every heartbeat. A new head retries at once.
+/// Capped exponential backoff for work that keeps failing for the same head (a WIP publication or a stopped base
+/// refresh), so a persistent failure is retried (and logged) once per step instead of every heartbeat. A new head retries at once.
 /// </summary>
 public sealed class WipBackoff(TimeSpan first, TimeSpan max)
 {

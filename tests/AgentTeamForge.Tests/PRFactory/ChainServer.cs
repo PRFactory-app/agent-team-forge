@@ -60,6 +60,7 @@ sealed class ChainServer(PRFactoryWorkItem item)
     public HttpStatusCode? WipFailureReportStatus { get; set; }
     public List<JsonElement> Releases { get; } = [];
     public List<JsonElement> RepositoryResults { get; } = [];
+    public List<JsonElement> BaseConflicts { get; } = [];
     public Action? OnBlobUpload { get; set; }
     /// <summary>Sees every request first; a non-null answer replaces the server's own.</summary>
     public Func<HttpRequestMessage, HttpResponseMessage?>? Intercept { get; set; }
@@ -206,6 +207,11 @@ sealed class ChainServer(PRFactoryWorkItem item)
             {
                 RepositoryResults.Add(JsonElement.Parse(body!));
                 return Json("{\"accepted\":true}");
+            }
+            if (path.EndsWith("/base-conflict", StringComparison.Ordinal))
+            {
+                BaseConflicts.Add(JsonElement.Parse(body!));
+                return new HttpResponseMessage(HttpStatusCode.OK);
             }
             if (path.EndsWith("/agent-commands/ack", StringComparison.Ordinal))
             {

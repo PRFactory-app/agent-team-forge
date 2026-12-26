@@ -123,6 +123,100 @@ public sealed class BaseWipHandoverTests
         Assert.Equal(logged, h.Logs.Count(line => line.Contains("WIP publication failed")));
     }
 
+    [Fact]
+    public async Task Stopped_base_refresh_is_checked_again_only_after_a_wait_and_the_agent_starts_when_the_conflict_is_gone()
+    {
+        using var h = ConflictingContinuation();
+        var item = h.Server.Item;
+        var clock = new MessageInterruptTests.TestClock();
+        Task Tick(int times = 1) => TickBaseWip(h, clock, times);
+
+        await Tick(4);
+        Assert.Single(h.Server.BaseConflicts);
+        Assert.Single(h.Server.RepositoryResults);
+        clock.Advance(TimeSpan.FromSeconds(14));
+        await Tick();
+        Assert.Single(h.Server.BaseConflicts);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await Tick(2);
+        Assert.Equal(2, h.Server.BaseConflicts.Count);
+        Assert.Equal(2, h.Server.RepositoryResults.Count);
+        Assert.Empty(h.Teams.MemberJobs(ChainServer.Url, item.Id));
+
+        ChainHarness.Git(h.Repo, "reset", "--hard", h.BaseSha);
+        ChainHarness.Git(h.Repo, "push", "--force", "origin", "main");
+        clock.Advance(TimeSpan.FromSeconds(30));
+        await Tick();
+        Assert.Single(h.Teams.MemberJobs(ChainServer.Url, item.Id));
+        Assert.Equal(2, h.Server.BaseConflicts.Count);
+    }
+
+    [Fact]
+    public async Task A_retry_of_a_cancelled_item_does_not_inherit_the_wait_of_the_stopped_base_refresh()
+    {
+        using var h = ConflictingContinuation();
+        var item = h.Server.Item;
+        var clock = new MessageInterruptTests.TestClock();
+
+        await TickBaseWip(h, clock);
+        Assert.Single(h.Server.BaseConflicts);
+        h.Server.Status = 5;
+        await TickBaseWip(h, clock, 3);
+        Assert.Equal("failed", h.Teams.Get(ChainServer.Url, item.Id)!.State);
+
+        ChainHarness.Git(h.Repo, "reset", "--hard", h.BaseSha);
+        ChainHarness.Git(h.Repo, "push", "--force", "origin", "main");
+        h.Server.Requeue();
+        item.AttemptCount = 2;
+        await TickBaseWip(h, clock, 2);
+
+        Assert.Single(h.Teams.MemberJobs(ChainServer.Url, item.Id));
+    }
+
+    /// <summary>A continuation whose base gets a conflicting commit on the first pass, so its refresh stops.</summary>
+    static ChainHarness ConflictingContinuation()
+    {
+        var item = new PRFactoryWorkItem
+        {
+            Id = Guid.NewGuid(),
+            TicketKey = "PRF-42",
+            Type = "Implementation",
+            RepositoryId = Guid.NewGuid(),
+            LeaseToken = Guid.NewGuid(),
+            AttemptCount = 1,
+            AgentType = PRFactoryAgentType.Codex,
+            Prompt = "Continue",
+            StartFromBranch = "implementation"
+        };
+        var h = new ChainHarness(item);
+        ChainHarness.Git(h.Repo, "checkout", "-b", "implementation");
+        item.StartCommitSha = ChainHarness.Commit(h.Repo, "base.txt", "prior edit");
+        ChainHarness.Git(h.Repo, "push", "origin", "implementation");
+        ChainHarness.Git(h.Repo, "checkout", "main");
+        h.Server.BaseWipSupported = true;
+        var moved = false;
+        h.Server.Intercept = request =>
+        {
+            // The base moves after the workspace is prepared and before it is refreshed.
+            if (!moved && request.RequestUri!.AbsolutePath.EndsWith("/handover-request", StringComparison.Ordinal))
+            {
+                moved = true;
+                ChainHarness.Commit(h.Repo, "base.txt", "remote edit");
+                ChainHarness.Git(h.Repo, "push", "origin", "main");
+            }
+            return null;
+        };
+        return h;
+    }
+
+    static async Task TickBaseWip(ChainHarness h, TimeProvider clock, int times = 1)
+    {
+        for (var i = 0; i < times; i++)
+        {
+            await h.Adapter(baseWip: true, clock: clock).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
