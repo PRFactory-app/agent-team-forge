@@ -1,5 +1,6 @@
 using System.Text.Json;
 using AgentTeamForge.Business.Features.Jobs;
+using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
 
 namespace AgentTeamForge.Tests.PRFactory;
@@ -31,6 +32,50 @@ public sealed class WorkspaceWiringTests
         Assert.Equal(accepted, JobWorktree.Head(workspace.LeadPath));
         Assert.False(File.Exists(Path.Combine(workspace.LeadPath, "later.txt")));
         Assert.Empty(h.Server.Failures);
+    }
+
+    [Fact]
+    public async Task Git_that_cannot_start_fails_the_item_and_names_workspace_preparation()
+    {
+        using var h = new ChainHarness(Item("Implementation"));
+        JobWorktree.GitProgram.Value = Path.Combine(h.Repo, "no-such-git");
+        try { await h.TickAsync(); }
+        finally { JobWorktree.GitProgram.Value = null; }
+
+        Assert.Contains("workspace preparation failed", Assert.Single(h.Server.Failures));
+        Assert.Empty(h.Server.Completions);
+        Assert.Null(h.Store.BeginNextAttempt());
+        Assert.Null(h.Workspaces.Get($"{ChainServer.Url}|{h.Server.Item.Id:D}"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Git_that_cannot_start_during_refresh_recovery_after_restart_fails_the_item(bool multiRepo)
+    {
+        using var h = new ChainHarness(Item("Implementation"));
+        // Recovery of a single repository belongs to base WIP; a repository set recovers without it.
+        var baseWip = !multiRepo;
+        h.Server.BaseWipSupported = baseWip;
+        if (multiRepo) { h.AddSecondary(Guid.NewGuid()); }
+        await h.Adapter(baseWip).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        Assert.Empty(h.Server.Failures);
+        var key = $"{ChainServer.Url}|{h.Server.Item.Id:D}";
+        var lead = h.Workspaces.Get(key)!;
+        var sets = new PRFactoryRepositorySetStore(h.Database);
+        var handovers = new PRFactoryHandoverStore(h.Database);
+        if (multiRepo) { sets.BeginRefresh(key, [new(key, lead.BaseSha!, lead.StartingSha!, lead.StartingSha!, lead.BaseSha)]); }
+        else { handovers.BeginRefresh(new(key, lead.StartingSha!, lead.BaseSha!, "Rebased", "pending")); }
+
+        // A new adapter, as after a daemon restart.
+        JobWorktree.GitProgram.Value = Path.Combine(h.Repo, "no-such-git");
+        try { await h.Adapter(baseWip).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken); }
+        finally { JobWorktree.GitProgram.Value = null; }
+
+        Assert.Contains("workspace preparation failed", Assert.Single(h.Server.Failures));
+        Assert.Empty(h.Server.Completions);
+        Assert.Equal("pending", multiRepo ? sets.Refresh(key)!.State : handovers.Refresh(key)!.State);
+        Assert.True(Directory.Exists(lead.LeadPath));
     }
 
     [Fact]

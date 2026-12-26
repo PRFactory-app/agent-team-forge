@@ -568,15 +568,15 @@ public sealed partial class PRFactoryWorkItems(
         {
             throw new HttpRequestException("PRFactory base-wip-v1 capability disappeared during accepted work.");
         }
-        if (multiRepo) { await repositorySets!.RecoverRefreshAsync(WorkspaceKey(item.Id)); }
-        if (baseWip && workspaces is not null)
+        try
         {
-            // Local rollback of ATF's own interrupted refresh; the half-rebased lead cannot be re-materialized.
-            await workspaces.Freshness(handovers!).RecoverAsync(WorkspaceKey(item.Id));
-        }
-        if (workspaces is not null)
-        {
-            try
+            if (multiRepo) { await repositorySets!.RecoverRefreshAsync(WorkspaceKey(item.Id)); }
+            if (baseWip && workspaces is not null)
+            {
+                // Local rollback of ATF's own interrupted refresh; the half-rebased lead cannot be re-materialized.
+                await workspaces.Freshness(handovers!).RecoverAsync(WorkspaceKey(item.Id));
+            }
+            if (workspaces is not null)
             {
                 if (multiRepo)
                 {
@@ -593,18 +593,18 @@ public sealed partial class PRFactoryWorkItems(
                         item, repositories, [.. managedMembers.Select(m => m.Name)]), ct);
                 }
             }
-            catch (InvalidOperationException ex)
+        }
+        catch (InvalidOperationException ex)
+        {
+            // Identity mismatch, missing continuation SHA or an unreachable branch: fail visibly, keep files.
+            if (!multiRepo && await FinishedButRedirectedAsync(item, managedMembers.Length))
             {
-                // Identity mismatch, missing continuation SHA or an unreachable branch: fail visibly, keep files.
-                if (!multiRepo && await FinishedButRedirectedAsync(item, managedMembers.Length))
-                {
-                    // Publication records the finished commit and then refuses the remote, so a Retry can publish it.
-                    await FinishAsync(team, item, true, "", repo?.Directory, ct);
-                    return;
-                }
-                await FinishAsync(team, item, false, $"workspace preparation failed: {ex.Message}", repo?.Directory, ct);
+                // Publication records the finished commit and then refuses the remote, so a Retry can publish it.
+                await FinishAsync(team, item, true, "", repo?.Directory, ct);
                 return;
             }
+            await FinishAsync(team, item, false, $"workspace preparation failed: {ex.Message}", repo?.Directory, ct);
+            return;
         }
         var handoverRequest = baseWip && team.MachineId is Guid handoverMachine && team.AtfJobId is { Length: > 0 } handoverJob
             ? await client.GetHandoverRequestAsync(item.Id, handoverMachine, handoverJob, ct) : null;

@@ -411,6 +411,7 @@ public sealed partial class PRFactoryPullRequests(
         {
             if (value is null) { info.Environment.Remove(name); } else { info.Environment[name] = value; }
         }
+        HelperConsole.Apply(info);
         using var process = Process.Start(info) ?? throw new InvalidOperationException("process did not start");
         var output = process.StandardOutput.ReadToEndAsync(ct);
         var error = process.StandardError.ReadToEndAsync(ct);
