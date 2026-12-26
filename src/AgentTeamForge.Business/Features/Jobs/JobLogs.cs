@@ -4,7 +4,7 @@ using System.Text;
 
 namespace AgentTeamForge.Business.Features.Jobs;
 
-/// <summary>Bounded, immediately readable raw output for each job and its follow-up chain.</summary>
+/// <summary>Bounded, immediately readable output for each job and its follow-up chain, without credentials.</summary>
 public sealed class JobLogs(string stateDirectory, Action<string>? diagnostic = null, bool plainOutput = false)
 {
     public const int MaxLogBytes = 10 * 1024 * 1024;
@@ -160,9 +160,11 @@ public sealed class JobLogs(string stateDirectory, Action<string>? diagnostic = 
         var pending = new Dictionary<string, MemoryStream>();
         var skipping = new HashSet<string>();
         TryAppend(jobId, Encoding.UTF8.GetBytes($"\n=== run {runId} job {jobId} backend {backend} {DateTimeOffset.UtcNow:O} ===\n"));
+        // Only this run's readers wait while a line is cleaned; the log lock is held for the write alone.
+        var sink = new Lock();
         return (stream, bytes) =>
         {
-            lock (gate)
+            lock (sink)
             {
                 if (!pending.TryGetValue(stream, out var line))
                 {
@@ -171,19 +173,25 @@ public sealed class JobLogs(string stateDirectory, Action<string>? diagnostic = 
                 }
                 void Flush()
                 {
-                    TryAppendLocked(jobId, Encoding.UTF8.GetBytes($"[{stream}]\n"));
+                    var tag = stream;
+                    byte[] content;
                     if (skipping.Remove(stream))
                     {
-                        TryAppendLocked(jobId, "[line omitted: too large]\n"u8);
+                        content = "[line omitted: too large]"u8.ToArray();
+                    }
+                    // Cleaned when written, not when sent: a page of the stream can divide a credential.
+                    else if (OutputText.CleanLine(line.ToArray()) is { } clean)
+                    {
+                        content = clean;
                     }
                     else
                     {
-                        var captured = line.GetBuffer().AsSpan(0, (int)line.Length);
-                        // Cleaned when written, not when sent: a page of the stream can divide a credential.
-                        TryAppendLocked(jobId, backend == "codex" && stream == "stdout"
-                            ? FailureText.CleanCodexFailure(captured.ToArray()) : captured);
-                        TryAppendLocked(jobId, "\n"u8);
+                        diagnostic?.Invoke($"job log line omitted for {jobId}: {stream} could not be cleaned");
+                        tag = "status";
+                        content = Encoding.UTF8.GetBytes(OutputText.OmittedLine);
                     }
+                    // One write, so that no line of another reader comes between the tag and its line.
+                    TryAppend(jobId, [.. Encoding.UTF8.GetBytes($"[{tag}]\n"), .. content, (byte)'\n']);
                     line.SetLength(0);
                 }
                 foreach (var value in bytes.Span)

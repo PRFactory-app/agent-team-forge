@@ -1699,7 +1699,7 @@ public sealed partial class PRFactoryWorkItems(
         var lines = inbox.Messages
             .Where(m => externals.Any(e => e.ActualName == m.From))
             .Select(m => new PRFactoryStreamLine(externals.First(e => e.ActualName == m.From).Member,
-                m.Seq + 1, DateTimeOffset.Parse(m.CreatedAt), "Record", m.Text, "external-reply"))
+                m.Seq + 1, DateTimeOffset.Parse(m.CreatedAt), "Record", OutputText.CleanText(m.Text), "external-reply"))
             .ToList();
         if (lines.Count > 0)
         {

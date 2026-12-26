@@ -496,6 +496,76 @@ public sealed class ExternalJoinTests
         Assert.Equal("external team members are unavailable on this connector", server.FailureMessage);
     }
 
+    [Theory]
+    [InlineData("see Bearer replysecret1 now", "see Bearer [redacted] now")]
+    [InlineData("see https://user:replysecret1@example.org/path now", "see https://[redacted]@example.org/path now")]
+    public async Task External_reply_is_clean_in_the_stream_and_unchanged_for_the_lead(string reply, string shown)
+    {
+        using var joined = await Joined.Start();
+        var sessions = new LeadSessionStore(joined.Database);
+        var session = sessions.Start(joined.Dir.Path, "managed-child:lead-job").SessionId;
+        var wake = new WakeStore(joined.Database).Register("lead-wake", "claude", "127.0.0.1:1", "secret", "1");
+        sessions.BindWake(session, wake.Key, wake.Generation);
+
+        Assert.True(joined.Actor.Send(joined.Token, reply).Ok);
+        await joined.Tick();
+
+        Assert.Equal(shown, Assert.Single(joined.Server.Lines, l => l.RecordKind == "external-reply").Text);
+        Assert.Equal(reply, Assert.Single(joined.Actor.ReadLead(session, joined.Dir.Path, null, null).Inbox!.Messages).Text);
+    }
+
+    [Fact]
+    public async Task Reply_that_cannot_be_cleaned_is_replaced_and_later_replies_arrive()
+    {
+        using var joined = await Joined.Start();
+
+        Assert.True(joined.Actor.Send(joined.Token, """{"password":"omitsecret3","text":"\ud83d"}""").Ok);
+        Assert.True(joined.Actor.Send(joined.Token, "an ordinary reply").Ok);
+        await joined.Tick();
+        await joined.Tick();
+
+        Assert.Equal([OutputText.OmittedText, "an ordinary reply"], joined.Server.Lines.Where(l => l.RecordKind == "external-reply").Select(l => l.Text));
+        Assert.All(joined.Server.Lines, l => Assert.DoesNotContain("omitsecret3", l.Text, StringComparison.Ordinal));
+    }
+
+    /// <summary>A work item whose external member has joined.</summary>
+    sealed class Joined : IDisposable
+    {
+        public TempStateDir Dir { get; } = new();
+        public JobDatabase Database { get; }
+        public FakeServer Server { get; } = new();
+        public ExternalTeam Actor { get; }
+        public string Token { get; private set; } = "";
+
+        Joined()
+        {
+            Database = JobDatabase.Create(Dir.File("jobs.db"), TimeSpan.FromSeconds(2));
+            Actor = new(new ExternalMemberStore(Database), new WakeStore(Database));
+        }
+
+        public static async Task<Joined> Start()
+        {
+            var joined = new Joined();
+            await joined.Tick();
+            var external = new PRFactoryTeamStore(joined.Database).External("https://example.test", joined.Server.Item.Id, "visitor")!;
+            joined.Token = joined.Actor.Join(external.TeamId, external.TicketToken).Member!.MemberToken;
+            return joined;
+        }
+
+        public Task Tick()
+        {
+            var lead = new JobRecord("lead-job", "prfactory", "connector", "connector-lead", "lead-job", "prompt", "",
+                JobStatus.Running, null, null, 0, "codex", null, null, null);
+            return new PRFactoryWorkItems("https://example.test",
+                [new RepositoryMapping(Server.Item.RepositoryId!.Value, Dir.Path, ["visitor"])], new PRFactoryTeamStore(Database),
+                new PRFactoryClient(PRFactoryClient.CreateHttpClient("https://example.test", "token", new FakeHandler(Server.Reply))),
+                _ => JobResult.Ok(new JobView("lead-job", JobStatus.Running, null, null, 0), "accepted"), _ => lead, () => { },
+                externalTeam: Actor).TickAsync(null, CancellationToken.None);
+        }
+
+        public void Dispose() => Dir.Dispose();
+    }
+
     sealed class FakeServer
     {
         public bool LeaseLost { get; set; }

@@ -14,11 +14,12 @@ public static partial class GitReason
 
     /// <summary>
     /// Removes credentials. A URL ends only at whitespace: git prints a quote after a URL, but a quote can also be a part of the
-    /// credential, so what follows it in the same word is removed too.
+    /// credential, so what follows it in the same word is removed too. Agent output sets <c>markUserInfo</c> to show a marker where
+    /// a URL had a user name or a password; a git reason shows the plain URL.
     /// </summary>
-    public static string Redact(string text)
+    public static string Redact(string text, bool markUserInfo = false)
     {
-        text = UserInfo().Replace(text, "://");
+        text = UserInfo().Replace(text, markUserInfo ? "://" + Removed + "@" : "://");
         text = Word().Replace(text, static word => RedactUrl(word.Value));
         text = AuthorizationHeader().Replace(text, "$1" + Removed);
         text = Scheme().Replace(text, "$1" + Removed);

@@ -42,14 +42,13 @@ public sealed class ClaudeCodeBackendTests : IDisposable
         var script = _dir.File("claude-" + Guid.NewGuid().ToString("N"));
         var reply = script + ".reply.json";
         File.WriteAllText(reply, json);
-        File.WriteAllText(script, $"""
+        FakeExecutable.Write(script, $"""
             #!/usr/bin/env bash
             printf '%s\n' "$@" > '{_dir.File("argv")}'
             pwd > '{_dir.File("cwd")}'
             cat > '{_dir.File("stdin")}'
             cat '{reply}'
             """.ReplaceLineEndings("\n"));
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return script;
     }
 

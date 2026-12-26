@@ -154,13 +154,12 @@ public sealed class CursorDroidBackendTests : IDisposable
     string FakeCli(string result, int exit = 0, string stderr = "")
     {
         var script = _state.File("fake-" + Guid.NewGuid().ToString("N"));
-        File.WriteAllText(script, "#!/bin/sh\n" +
+        FakeExecutable.Write(script, "#!/bin/sh\n" +
             "printf '%s\\n' \"$@\" > '" + _state.File("args") + "'\n" +
             "cat > '" + _state.File("stdin") + "'\n" +
             "printf '%s\\n' '" + result + "'\n" +
             "printf '%s\\n' \"" + stderr + "\" >&2\n" +
             "exit " + exit + "\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return script;
     }
 }

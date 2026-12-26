@@ -145,8 +145,7 @@ public sealed class AntigravityBackendTests : IDisposable
     AntigravityBackend FakeAgy(string body)
     {
         var script = _state.File("agy-" + Guid.NewGuid().ToString("N"));
-        File.WriteAllText(script, "#!/bin/sh\n" + body + "\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, "#!/bin/sh\n" + body + "\n");
         return new AntigravityBackend(script);
     }
 }
