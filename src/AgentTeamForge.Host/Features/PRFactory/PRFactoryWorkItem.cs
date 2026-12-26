@@ -114,7 +114,8 @@ public sealed record PRFactoryArtefactFile(string FileName, string Content, stri
 public sealed record PRFactoryArtefactRequest(List<PRFactoryArtefactFile> Artefacts, Guid? LeaseToken);
 // Local only: what a Retry uploads for a finished commit.
 public sealed record PRFactoryAttachmentFile(string FileName, string MediaType, byte[] Content);
-public sealed record PRFactoryRetainedOutput(string? ResultText, List<PRFactoryArtefactFile> Artefacts, List<PRFactoryAttachmentFile> Attachments);
+public sealed record PRFactoryRetainedOutput(string? ResultText, List<PRFactoryArtefactFile> Artefacts, List<PRFactoryAttachmentFile>? Attachments,
+    string? AttachmentError = null);
 public sealed record PRFactoryCompletionRequest(bool Success, string? ResultMarkdown, string? ResultBranch, string? ResultCommitSha, string Metadata, Guid? LeaseToken,
     PRFactoryRemotePublication? Publication = null, List<PRFactoryRepositoryFreshnessRequest>? RepositoryResults = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PRFactoryUsageReport? Usage = null);

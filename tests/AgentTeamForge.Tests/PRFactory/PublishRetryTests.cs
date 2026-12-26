@@ -421,6 +421,46 @@ public sealed class PublishRetryTests
     }
 
     [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task An_oversized_attachment_does_not_lose_the_documents_of_the_finished_commit(bool blobs, bool removed)
+    {
+        using var h = new ChainHarness(Implementation());
+        h.Server.BlobsSupported = blobs;
+        var source = await FailSource(h, job =>
+        {
+            Directory.CreateDirectory(Path.Combine(job.Cwd!, "docs/PRF-16/attachments"));
+            File.WriteAllText(Path.Combine(job.Cwd!, "docs/PRF-16/uncommitted.md"), "# Uncommitted");
+            File.WriteAllBytes(Path.Combine(job.Cwd!, "docs/PRF-16/attachments/notes.txt"), new byte[11 * 1024 * 1024]);
+        }, reply: "RESULT of the implementation");
+        AllowPush(h);
+        if (removed) { Directory.Delete(source.Lead, recursive: true); }
+        else { File.WriteAllText(Path.Combine(source.Lead, "docs/PRF-16/attachments/notes.txt"), "CORRECTED"); }
+
+        OfferRetry(h, source.Id);
+        await h.TickAsync();
+
+        Assert.Contains("# Uncommitted", Assert.Single(h.Server.Artefacts));
+        if (blobs && removed)
+        {
+            // The server needs the attachment, and the recovered checkout cannot supply it.
+            Assert.Empty(h.Server.Completions);
+            Assert.Contains("notes.txt", Message(h, 1));
+        }
+        else
+        {
+            Assert.Equal("RESULT of the implementation", Assert.Single(h.Server.Completions).GetProperty("resultMarkdown").GetString());
+            if (blobs)
+            {
+                var attached = Assert.Single(h.Server.Blobs, b => b.Fields["FileName"] == "notes.txt");
+                Assert.Equal("CORRECTED", Encoding.UTF8.GetString(attached.File));
+            }
+        }
+        AssertNoQueuedJob(h);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Restart_after_the_push_completes_once_without_a_second_push(bool recovered)
@@ -529,6 +569,7 @@ public sealed class PublishRetryTests
     [InlineData("base-commit")]
     [InlineData("base-moved")]
     [InlineData("previous-step")]
+    [InlineData("base-replaced")]
     public async Task Fresh_setup_work_starts_before_the_discarded_commit(string start)
     {
         var item = Implementation();
@@ -541,7 +582,7 @@ public sealed class PublishRetryTests
         if (start != "base-commit")
         {
             from = ChainHarness.Commit(h.Repo, start + ".txt", start);
-            var branch = start == "base-moved" ? "main" : "steps/previous";
+            var branch = start switch { "base-moved" => "main", "base-replaced" => "release", _ => "steps/previous" };
             ChainHarness.Git(h.Repo, "push", "origin", from + ":refs/heads/" + branch);
             item.StartFromBranch = branch;
         }

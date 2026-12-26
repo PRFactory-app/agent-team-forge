@@ -1707,6 +1707,7 @@ public sealed partial class PRFactoryWorkItems(
         PublicationReceipt? receipt = null;
         List<PRFactoryRepositoryFreshnessRequest>? repositoryResults = null;
         var failureKind = "";
+        string? retainedLead = null;
         if (success && teams.ArtefactDelivery(server, item.Id)?.Failure is null)
         {
             // Push the frozen lead head and verify the remote before any artefact upload or completion;
@@ -1722,6 +1723,7 @@ public sealed partial class PRFactoryWorkItems(
                         (success, error, failureKind) = (false, "The finished commit of the earlier work item was not found on this machine.", MissingWorkFailure);
                     }
                     cwd = lead ?? cwd;
+                    retainedLead = lead;
                 }
                 else if (repositorySets?.Get(WorkspaceKey(item.Id)) is { } set)
                 {
@@ -1812,6 +1814,12 @@ public sealed partial class PRFactoryWorkItems(
                 var pending = pendingBlobs;
                 if (pending is null)
                 {
+                    // A recovered checkout lacks the untracked attachments, so it cannot replace files that were not kept.
+                    if (kept?.AttachmentError is { } lost && retainedLead != PublicationOf(item.PublishFromWorkItemId!.Value,
+                        item.RepositoryId!.Value)?.Intent.LeadPath)
+                    {
+                        throw new InvalidDataException(lost);
+                    }
                     var uploads = await PRFactoryAttachments.CollectAsync(team, item,
                         cwd ?? throw new InvalidDataException("Missing attachment workspace"), receipt, ct, kept?.Attachments);
                     teams.FreezeAttachments(server, item.Id, uploads);
@@ -1887,8 +1895,19 @@ public sealed partial class PRFactoryWorkItems(
         if (cwd is null) { return; }
         try
         {
-            var output = new PRFactoryRetainedOutput(result, await PRFactoryArtefacts.CollectAsync(item, cwd, result, ct),
-                await PRFactoryAttachments.ReadFilesAsync(item, cwd, 0, ct));
+            var artefacts = await PRFactoryArtefacts.CollectAsync(item, cwd, result, ct);
+            List<PRFactoryAttachmentFile>? attachments = null;
+            string? attachmentError = null;
+            try
+            {
+                attachments = await PRFactoryAttachments.ReadFilesAsync(item, cwd, 0, ct);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
+            {
+                attachmentError = ex.Message;
+                log?.Invoke($"PRFactory work item {item.Id:D} attachments not kept for Retry: {ex.Message}");
+            }
+            var output = new PRFactoryRetainedOutput(result, artefacts, attachments, attachmentError);
             publications!.SaveDocuments(publicationId, JsonSerializer.Serialize(output, PRFactoryWorkItemJson.Default.PRFactoryRetainedOutput));
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)

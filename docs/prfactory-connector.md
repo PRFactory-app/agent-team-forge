@@ -291,7 +291,11 @@ A Retry can then send `publishFromWorkItemId` with the ID of that work item. ATF
 pushes the recorded commit to the earlier publish branch without an agent, and
 completes the new item with the earlier documents, result and patch. ATF saves
 the documents, attachments and result when the push fails, so a later change to
-the lead checkout does not change them. If the
+the lead checkout does not change them. If ATF
+cannot read an attachment at that time, it still saves the documents and the
+result. The Retry then reads the attachments from the earlier lead checkout. If
+that checkout is gone and the server accepts attachments, the item fails with the
+attachment error. If the
 commit is provably gone, the failure carries
 `{"kind":"finished-work-missing"}`. A repository that ATF cannot read is an
 ordinary failure. If the earlier lead checkout is gone, ATF creates one in
