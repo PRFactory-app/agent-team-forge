@@ -27,6 +27,8 @@ public sealed record NewJob(
     public string? ParentJobId { get; init; }
     public bool InterruptParent { get; init; }
     public bool DeferParent { get; init; }
+    /// <summary>With <see cref="DeferParent"/>: the turn goes before the ordinary turns that already wait.</summary>
+    public bool QueueFirst { get; init; }
 
     public string? WorktreePath { get; init; }
     public string? WorktreeBranch { get; init; }

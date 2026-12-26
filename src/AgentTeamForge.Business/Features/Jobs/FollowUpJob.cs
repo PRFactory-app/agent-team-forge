@@ -160,7 +160,8 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
             return JobResult.Fail(ex.Message);
         }
         var options = "behavior=complete;hold=0" + (request.Interrupt ? ";interrupt=1" : "")
-            + (defer ? ";defer=1" : "") + (nativeCodex ? ";native_codex=1" : "")
+            + (defer ? ";defer=1" : "") + (request.QueueFirst && defer ? ";queue_first=1" : "")
+            + (request.HoldNative ? ";hold_native=1" : "") + (nativeCodex ? ";native_codex=1" : "")
             + (nativeClaude ? ";native_claude=1" : "")
             + (!request.ReplaceIfIdle ? ";replace_if_idle=0" : "");
         if (selection.model is not null)
@@ -182,6 +183,6 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
             worktreePath: parent.WorktreePath, worktreeBranch: parent.WorktreeBranch, worktreeCommonDir: parent.WorktreeCommonDir,
             timeoutSeconds: request.TimeoutSeconds, queueTtlSeconds: request.QueueTtlSeconds,
             interruptParent: interruptRunning, cancelRunning: cancelRunning, leadSessionId: request.LeadSessionId,
-            targetAgent: parent.TargetAgent, deferParent: defer && !interruptRunning);
+            targetAgent: parent.TargetAgent, deferParent: defer && !interruptRunning, queueFirst: request.QueueFirst);
     }
 }

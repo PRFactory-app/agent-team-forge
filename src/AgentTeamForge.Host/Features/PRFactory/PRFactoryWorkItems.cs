@@ -23,7 +23,8 @@ public sealed partial class PRFactoryWorkItems(
     PRFactoryRepositorySet? repositorySets = null, Action<PRFactoryServerLimit?>? onLimit = null,
     PRFactoryPullRequests? pullRequests = null, Func<JobRecord, bool>? reconcileIdleInteractive = null,
     Func<JobRecord, TokenUsage?>? sessionUsage = null, Func<string, string?>? sandboxDowngrade = null,
-    Func<string, JobResult>? cancelAndClose = null, TimeProvider? clock = null)
+    Func<string, JobResult>? cancelAndClose = null, TimeProvider? clock = null,
+    Func<string, JobResult>? interruptJob = null, Func<JobRecord, string?>? interruptBlock = null)
 {
     readonly TimeProvider clock = clock ?? TimeProvider.System;
 
@@ -733,6 +734,7 @@ public sealed partial class PRFactoryWorkItems(
             }
         }
         await AdvanceCommandsAsync(item, ct);
+        await AdvanceMessagesAsync(item, ct);
         await AdvanceHumanWaitsAsync(item, ct);
         var outputDrained = await UploadManagedAsync(item, ct);
         if (baseWip && workspace is { RepositoryPath: not null } && handovers is not null
@@ -862,7 +864,8 @@ public sealed partial class PRFactoryWorkItems(
             }
         }
         // After revoking: messages still waiting for an unjoined member settle as member_closed next tick.
-        if (teams.PendingCommands(server, item.Id).Count > 0)
+        // A message that was accepted but whose turn has not started holds the phase as a pending command does.
+        if (teams.PendingCommands(server, item.Id).Count > 0 || teams.HasUndeliveredMessage(server, item.Id))
         {
             return;
         }

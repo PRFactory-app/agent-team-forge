@@ -324,7 +324,8 @@ public static class DaemonCommand
         var pruning = profile.AutoPrune ? RunPruneAsync(prune, worktreeCleanup, profile.PruneOlderThanDays, lifetime.Token) : Task.CompletedTask;
         var connectorStop = new StopJob(store, connectorPrincipal,
             dispatcher.CancelRunning, dispatcher.CloseUnclaimedFollowUp, dispatcher.StopReconciled, dispatcher.ForgetReconciledOwnership,
-            releaseNative: dispatcher.ReleaseNative);
+            releaseNative: dispatcher.ReleaseNative, interruptRunning: dispatcher.InterruptRunning, signal: dispatcher.Signal,
+            interruptOnlyRunning: true);
         var connectorStopAgent = new StopAgent(store, connectorPrincipal, backends, dispatcher.SettleCompletedInteractive,
             cancelRunning: dispatcher.CancelRunning, executionStopped: dispatcher.ExecutionStopped);
         // The daemon is the sole writer of team workspaces; the singleton serializes Git mutations.
@@ -391,6 +392,7 @@ public static class DaemonCommand
                         sessionUsage: job => job.SessionId is null ? null : AgentTeamForge.Business.Features.Usage.SessionTokenUsage.ReadFinal(job.Backend, job.SessionId, null, job.Cwd),
                         sandboxDowngrade: backend => connectorAccept.SandboxDowngrade(backend, null),
                         cancelAndClose: connectorStopAgent.CancelAndClose,
+                        interruptJob: id => connectorStop.Execute(id, interrupt: true), interruptBlock: dispatcher.InterruptBlock,
                         pullRequests: new PRFactoryPullRequests(settings.Url, settings.Repositories, settings.GitHubUser, client,
                             connectorPublications, Log)).TickAsync(machineId, ct, intake);
                 PRFactoryConnection.PublishJoinTickets(state, connectorTeams, settings.Url, client.Bearer);

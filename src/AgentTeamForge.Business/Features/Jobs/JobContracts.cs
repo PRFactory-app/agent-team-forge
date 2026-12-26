@@ -58,6 +58,10 @@ public sealed record FollowUpRequest(string ParentJobId, string Instruction, str
     public string? Effort { get; init; }
     public bool Interrupt { get; init; }
     public bool Defer { get; init; }
+    /// <summary>With <see cref="Defer"/>: run before the ordinary turns that already wait.</summary>
+    public bool QueueFirst { get; init; }
+    /// <summary>Keep the turn in ATF's queue while the session runs, instead of handing it to Codex's own queue.</summary>
+    public bool HoldNative { get; init; }
     public bool ReplaceIfIdle { get; init; } = true;
     public int? TimeoutSeconds { get; init; }
     public int? QueueTtlSeconds { get; init; }
