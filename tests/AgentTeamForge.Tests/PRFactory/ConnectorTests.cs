@@ -197,6 +197,26 @@ public sealed class ConnectorTests
         Assert.Equal(4, capabilityCalls);
     }
 
+    [Theory]
+    [InlineData("multi-repo-v1", "1.1.0")]
+    [InlineData("base-wip-v1", "1.0.0")]
+    public async Task Base_conflict_sends_the_worker_version_for_the_server(string capability, string version)
+    {
+        string? query = null;
+        using var http = PRFactoryClient.CreateHttpClient("https://example.test", "token", new FakeHandler(request =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/worker/capabilities")
+            {
+                return new(HttpStatusCode.OK) { Content = new StringContent($"{{\"capabilities\":[\"{capability}\"]}}") };
+            }
+            query = request.RequestUri.Query;
+            return new(HttpStatusCode.OK);
+        }));
+        await new PRFactoryClient(http).ReportBaseConflictAsync(Guid.NewGuid(),
+            new([Guid.NewGuid()], ["base.txt"], Guid.NewGuid()), TestContext.Current.CancellationToken);
+        Assert.Equal($"?workerVersion={version}", query);
+    }
+
     [Fact]
     public async Task Handover_poll_is_capability_gated_and_uses_acceptance_identity()
     {
