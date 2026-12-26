@@ -8,7 +8,7 @@ namespace AgentTeamForge.Business.Features.Jobs;
 public enum ReconcileStop { Refused, Stopped, NoRecord }
 
 /// <summary>Commits cancellation before asking the dispatcher to stop its owned backend run.</summary>
-public sealed class StopJob(JobStore store, BoundPrincipal principal, Action<string> cancelRunning, Action<string>? closeUnclaimedFollowUp = null, Func<JobRecord, ReconcileStop>? stopReconciled = null, Action<JobRecord>? forgetReconciledOwnership = null, Action<string>? interruptRunning = null, Func<JobRecord, bool>? releaseNative = null, Action? signal = null)
+public sealed class StopJob(JobStore store, BoundPrincipal principal, Action<string> cancelRunning, Action<string>? closeUnclaimedFollowUp = null, Func<JobRecord, ReconcileStop>? stopReconciled = null, Action<JobRecord>? forgetReconciledOwnership = null, Action<string>? interruptRunning = null, Func<JobRecord, bool>? releaseNative = null, Action? signal = null, bool interruptOnlyRunning = false)
 {
     public const string AbsentOutcome = "stopped_absent";
 
@@ -38,6 +38,9 @@ public sealed class StopJob(JobStore store, BoundPrincipal principal, Action<str
             {
                 return JobResult.Fail(JobErrors.NotFound, $"No job {jobId} for this principal/team.");
             }
+            // The connector's interrupt must never become a full stop, which would also cancel the queued turns.
+            bool LeaveUncertain(JobRecord job) => interrupt && interruptOnlyRunning && job.Status == JobStatus.NeedsReconciliation;
+            if (LeaveUncertain(current)) { return JobResult.Ok(GetJob.ToView(current), "unchanged"); }
             if (releaseOnly && ReleaseAvailable(store, jobId, current.Status) && releaseNative?.Invoke(current) == true)
             {
                 return JobResult.Ok(GetJob.ToView(store.GetJob(jobId)!), "native_released") with
@@ -64,6 +67,7 @@ public sealed class StopJob(JobStore store, BoundPrincipal principal, Action<str
             {
                 return NativeFinished(current);
             }
+            if (LeaveUncertain(current)) { return JobResult.Ok(GetJob.ToView(current), "unchanged"); }
             if (current.Status == JobStatus.NeedsReconciliation)
             {
                 var observed = stopReconciled?.Invoke(current) ?? ReconcileStop.Refused;

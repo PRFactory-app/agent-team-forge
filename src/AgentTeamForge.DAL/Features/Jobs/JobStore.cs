@@ -397,11 +397,49 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         }
 
         var requestedParent = job.ParentJobId;
+        var relinkHead = new List<string>();
         if (job.DeferParent && parent is not null)
         {
-            using var tail = Command(connection, tx,
-                $"SELECT job_id FROM jobs WHERE job_id IN ({SessionPeers}) AND (status IN ('queued','running') OR session_id IS NOT NULL) ORDER BY rowid DESC LIMIT 1", ("$id", parent.JobId));
-            job = job with { ParentJobId = (string?)tail.ExecuteScalar() ?? parent.JobId };
+            string? Pick(string where) => TextValue(connection, tx,
+                $"SELECT job_id FROM jobs WHERE job_id IN ({SessionPeers}) AND {where} ORDER BY rowid DESC LIMIT 1", ("$id", parent.JobId));
+            var tail = Pick("(status IN ('queued','running') OR session_id IS NOT NULL)") ?? parent.JobId;
+            if (job.QueueFirst)
+            {
+                // Behind an earlier priority turn, or a turn that is not a message, else in front of the queue.
+                var anchor = Pick("status='queued' AND instr(options,';queue_first=1')>0")
+                    ?? Pick("status='queued' AND instr(options,';defer=1')=0")
+                    ?? Pick("status='running'")
+                    ?? TextValue(connection, tx, $"""
+                        SELECT parent_job_id FROM jobs WHERE job_id IN ({SessionPeers}) AND status='queued'
+                            AND parent_job_id NOT IN (SELECT job_id FROM jobs WHERE status='queued')
+                        ORDER BY rowid LIMIT 1
+                        """, ("$id", parent.JobId))
+                    ?? tail;
+                // The head of the ordinary waiting messages moves behind the new turn.
+                using (var heads = Command(connection, tx, $"""
+                    SELECT w.job_id FROM jobs w WHERE w.job_id IN ({SessionPeers}) AND w.status='queued'
+                        AND instr(w.options,';defer=1')>0 AND instr(w.options,';queue_first=1')=0
+                        AND NOT EXISTS (SELECT 1 FROM jobs p WHERE p.job_id=w.parent_job_id AND p.status='queued'
+                            AND instr(p.options,';defer=1')>0 AND instr(p.options,';queue_first=1')=0)
+                    """, ("$id", parent.JobId)))
+                using (var reader = heads.ExecuteReader())
+                {
+                    while (reader.Read()) { relinkHead.Add(reader.GetString(0)); }
+                }
+                requestedParent = anchor;
+                job = job with { ParentJobId = anchor };
+            }
+            else
+            {
+                // A priority turn can have the highest rowid without being the end of the queue.
+                while (TextValue(connection, tx,
+                    "SELECT job_id FROM jobs WHERE parent_job_id=$id AND status='queued' AND instr(options,';defer=1')>0 ORDER BY rowid DESC LIMIT 1",
+                    ("$id", tail)) is { } next)
+                {
+                    tail = next;
+                }
+                job = job with { ParentJobId = tail };
+            }
         }
 
         var jobId = "job_" + Guid.CreateVersion7().ToString("N");
@@ -430,6 +468,10 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
                 SELECT $id, target_key FROM wake_targets
                 WHERE target_key=$key AND generation=$generation AND active=1
                 """, ("$id", jobId), ("$key", job.WakeTargetKey), ("$generation", job.WakeGeneration.Value));
+        }
+        foreach (var head in relinkHead)
+        {
+            Execute(connection, tx, "UPDATE jobs SET parent_job_id=$parent WHERE job_id=$id", ("$parent", jobId), ("$id", head));
         }
         if (job.ParentJobId is { } chained) { UnarchiveChain(connection, tx, chained); }
         var interrupted = job.InterruptParent && parent?.Status == JobStatus.Running ? parent.JobId : null;
@@ -567,6 +609,9 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         foreach (var job in candidates)
         {
             if (eligible is not null && !eligible(job.JobId)) { continue; }
+            // A held turn stays in ATF's queue while any turn of its session runs, so a priority turn can still pass it.
+            if (job.Options.Contains(";hold_native=1", StringComparison.Ordinal) && Scalar(connection, tx,
+                $"SELECT count(*) FROM jobs WHERE status='running' AND job_id IN ({SessionPeers})", ("$id", job.JobId)) > 0) { continue; }
             if (job.ParentJobId is not { } parentId || GetJob(connection, tx, parentId) is not { SessionId: { } thread } parent
                 || parent.Status == JobStatus.Queued
                 || parent.Backend != "codex" || SessionFenced(connection, tx, parentId)
@@ -1616,6 +1661,12 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     {
         using var command = Command(connection, tx, sql, parameters);
         return (long)command.ExecuteScalar()!;
+    }
+
+    static string? TextValue(SqliteConnection connection, SqliteTransaction tx, string sql, params (string Name, object? Value)[] parameters)
+    {
+        using var command = Command(connection, tx, sql, parameters);
+        return command.ExecuteScalar() as string;
     }
 
     static int Execute(SqliteConnection connection, SqliteTransaction tx, string sql, params (string, object?)[] parameters)

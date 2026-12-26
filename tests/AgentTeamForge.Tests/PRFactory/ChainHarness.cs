@@ -40,7 +40,7 @@ sealed class ChainHarness : IDisposable
         Accept = accept;
         FollowUp = new FollowUpJob(Store, Connector, accept);
         Stop = new StopJob(Store, Connector, _ => { },
-            stopReconciled: _ => Reconcile);
+            stopReconciled: _ => Reconcile, interruptRunning: Store.ReconcileStoppedJob, interruptOnlyRunning: true);
         var stopAgent = new StopAgent(Store, Connector, new BackendCatalog().Register("codex", () => new ScriptedBackend(_ => [])),
             executionStopped: ExecutionStopped);
         cancelAndClose = stopAgent.CancelAndClose;
@@ -66,7 +66,7 @@ sealed class ChainHarness : IDisposable
         Accept = accept;
         FollowUp = new FollowUpJob(Store, Connector, accept);
         Stop = new StopJob(Store, Connector, _ => { },
-            stopReconciled: _ => Reconcile);
+            stopReconciled: _ => Reconcile, interruptRunning: Store.ReconcileStoppedJob, interruptOnlyRunning: true);
         var stopAgent = new StopAgent(Store, Connector, new BackendCatalog().Register("codex", () => new ScriptedBackend(_ => [])),
             executionStopped: ExecutionStopped);
         cancelAndClose = stopAgent.CancelAndClose;
@@ -125,11 +125,13 @@ sealed class ChainHarness : IDisposable
     }
 
     public PRFactoryWorkItems Adapter(bool baseWip = false, Func<SubmitJobRequest, JobResult>? submit = null,
-        Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null, TimeProvider? clock = null) => new(ChainServer.Url,
+        Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null, TimeProvider? clock = null,
+        Func<FollowUpRequest, JobResult>? followUp = null, Func<string, JobResult>? interruptJob = null) => new(ChainServer.Url,
         Server.Item.RepositoryId is { } repositoryId
             ? SecondaryId is { } secondary ? [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch), new RepositoryMapping(secondary, SecondaryRepo!)]
                 : [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch)] : [], Teams, client ?? Server.Client(),
-        submit ?? Accept.Execute, Store.GetJob, () => { }, log: Logs.Add, externalTeam: External, stopJob: Stop.Execute, followUp: FollowUp.Execute,
+        submit ?? Accept.Execute, Store.GetJob, () => { }, log: Logs.Add, externalTeam: External, stopJob: Stop.Execute, followUp: followUp ?? FollowUp.Execute,
+        interruptJob: interruptJob ?? (id => Stop.Execute(id, true)), interruptBlock: Dispatcher.InterruptBlock,
         authority: Authority, workspaces: new PRFactoryWorkspace(Workspaces), workspaceRoot: WorkspaceRoot, accounts: Accounts,
         publications: new PRFactoryPublicationStore(Database),
         interaction: new PRFactoryInteraction(HumanWaits, Teams, Store, FollowUp.Execute), humanWaits: HumanWaits, allowRepoLess: AllowRepoLess,
@@ -137,6 +139,12 @@ sealed class ChainHarness : IDisposable
         repositorySets: SecondaryId is null ? null : new PRFactoryRepositorySet(new PRFactoryRepositorySetStore(Database),
             new PRFactoryWorkspace(Workspaces), new PRFactoryWorkspaceStore(Database), new PRFactoryHandoverStore(Database)),
         sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, clock: clock);
+
+    DispatchJob? dispatcher;
+    /// <summary>Only asked which turns may be interrupted; the test still plays the backend.</summary>
+    public DispatchJob Dispatcher => dispatcher ??= new DispatchJob(Store,
+        new BackendCatalog().Register("codex", () => new ScriptedBackend(_ => [])), new SpikeLimits(), DurabilityCheckpoints.None,
+        new AdmissionGate(), Logs.Add);
 
     public Task TickAsync() => Adapter().TickAsync(Machine, CancellationToken.None);
 
@@ -194,6 +202,7 @@ sealed class ChainHarness : IDisposable
 
     public void Dispose()
     {
+        dispatcher?.Dispose();
         Authority.Dispose();
         Workspaces.Dispose();
         root.Dispose();

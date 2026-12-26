@@ -73,6 +73,12 @@ public sealed partial class PRFactoryClient
         return (await ServerCapabilitiesAsync(ct)).Contains("multi-repo-v1", StringComparer.Ordinal);
     }
 
+    /// <summary>Only a server that lists it gets the message states and the <c>Interrupted</c> member state.</summary>
+    public async Task<bool> SupportsMessageInterruptAsync(CancellationToken ct)
+    {
+        return (await ServerCapabilitiesAsync(ct)).Contains(MessageInterruptV1, StringComparer.Ordinal);
+    }
+
     public async Task<bool> SupportsBaseWipAsync(CancellationToken ct)
     {
         return (await ServerCapabilitiesAsync(ct)).Contains("base-wip-v1", StringComparer.Ordinal);

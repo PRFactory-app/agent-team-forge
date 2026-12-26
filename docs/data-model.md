@@ -156,6 +156,7 @@ State for claimed PRFactory work items ([PRFactory connector](prfactory-connecto
 | `prfactory_members` | Stable job per `(server, work_item_id, member, turn)`, so a repeated claim or command never submits twice |
 | `prfactory_external` | External recipe members: mapped external team, current ticket and expiry, upload flag, reply cursor, `closed` |
 | `prfactory_command_receipts` | Server commands already handled, with the outcome |
+| `prfactory_messages` | Delivery state of each ticket-page message per `(server, work_item_id, command_id)`: member, `interrupt`, the message turn, the interrupted turn, state, reason, revision and reported revision (v38) |
 
 ## Pruning
 

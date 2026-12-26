@@ -314,4 +314,39 @@ public sealed class DispatchJobTests
         command.CommandText = sql;
         command.ExecuteNonQuery();
     }
+
+    [Theory]
+    [InlineData("interrupted", true)]
+    [InlineData("interrupted", false)]
+    [InlineData("stopped", true)]
+    public async Task Restart_releases_the_fence_of_an_interrupted_turn_when_its_process_is_gone(string reason, bool gone)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "process markers are read from /proc");
+        using var f = new JobFixture();
+        var p = f.Submit("p");
+        var claim = f.Store.BeginNextAttempt()!;
+        var run = new RunRef(p.JobId, claim.RunId, claim.Generation, claim.Correlation);
+        f.Store.RecordSession(run, "native");
+        // Process 1 has an environment that cannot be read, so a run that names it cannot be proven gone.
+        f.Store.RecordBackendEvidence(run, gone ? int.MaxValue : 1, acked: false);
+        var m = new FollowUpJob(f.Store, JobFixture.Operator, f.Accept())
+            .Execute(new FollowUpRequest(p.JobId, "next", "m") { Defer = true }).Job!;
+        f.Store.CancelOwned(p.JobId, reason);
+        if (reason == "stopped") { m = f.Submit("other"); }
+        var restarted = f.NewStore();
+        using var dispatcher = new DispatchJob(restarted, new ScriptedBackend(r => [new BackendEvidence.Result(r.Correlation, "ok")]),
+            f.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        using var lifetime = new CancellationTokenSource();
+        var loop = dispatcher.RunAsync(lifetime.Token);
+        await dispatcher.RestartResolved.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+
+        var released = reason == "interrupted" && gone;
+        Assert.Equal(!released, restarted.IsSessionFenced(p.JobId));
+        if (released) { await Bounded.Until(() => restarted.GetJob(m.JobId)!.Status == JobStatus.Completed, "the message turn"); }
+        else if (reason == "interrupted") { Assert.Equal(JobStatus.Queued, restarted.GetJob(m.JobId)!.Status); }
+
+        await lifetime.CancelAsync();
+        await loop;
+        if (released) { Assert.Single(restarted.GetRuns(m.JobId)); }
+    }
 }
