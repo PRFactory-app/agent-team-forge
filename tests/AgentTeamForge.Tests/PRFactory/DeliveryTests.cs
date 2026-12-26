@@ -261,7 +261,7 @@ public sealed class DeliveryTests
         var id = f.Teams.MemberJob(Fixture.Url, f.Item.Id, "lead", 0)!;
         const string message = "before-url https://svc:urlsecret7@example.org/v1 after-url before-header Bearer bearersecret1234567890 after-header body {\"api_key\":\"apikeysecret7\"}";
         var claude = f.Script(
-            """{"type":"assistant","is_api_error_message":true,"error":"server_error","message":{"content":[{"type":"text","text":""" + JsonSerializer.Serialize(message) + "}]}}",
+            """{"type":"assistant","is_api_error_message":true,"error":"server_error","message":{"content":[{"type":"text","text":""" + JsonSerializer.Serialize(message, PRFactoryWorkItemJson.Default.String) + "}]}}",
             """{"type":"result","subtype":"success","is_error":true,"result":"failed","session_id":"s-1"}""");
 
         await f.Run("claude", new ClaudeCodeBackend(claude));
@@ -269,11 +269,12 @@ public sealed class DeliveryTests
 
         var log = f.Logs.Read(id).Text;
         var output = f.Joined("job-output");
+        string[] secrets = ["urlsecret7", "bearersecret", "apikeysecret7"];
+        string[] kept = ["before-url", "https://[redacted]@example.org/v1", "after-url", "before-header", "Bearer [redacted] after-header"];
         Assert.All(new[] { log, output }, text =>
         {
-            Assert.All(new[] { "urlsecret7", "bearersecret", "apikeysecret7" }, secret => Assert.DoesNotContain(secret, text, StringComparison.Ordinal));
-            Assert.All(new[] { "before-url", "https://[redacted]@example.org/v1", "after-url", "before-header", "Bearer [redacted] after-header" },
-                words => Assert.Contains(words, text, StringComparison.Ordinal));
+            Assert.All(secrets, secret => Assert.DoesNotContain(secret, text, StringComparison.Ordinal));
+            Assert.All(kept, words => Assert.Contains(words, text, StringComparison.Ordinal));
         });
         var logged = Assert.Single(log.Split('\n'), l => l.StartsWith("{\"type\":\"assistant\"", StringComparison.Ordinal));
         using var document = JsonDocument.Parse(logged);
