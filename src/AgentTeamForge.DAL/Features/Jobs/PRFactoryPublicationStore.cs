@@ -46,6 +46,22 @@ public sealed class PRFactoryPublicationStore(JobDatabase database)
         return found;
     }
 
+    /// <summary>The publications that read this checkout.</summary>
+    public IReadOnlyList<PublicationReceipt> ForLeadPath(string leadPath)
+    {
+        using var db = database.OpenConnection();
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT intent,verified_at FROM prfactory_publications";
+        using var reader = cmd.ExecuteReader();
+        var found = new List<PublicationReceipt>();
+        while (reader.Read())
+        {
+            var intent = JsonSerializer.Deserialize(reader.GetString(0), PublicationJson.Default.PublicationIntent)!;
+            if (intent.LeadPath == leadPath) { found.Add(new(intent, reader.IsDBNull(1) ? null : reader.GetString(1))); }
+        }
+        return found;
+    }
+
     /// <summary>The documents kept for a Retry of this publication, or null.</summary>
     public string? Documents(string id)
     {

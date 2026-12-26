@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AgentTeamForge.DAL.Files;
 using AgentTeamForge.Business;
 using AgentTeamForge.Host.Hosting;
 using AgentTeamForge.Host.Features.Setup;
@@ -93,11 +94,26 @@ public static class ClientCommand
     }
 
     /// <summary>Starts the daemon if needed, as every daemon-backed command does ("the daemon starts on first use").</summary>
-    internal static async Task<bool> EnsureDaemonAsync(StateDirectory state)
+    /// <remarks>With <c>preview</c>, a daemon that this call starts skips its first daily prune, so a dry run removes nothing.</remarks>
+    internal static async Task<bool> EnsureDaemonAsync(StateDirectory state, bool preview = false)
     {
         _ = StateDirectory.ReadPrivateFile(state.CredentialFile);
-        return await SetupCommand.StartAsync(new Dictionary<string, string> { ["state-dir"] = state.Path }, quiet: true) == 0;
+        var marker = Path.Combine(state.Path, SkipFirstPruneFile);
+        if (preview)
+        {
+            await using var file = new FileStream(marker, PrivateFiles.Options(FileMode.Create, FileAccess.Write));
+        }
+        try
+        {
+            return await SetupCommand.StartAsync(new Dictionary<string, string> { ["state-dir"] = state.Path }, quiet: true) == 0;
+        }
+        finally
+        {
+            if (preview) { File.Delete(marker); }
+        }
     }
+
+    internal const string SkipFirstPruneFile = "skip-first-prune";
 
     /// <summary>An unparsable value is sent as 0 so the daemon rejects it rather than ignoring it.</summary>
     static int? Seconds(IReadOnlyDictionary<string, string> options, string name) =>

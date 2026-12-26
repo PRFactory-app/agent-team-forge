@@ -664,4 +664,29 @@ public sealed class PublishRetryTests
         var result = JsonElement.Parse(h.Server.Completions[^1].GetProperty("resultMarkdown").GetString()!);
         Assert.Equal(7, result.GetProperty("number").GetInt32());
     }
+
+    [Fact]
+    public async Task Retry_after_a_prune_publishes_from_the_kept_checkout()
+    {
+        using var h = new ChainHarness(Implementation());
+        var source = await FailSource(h);
+        var clock = new LaterClock();
+        var results = new List<WorktreeCleanupResult>();
+
+        await new PhaseWorkspacePrune(h.Cleanup(clock)).RunAsync(false, results.Add, TestContext.Current.CancellationToken);
+
+        Assert.Equal(PhaseWorkspaceReasons.PhaseNotFinished, Assert.Single(results).Reason);
+        AllowPush(h);
+        OfferRetry(h, source.Id);
+        await h.TickAsync();
+        Assert.Equal(source.Head, h.RemoteHead(source.Branch));
+        Assert.Single(h.Server.Completions);
+        AssertNoQueuedJob(h);
+    }
+
+    sealed class LaterClock : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.AddYears(1);
+    }
+
 }

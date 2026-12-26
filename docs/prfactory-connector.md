@@ -367,6 +367,12 @@ completion. Completion sends that branch/SHA plus a verified `publication`
 block so PRFactory can open the PR without a server checkout. Dirty trees and
 push failures fail the phase; read-only phases never push.
 
+One day after a phase completes successfully, ATF removes its checkouts if
+nothing of value would be lost. A held, failed or cancelled phase keeps them.
+The local branches stay. A later follow-up to such a job fails
+`worktree_missing`. The full conditions and reason codes are in
+[Usage](usage.md#checkouts-of-finished-prfactory-phases).
+
 ### Retry after a failed publication
 
 ATF records the finished commit before it contacts the remote. A git failure
@@ -538,8 +544,9 @@ Dirty buffers are never represented by that receipt. A release requires clean
 lead and child workspaces, a matching WIP receipt and an explicit server
 acknowledgement bound to the acceptance identity. An adopting host verifies
 that its requested WIP branch tip equals the exact server-provided SHA before
-dispatch. Cleanup of owned, inactive worktrees requires both receipts and a
-retention interval; ordinary phase completion does not erase them.
+dispatch. Cleanup of released, inactive worktrees requires both receipts. A
+successfully completed phase without a release follows the removal rules in
+[Workspaces and publication](#workspaces-and-publication).
 
 ## Phase artefacts
 

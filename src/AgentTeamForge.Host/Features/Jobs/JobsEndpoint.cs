@@ -22,7 +22,7 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
     GetJob? connectorGet = null, Func<string, string, AttemptClaim?>? takeNativeClaude = null,
     RemoveWorktree? removeWorktree = null, WorktreeCleanup? worktreeCleanup = null, Func<string?, string?, string, bool?>? agentLive = null, InteractiveRetentionConfiguration? retentionSettings = null, Action<string, string>? releaseNativeTurn = null, AgentTeamForge.Business.Features.Usage.SessionTokenUsage? usage = null,
     StopIdleAgents? stopIdle = null, ArchiveJobs? archive = null, SandboxConfiguration? sandboxSettings = null,
-    Func<IReadOnlyList<string>>? prfactoryFences = null)
+    Func<IReadOnlyList<string>>? prfactoryFences = null, PhaseWorkspacePrune? workspacePrune = null)
 {
     JobResult ReadJob(IpcRequest request)
     {
@@ -372,6 +372,17 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
                 var (removal, removalError) = removeWorktree.ExecuteAsync(request.JobId ?? string.Empty, request.Force, request.DryRun, CancellationToken.None).GetAwaiter().GetResult();
                 return removal is null ? new IpcResponse(false, removalError)
                     : new IpcResponse(true, Outcome: removal.Outcome, Worktrees: [removal]);
+            case IpcProtocol.JobPruneWorkspaces:
+                if (workspacePrune is null || request.LeadSessionId is not null) { return new IpcResponse(false, JobErrors.BackendUnavailable); }
+                var started = workspacePrune.Start(request.DryRun);
+                return started == JobErrors.PruneRunning ? new IpcResponse(false, started) : new IpcResponse(true, Outcome: started);
+            case IpcProtocol.JobPruneWorkspacesStatus:
+                if (workspacePrune is null || request.LeadSessionId is not null) { return new IpcResponse(false, JobErrors.BackendUnavailable); }
+                var offset = request.Offset ?? 0;
+                if (offset < 0) { return new IpcResponse(false, JobErrors.InvalidRequest); }
+                if (workspacePrune.Status(offset) is not { } page) { return new IpcResponse(false, JobErrors.NotFound); }
+                return new IpcResponse(true, Outcome: page.Running ? "running" : "done", Worktrees: page.Page,
+                    Counts: new Dictionary<string, int> { ["examined"] = page.Examined, ["total"] = page.Total });
             case IpcProtocol.JobPruneWorktrees:
                 if (worktreeCleanup is null || request.Force && request.JobId is null) { return new IpcResponse(false, JobErrors.InvalidRequest); }
                 var results = new List<WorktreeCleanupResult>();

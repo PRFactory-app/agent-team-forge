@@ -8,7 +8,48 @@ namespace AgentTeamForge.Tests.Features.Jobs;
 
 public sealed class SchemaTests
 {
-    const string UndoV37 = "ALTER TABLE prfactory_stream_positions DROP COLUMN result_final; DELETE FROM schema_migrations WHERE version=40; ALTER TABLE prfactory_publications DROP COLUMN documents; DELETE FROM schema_migrations WHERE version=39; DROP TABLE prfactory_messages; DELETE FROM schema_migrations WHERE version=38; DROP INDEX events_run; DROP INDEX jobs_parent; DROP INDEX jobs_requested_parent; DROP INDEX native_claude_child; DELETE FROM schema_migrations WHERE version=37; ";
+    const string UndoV37 = "DROP TABLE prfactory_workspace_removals; DELETE FROM schema_migrations WHERE version=41; ALTER TABLE prfactory_stream_positions DROP COLUMN result_final; DELETE FROM schema_migrations WHERE version=40; ALTER TABLE prfactory_publications DROP COLUMN documents; DELETE FROM schema_migrations WHERE version=39; DROP TABLE prfactory_messages; DELETE FROM schema_migrations WHERE version=38; DROP INDEX events_run; DROP INDEX jobs_parent; DROP INDEX jobs_requested_parent; DROP INDEX native_claude_child; DELETE FROM schema_migrations WHERE version=37; ";
+
+    [Fact]
+    public void Version_40_adds_the_workspace_removals_table_and_keeps_the_workspaces()
+    {
+        using var dir = new TempStateDir();
+        var path = dir.File("jobs.db");
+        var database = JobDatabase.Create(path, TimeSpan.FromSeconds(1));
+        var id = Guid.NewGuid();
+        new PRFactoryTeamStore(database).CreateIfAbsent("server", id, "{}");
+        new PRFactoryWorkspaceStore(database).Save(new WorkspaceSnapshot($"server|{id:D}", null, null, null, null, null, null, null, null,
+            "/root", "/root/lead", "/root/documents", false, []));
+        new PRFactoryPublicationStore(database).SaveIntent(new("publication", "server", id, id, "machine", "job", "repository",
+            $"server|{id:D}", "/root/lead", "remote", "internal", "publish", "base", "head", null));
+        string Rows()
+        {
+            using var connection = database.OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT (SELECT group_concat(work_item_id||state||updated_at) FROM prfactory_teams)
+                    ||(SELECT group_concat(workspace_key||snapshot) FROM prfactory_workspaces)
+                    ||(SELECT group_concat(publication_id||intent) FROM prfactory_publications)
+                """;
+            return (string)command.ExecuteScalar()!;
+        }
+        var before = Rows();
+        using (var connection = database.OpenConnection())
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "DROP TABLE prfactory_workspace_removals; DELETE FROM schema_migrations WHERE version=41;";
+            command.ExecuteNonQuery();
+        }
+
+        JobDatabase.Open(path, TimeSpan.FromSeconds(1));
+        var upgraded = JobDatabase.Open(path, TimeSpan.FromSeconds(1));
+
+        using var check = upgraded.OpenConnection();
+        using var query = check.CreateCommand();
+        query.CommandText = "SELECT (SELECT max(version) FROM schema_migrations)||'|'||(SELECT count(*) FROM prfactory_workspace_removals)";
+        Assert.Equal("41|0", query.ExecuteScalar());
+        Assert.Equal(before, Rows());
+    }
 
     [Fact]
     public void Version_17_connector_rows_survive_wave_two_upgrade()

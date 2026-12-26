@@ -987,7 +987,7 @@ public sealed class DispatchJob : IDisposable
                     return;
                 }
                 WorktreeRefusal? refusal;
-                try { refusal = JobWorktree.Prepare(claim.Job, deadline.Token); }
+                try { refusal = PrepareWorkspace(claim.Job, deadline.Token); }
                 catch (WorkspaceCheckIncompleteException ex)
                 {
                     // A slow git on a loaded machine proves nothing about the worktree: no backend effect occurred, so try again.
@@ -1863,11 +1863,24 @@ public sealed class DispatchJob : IDisposable
         try
         {
             NativeWorkspaceChecking?.Invoke(job);
-            if (JobWorktree.Prepare(job) is not { } refusal) { return true; }
+            if (PrepareWorkspace(job) is not { } refusal) { return true; }
             log($"{job.JobId}: native turn not delivered, {refusal.Reason}: {refusal.Detail}");
         }
         catch (WorkspaceCheckIncompleteException ex) { log($"{job.JobId}: native turn not delivered: {ex.Message}"); }
         return false;
+    }
+
+    /// <summary>The workspace check before a turn. It also refuses a follow-up into a PRFactory checkout that the cleanup removed.</summary>
+    WorktreeRefusal? PrepareWorkspace(JobRecord job, CancellationToken ct = default)
+    {
+        if (JobWorktree.Prepare(job, ct) is { } refusal) { return refusal; }
+        if (job is not { ParentJobId: not null, WorktreePath: null, Cwd: { } cwd } || Directory.Exists(cwd)
+            || Path.GetDirectoryName(store.WorktreeRoot) is not { } state
+            || !SandboxLaunch.Contains(Path.Combine(state, SandboxLaunch.PRFactoryWorkspaces), cwd))
+        {
+            return null;
+        }
+        return new(JobWorktree.Missing, $"{cwd} was removed after its PRFactory phase finished; submit a new job.");
     }
 
     void End(RunRef run, string status, string reason, string? message = null, bool turnEnded = false)

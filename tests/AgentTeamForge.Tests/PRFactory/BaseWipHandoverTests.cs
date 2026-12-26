@@ -1,3 +1,4 @@
+using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
 
@@ -449,6 +450,43 @@ public sealed class BaseWipHandoverTests
         h.Server.HandoverRequested = false;
         await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
         Assert.False(PRFactoryWorkItems.HasHeldNotice(ChainServer.Url, item.Id));
+    }
+
+    [Fact]
+    public async Task Released_workspace_is_removed_without_the_one_day_limit()
+    {
+        var item = new PRFactoryWorkItem
+        {
+            Id = Guid.NewGuid(),
+            TicketKey = "PRF-42",
+            Type = "Implementation",
+            RepositoryId = Guid.NewGuid(),
+            LeaseToken = Guid.NewGuid(),
+            AgentType = PRFactoryAgentType.Codex,
+            Prompt = "Work"
+        };
+        using var h = new ChainHarness(item);
+        h.Server.BaseWipSupported = true;
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        var key = $"{ChainServer.Url}|{item.Id:D}";
+        var workspace = h.Workspaces.Get(key)!;
+        var released = ChainHarness.Commit(workspace.LeadPath, "work.txt", "released");
+        const string branch = "wip/source/PRF-42";
+        ChainHarness.Git(workspace.LeadPath, "push", "origin", released + ":refs/heads/" + branch);
+        var store = new PRFactoryHandoverStore(h.Database);
+        store.SaveWip(new WipRecord(key, branch, released, null, "reported", "receipt-1"));
+        store.RecordRelease(key, new WipReleaseRecord("release-1", released, DateTimeOffset.UtcNow));
+        h.Teams.Finish(ChainServer.Url, item.Id, "completed");
+        h.RunQueued(_ => { }); // The release stopped the turns of the phase.
+        var results = new List<WorktreeCleanupResult>();
+
+        await new PhaseWorkspacePrune(h.Cleanup(TimeProvider.System)).RunAsync(false, results.Add, TestContext.Current.CancellationToken);
+
+        Assert.Equal(PhaseWorkspaceReasons.Released, Assert.Single(results).Reason);
+        Assert.True(Directory.Exists(workspace.LeadPath));
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        Assert.False(Directory.Exists(workspace.LeadPath), string.Join('\n', h.Logs));
     }
 
     [Fact]

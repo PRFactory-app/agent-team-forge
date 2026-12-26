@@ -12,7 +12,7 @@ public sealed class WorktreeCleanup(JobStore store, BackendCatalog backends)
 {
     internal Action<string, string, string>? BeforeBranchDelete { get; set; }
     static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
-    static readonly string[] Disposable =
+    internal static readonly string[] Disposable =
     [
         "bin", "obj", "TestResults", "artifacts", "evidence", "node_modules", ".vs", "__pycache__", ".pytest_cache", ".venv", ".next", ".turbo",
     ];
@@ -51,18 +51,8 @@ public sealed class WorktreeCleanup(JobStore store, BackendCatalog backends)
             return Kept("not_owned_path");
         }
 
-        var jobs = store.GetJobsByWorktreePath(path);
-        foreach (var job in jobs)
-        {
-            if (job.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation || store.IsSessionFenced(job.JobId))
-            {
-                return Kept("job_active");
-            }
-        }
-        foreach (var job in jobs)
-        {
-            if (AgentLive(job)) { return Kept("agent_live", ["stop_agent first"]); }
-        }
+        var (use, _) = InUse(store.GetJobsByWorktreePath(path));
+        if (use is not null) { return Kept(use, use == "agent_live" ? ["stop_agent first"] : null); }
 
         var status = await JobWorktree.GitAsync(path, Timeout, ct, "status", "--porcelain", "--untracked-files=all");
         if (status is null) { return Kept("git_unknown"); }
@@ -119,6 +109,16 @@ public sealed class WorktreeCleanup(JobStore store, BackendCatalog backends)
         return new(path, id, "removed");
     }
 
+    /// <summary>Why these jobs still use their checkout (job_active with their ids, or agent_live); a null reason when none does.</summary>
+    internal (string? Reason, IReadOnlyList<string> JobIds) InUse(IEnumerable<JobRecord> jobs)
+    {
+        var all = jobs.ToArray();
+        string[] active = [.. all.Where(job => job.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation
+            || store.IsSessionFenced(job.JobId)).Select(job => job.JobId)];
+        if (active.Length != 0) { return ("job_active", active); }
+        return all.Any(AgentLive) ? ("agent_live", []) : (null, []);
+    }
+
     bool AgentLive(JobRecord job)
     {
         try
@@ -158,16 +158,22 @@ public sealed class WorktreeCleanup(JobStore store, BackendCatalog backends)
 
     static string[] Lines(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
-    /// <summary>Ignored entries that are not disposable build output; null when git could not answer.</summary>
-    public static async Task<IReadOnlyList<string>?> NonDisposableIgnoredAsync(string path, CancellationToken ct)
+    /// <summary>Every ignored entry of a checkout, a full ignored directory as one entry; null when git could not answer.</summary>
+    internal static async Task<IReadOnlyList<string>?> IgnoredEntriesAsync(string path, CancellationToken ct)
     {
         var output = await JobWorktree.GitRawAsync(path, Timeout, ct, "status", "--porcelain", "--ignored=matching", "-z");
         if (output is null || Encoding.UTF8.GetByteCount(output) >= JobWorktree.OutputCap) { return null; }
+        return [.. output.Split('\0', StringSplitOptions.RemoveEmptyEntries)
+            .Where(entry => entry.StartsWith("!! ", StringComparison.Ordinal)).Select(entry => entry[3..])];
+    }
+
+    /// <summary>Ignored entries that are not disposable build output; null when git could not answer.</summary>
+    public static async Task<IReadOnlyList<string>?> NonDisposableIgnoredAsync(string path, CancellationToken ct)
+    {
+        if (await IgnoredEntriesAsync(path, ct) is not { } entries) { return null; }
         var found = new List<string>();
-        foreach (var entry in output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        foreach (var name in entries)
         {
-            if (!entry.StartsWith("!! ", StringComparison.Ordinal)) { continue; }
-            var name = entry[3..];
             // Root-level SDK link that workers create to the main checkout's .tools; unlinking it loses nothing.
             if (name == ".tools" && new FileInfo(Path.Combine(path, name)).LinkTarget is not null) { continue; }
             var last = name.TrimEnd('/').Split('/')[^1];

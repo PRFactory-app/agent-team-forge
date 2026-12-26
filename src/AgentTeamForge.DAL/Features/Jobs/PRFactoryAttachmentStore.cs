@@ -45,6 +45,19 @@ public sealed partial class PRFactoryTeamStore
         transaction.Commit();
     }
 
+    public IReadOnlyList<PRFactoryAttachment> UploadedAttachments(string server, Guid id)
+    {
+        using var connection = database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT client_key, content_type, payload FROM prfactory_attachments WHERE server=$server AND work_item_id=$id AND uploaded=1";
+        command.Parameters.AddWithValue("$server", server);
+        command.Parameters.AddWithValue("$id", id.ToString("D"));
+        using var reader = command.ExecuteReader();
+        var rows = new List<PRFactoryAttachment>();
+        while (reader.Read()) { rows.Add(new(reader.GetString(0), reader.GetString(1), (byte[])reader[2])); }
+        return rows;
+    }
+
     public void AttachmentUploaded(string server, Guid id, string key)
     {
         using var connection = database.OpenConnection();
