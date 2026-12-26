@@ -120,6 +120,7 @@ public sealed partial class PiBackend(string executable = "pi") : IJobBackend
         readonly Stream _stdout = new CapturingReadStream(process.StandardOutput.BaseStream, "stdout", output);
         readonly Task<string> _stderrDrain = BackendSessionErrors.ReadStderrAsync(new CapturingReadStream(process.StandardError.BaseStream, "stderr", output));
         bool _deliveryFailed;
+        public bool DeliveryFailed => _deliveryFailed;
 
         public int? ProcessId => _process.Id;
         public bool OwnedChildAlive => !_process.HasExited;

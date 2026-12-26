@@ -397,11 +397,50 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         }
 
         var requestedParent = job.ParentJobId;
+        var relinkHead = new List<string>();
         if (job.DeferParent && parent is not null)
         {
-            using var tail = Command(connection, tx,
-                $"SELECT job_id FROM jobs WHERE job_id IN ({SessionPeers}) AND (status IN ('queued','running') OR session_id IS NOT NULL) ORDER BY rowid DESC LIMIT 1", ("$id", parent.JobId));
-            job = job with { ParentJobId = (string?)tail.ExecuteScalar() ?? parent.JobId };
+            string? Pick(string where) => TextValue(connection, tx,
+                $"SELECT job_id FROM jobs WHERE job_id IN ({SessionPeers}) AND {where} ORDER BY rowid DESC LIMIT 1", ("$id", parent.JobId));
+            var tail = Pick("(status IN ('queued','running') OR session_id IS NOT NULL)") ?? parent.JobId;
+            if (job.QueueFirst)
+            {
+                // Behind an earlier priority turn, or a turn that is not a message, else in front of the queue.
+                var anchor = Pick("status='queued' AND instr(options,';queue_first=1')>0")
+                    ?? Pick("status='queued' AND instr(options,';defer=1')=0")
+                    ?? Pick("status='running'")
+                    ?? TextValue(connection, tx, $"""
+                        SELECT parent_job_id FROM jobs WHERE job_id IN ({SessionPeers}) AND status='queued'
+                            AND parent_job_id NOT IN (SELECT job_id FROM jobs WHERE status='queued')
+                        ORDER BY rowid LIMIT 1
+                        """, ("$id", parent.JobId))
+                    ?? tail;
+                // The head of the ordinary waiting messages moves behind the new turn.
+                using (var heads = Command(connection, tx, $"""
+                    SELECT w.job_id FROM jobs w WHERE w.job_id IN ({SessionPeers}) AND w.status='queued'
+                        AND instr(w.options,';defer=1')>0 AND instr(w.options,';queue_first=1')=0
+                        AND NOT EXISTS (SELECT 1 FROM jobs p WHERE p.job_id=w.parent_job_id AND p.status='queued'
+                            AND instr(p.options,';defer=1')>0 AND instr(p.options,';queue_first=1')=0)
+                    """, ("$id", parent.JobId)))
+                using (var reader = heads.ExecuteReader())
+                {
+                    while (reader.Read()) { relinkHead.Add(reader.GetString(0)); }
+                }
+                requestedParent = anchor;
+                job = job with { ParentJobId = anchor };
+            }
+            else
+            {
+                // A priority turn can have the highest rowid without being the end of the queue: the end is the
+                // queued turn that no queued turn waits behind, else the turn that runs.
+                var last = TextValue(connection, tx, $"""
+                    SELECT w.job_id FROM jobs w WHERE w.job_id IN ({SessionPeers}) AND w.status='queued'
+                        AND NOT EXISTS (SELECT 1 FROM jobs c WHERE c.parent_job_id=w.job_id AND c.status='queued')
+                    ORDER BY w.rowid DESC LIMIT 1
+                    """, ("$id", parent.JobId))
+                    ?? Pick("status='running'");
+                job = job with { ParentJobId = last ?? tail };
+            }
         }
 
         var jobId = "job_" + Guid.CreateVersion7().ToString("N");
@@ -430,6 +469,10 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
                 SELECT $id, target_key FROM wake_targets
                 WHERE target_key=$key AND generation=$generation AND active=1
                 """, ("$id", jobId), ("$key", job.WakeTargetKey), ("$generation", job.WakeGeneration.Value));
+        }
+        foreach (var head in relinkHead)
+        {
+            Execute(connection, tx, "UPDATE jobs SET parent_job_id=$parent WHERE job_id=$id", ("$parent", jobId), ("$id", head));
         }
         if (job.ParentJobId is { } chained) { UnarchiveChain(connection, tx, chained); }
         var interrupted = job.InterruptParent && parent?.Status == JobStatus.Running ? parent.JobId : null;
@@ -567,6 +610,9 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         foreach (var job in candidates)
         {
             if (eligible is not null && !eligible(job.JobId)) { continue; }
+            // A held turn stays in ATF's queue while any turn of its session runs, so a priority turn can still pass it.
+            if (job.Options.Contains(";hold_native=1", StringComparison.Ordinal) && Scalar(connection, tx,
+                $"SELECT count(*) FROM jobs WHERE status='running' AND job_id IN ({SessionPeers})", ("$id", job.JobId)) > 0) { continue; }
             if (job.ParentJobId is not { } parentId || GetJob(connection, tx, parentId) is not { SessionId: { } thread } parent
                 || parent.Status == JobStatus.Queued
                 || parent.Backend != "codex" || SessionFenced(connection, tx, parentId)
@@ -908,6 +954,25 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         tx.Commit();
         return 0;
     });
+
+    /// <summary>
+    /// Records that the prompt of a turn is about to be written (<paramref name="sent"/> false), or was written.
+    /// A run without the first record has provably not received its prompt.
+    /// </summary>
+    public void RecordPrompt(RunRef run, bool sent) => Write(connection =>
+    {
+        using var tx = connection.BeginTransaction(deferred: false);
+        Execute(connection, tx, "INSERT INTO events(job_id, run_id, kind, created_at) VALUES ($id, $run, $kind, $now)",
+            ("$id", run.JobId), ("$run", run.RunId), ("$kind", sent ? "prompt_sent" : "prompt_sending"), ("$now", Now()));
+        tx.Commit();
+        return 0;
+    });
+
+    /// <summary>The job accepted under this scoped key, if any.</summary>
+    public JobRecord? FindByKey(string principal, string team, string operation, string key) => Read(connection =>
+        QuerySingle(connection, null,
+            $"SELECT {JobColumns}, j.fingerprint FROM jobs j WHERE j.principal=$p AND j.team=$t AND j.operation=$o AND j.idempotency_key=$k",
+            ("$p", principal), ("$t", team), ("$o", operation), ("$k", key))?.Job);
 
     /// <summary>Records the backend's native session on the job, fenced to the current started run.</summary>
     public bool RecordSession(RunRef run, string sessionId) => Write(connection =>
@@ -1324,6 +1389,27 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     {
         using var tx = connection.BeginTransaction(deferred: false);
         var pending = releaseNative && NativeInterrupt(connection, tx, jobId) is not null;
+        // A ticket-page message whose prompt was provably never written is queued again, one time.
+        if (!releaseNative && Execute(connection, tx, """
+                UPDATE jobs SET status='queued', session_fenced=0, reason_code=NULL, updated_at=$now
+                WHERE job_id=$id AND status='needs_reconciliation' AND reason_code='daemon_restart_uncertain'
+                  AND instr(options,';hold_native=1')>0
+                  AND NOT EXISTS (SELECT 1 FROM runs WHERE job_id=$id AND acked=1)
+                  AND NOT EXISTS (SELECT 1 FROM events WHERE job_id=$id AND kind IN ('prompt_sending','prompt_requeued'))
+                  AND NOT EXISTS (SELECT 1 FROM native_claude_attempts WHERE job_id=$id)
+                  AND NOT EXISTS (SELECT 1 FROM native_codex_attempts WHERE job_id=$id)
+                """, ("$id", jobId), ("$now", Now())) == 1)
+        {
+            Execute(connection, tx, """
+                UPDATE runs SET state='failed', reason_code='daemon_restart_agent_gone'
+                WHERE job_id=$id AND state='needs_reconciliation';
+                UPDATE dispatch_intents SET state='unattempted' WHERE job_id=$id;
+                INSERT INTO events(job_id, kind, created_at) VALUES ($id, 'prompt_requeued', $now);
+                """, ("$id", jobId), ("$now", Now()));
+            RearmWake(connection, tx, jobId);
+            tx.Commit();
+            return true;
+        }
         var updated = Execute(connection, tx, """
             UPDATE jobs SET status='failed', session_fenced=0, reason_code='daemon_restart_agent_gone', updated_at=$now
             WHERE job_id=$id AND status='needs_reconciliation' AND (reason_code='daemon_restart_uncertain' OR $pending=1)
@@ -1616,6 +1702,12 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     {
         using var command = Command(connection, tx, sql, parameters);
         return (long)command.ExecuteScalar()!;
+    }
+
+    static string? TextValue(SqliteConnection connection, SqliteTransaction tx, string sql, params (string Name, object? Value)[] parameters)
+    {
+        using var command = Command(connection, tx, sql, parameters);
+        return command.ExecuteScalar() as string;
     }
 
     static int Execute(SqliteConnection connection, SqliteTransaction tx, string sql, params (string, object?)[] parameters)

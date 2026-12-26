@@ -23,6 +23,11 @@ sealed class ChainServer(PRFactoryWorkItem item)
     public bool LoseBlobResponse { get; set; }
     public HttpStatusCode? BlobRejection { get; set; }
     public HttpStatusCode? StreamRejection { get; set; }
+    /// <summary>The server lists message-interrupt-v1.</summary>
+    public bool MessageInterruptSupported { get; set; }
+    /// <summary>Commands as literal wire JSON, so a test can send fields the production record would hide.</summary>
+    public List<string> RawCommands { get; } = [];
+    public List<JsonElement> Batches { get; } = [];
     public int StreamPosts { get; private set; }
     public List<BlobRequest> Blobs { get; } = [];
     public List<string> PollQueries { get; } = [];
@@ -107,7 +112,8 @@ sealed class ChainServer(PRFactoryWorkItem item)
             if (path == "/api/worker/capabilities")
             {
                 List<string> listed = [.. MultiRepoSupported ? ["multi-repo-v1"] : BaseWipSupported ? ["base-wip-v1"] : Array.Empty<string>(),
-                    .. SandboxSupported ? ["sandbox-v1"] : Array.Empty<string>()];
+                    .. SandboxSupported ? ["sandbox-v1"] : Array.Empty<string>(),
+                    .. MessageInterruptSupported ? ["message-interrupt-v1"] : Array.Empty<string>()];
                 return Json("{\"capabilities\":[" + string.Join(",", listed.Select(c => "\"" + c + "\"")) + "]}");
             }
             if (path == "/api/work-item-blobs/capabilities")
@@ -135,13 +141,15 @@ sealed class ChainServer(PRFactoryWorkItem item)
             }
             if (path.EndsWith("/agent-commands", StringComparison.Ordinal))
             {
-                return Json(JsonSerializer.Serialize(new PRFactoryCommandDrainResponse([.. Commands]), PRFactoryWorkItemJson.Default.PRFactoryCommandDrainResponse));
+                return RawCommands.Count > 0 ? Json("{\"commands\":[" + string.Join(",", RawCommands) + "]}")
+                    : Json(JsonSerializer.Serialize(new PRFactoryCommandDrainResponse([.. Commands]), PRFactoryWorkItemJson.Default.PRFactoryCommandDrainResponse));
             }
             if (path.EndsWith("/agent-stream", StringComparison.Ordinal))
             {
                 StreamPosts++;
                 if (StreamRejection is { } rejection) { return new HttpResponseMessage(rejection); }
                 var stream = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                Batches.Add(JsonElement.Parse(stream));
                 Lines.AddRange(JsonSerializer.Deserialize(stream, PRFactoryWorkItemJson.Default.PRFactoryStreamBatch)!.Lines);
                 request.Content = new StringContent(stream);
                 return ManagedWire.Reply(request)!;
@@ -205,6 +213,7 @@ sealed class ChainServer(PRFactoryWorkItem item)
                 {
                     Acks.Add(ack);
                     Commands.RemoveAll(c => c.CommandId == ack.GetProperty("commandId").GetGuid());
+                    RawCommands.RemoveAll(c => c.Contains(ack.GetProperty("commandId").GetString()!, StringComparison.Ordinal));
                 }
                 return Json("{\"applied\":1}");
             }

@@ -302,6 +302,30 @@ public sealed class DispatchJob : IDisposable
         }
     }
 
+    /// <summary>
+    /// Why a running turn must not be interrupted now: <c>unsupported</c> (never for this turn), <c>not_yet</c> (ask again
+    /// later), or null when an interrupt may be requested.
+    /// </summary>
+    public string? InterruptBlock(JobRecord running)
+    {
+        var backend = backends.Resolve(running.Backend);
+        var native = store.NativeAttempt(running.JobId) is { Unresolved: true }
+            || store.NativeClaudeAttempt(running.JobId) is { State: "posting" or "posted" or "received" };
+        // A native turn can only be interrupted through Herdr; a failed request would fence the session.
+        if (native && backend is not HerdrInteractiveBackend) { return "unsupported"; }
+        // Cursor and Droid name their session only when the turn ends.
+        if (running.Backend is BackendCatalog.Cursor or BackendCatalog.Droid) { return "unsupported"; }
+        // A message handed to Codex's own queue runs while its parent turn still does.
+        if (running.ParentJobId is { } parent && store.GetJob(parent)?.Status == JobStatus.Running) { return "unsupported"; }
+        // Stopping now would lose the session: the turn keeps running until it can be resumed.
+        if (_running.TryGetValue(running.JobId, out var active) && Volatile.Read(ref active.BackendRun) is { Resumable: false })
+        {
+            return "not_yet";
+        }
+        var confirmed = store.GetRuns(running.JobId) is [.., { Acked: true }];
+        return running.SessionId is null || Interactive(backend) && !confirmed ? "not_yet" : null;
+    }
+
     /// <summary>Stops the current turn while preserving an interactive agent's live tab.</summary>
     public void InterruptRunning(string jobId)
     {
@@ -468,6 +492,7 @@ public sealed class DispatchJob : IDisposable
             }
             // After native turns: their settlement or proven loss resolves the owner's session first.
             RecoverTerminalPaneOwners();
+            await ReleaseInterruptedHeadlessAsync(stopping.Token);
         }
         finally
         {
@@ -495,6 +520,27 @@ public sealed class DispatchJob : IDisposable
                 admission.Close(HaltReason ?? "daemon_stopping");
             }
         }
+    }
+
+    /// <summary>
+    /// A headless turn that was interrupted just before a restart stays fenced. Release it once its old process is
+    /// proven gone, so the turn that waits behind it can start.
+    /// </summary>
+    async Task ReleaseInterruptedHeadlessAsync(CancellationToken stopping)
+    {
+        try
+        {
+            foreach (var jobId in store.FencedTerminalJobs())
+            {
+                if (store.GetJob(jobId) is not { Status: JobStatus.Cancelled, ReasonCode: "interrupted" } job
+                    || Interactive(backends.Resolve(job.Backend))
+                    || store.GetRuns(jobId) is not [.., var run]
+                    || !await MarkedProcessExitedAsync(run, stopping)) { continue; }
+                store.ReconcileStoppedJob(jobId);
+                log($"recovery: released the fence of interrupted {jobId}; its process is gone");
+            }
+        }
+        catch (StorageException ex) { log($"recovery: interrupted turn recovery skipped: {ex.Failure}: {ex.Message}"); }
     }
 
     static async Task<bool> MarkedProcessExitedAsync(RunRecord run, CancellationToken stopping)
@@ -1056,11 +1102,15 @@ public sealed class DispatchJob : IDisposable
             if (recovered is null)
             {
                 TryRecord(run, backendRun.ProcessId, acked: false);
+                // Restart recovery queues a message again only if its write never started, so this record must not be lost.
+                var message = claim.Job.Options.Contains(";hold_native=1", StringComparison.Ordinal);
+                if (message) { RetryBusy(() => store.RecordPrompt(run, sent: false)); }
                 await BackendCall(async () =>
                 {
                     await backendRun.DeliverAsync(deadline.Token).WaitAsync(deadline.Token);
                     return true;
                 }, "backend_failed");
+                if (message && !backendRun.DeliveryFailed) { RetryBusy(() => store.RecordPrompt(run, sent: true)); }
             }
             var evidenceReader = await BackendCall(
                 () => Task.FromResult(backendRun.ReadEvidenceAsync(deadline.Token).GetAsyncEnumerator(deadline.Token)), "backend_failed");

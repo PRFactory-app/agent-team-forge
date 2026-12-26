@@ -99,7 +99,7 @@ public sealed partial class PRFactoryTeamStore
     static void Forget(Microsoft.Data.Sqlite.SqliteConnection connection, string server, Guid id)
     {
         foreach (var table in new[] { "prfactory_pending_commands", "prfactory_authority", "prfactory_members", "prfactory_external", "prfactory_command_receipts",
-            "prfactory_artefact_delivery", "prfactory_human_stream", "human_waits", "prfactory_killed_members", "prfactory_teams" })
+            "prfactory_artefact_delivery", "prfactory_human_stream", "prfactory_messages", "human_waits", "prfactory_killed_members", "prfactory_teams" })
         {
             Exec(connection, $"DELETE FROM {table} WHERE server=$server AND work_item_id=$id", (server, id));
         }

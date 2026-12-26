@@ -498,4 +498,40 @@ public sealed class NativeCodexDeliveryTests
         Assert.True(fixture.Store.ReleaseNativeAttempt(native.JobId, JobFixture.Operator.Principal, JobFixture.Operator.Team).Changed);
         Assert.Equal(large.JobId, fixture.Store.BeginNextAttempt()!.Job.JobId);
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Held_message_is_not_handed_to_codex_while_the_session_runs(bool held)
+    {
+        using var fixture = new JobFixture();
+        var backend = new ScriptedBackend(request => [new BackendEvidence.Session(request.Correlation, "thread-held")]) { Hangs = true };
+        var catalog = Catalog(backend);
+        var parent = Accept(fixture, catalog).Execute(new SubmitJobRequest("parent", "work", null, false)
+        { Backend = BackendCatalog.Codex, TargetAgent = "sameagent" }).Job!;
+        using var dispatcher = new DispatchJob(fixture.Store, catalog, fixture.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        var parentRun = dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+        await Bounded.Until(() => fixture.Store.GetJob(parent.JobId)?.SessionId == "thread-held", "session binding");
+        var follow = new FollowUpJob(fixture.Store, JobFixture.Operator, Accept(fixture, catalog));
+        var first = follow.Execute(new FollowUpRequest(parent.JobId, "one", "one") { Defer = true, HoldNative = held }).Job!;
+        follow.Execute(new FollowUpRequest(first.JobId, "two", "two") { Defer = true, HoldNative = held });
+
+        var during = fixture.Store.BeginNativeCodexAttempt(_ => true, "/tmp/codex-home");
+
+        if (held)
+        {
+            Assert.Null(during);
+            dispatcher.CancelRunning(parent.JobId);
+            fixture.Store.CancelOwned(parent.JobId, "interrupted");
+            await parentRun.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+            fixture.Store.ReconcileStoppedJob(parent.JobId);
+            Assert.Equal(first.JobId, fixture.Store.BeginNativeCodexAttempt(_ => true, "/tmp/codex-home")!.Job.JobId);
+        }
+        else
+        {
+            Assert.Equal(first.JobId, during!.Job.JobId);
+            dispatcher.CancelRunning(parent.JobId);
+            await parentRun.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+        }
+    }
 }

@@ -126,10 +126,14 @@ intake; local jobs continue.
   than public per-turn `stop_job`. It otherwise closes the external team
   for that work item (which revokes membership without killing the user's
   session). Command IDs are deduplicated (`prfactory_command_receipts`).
+  A `SendMessage` with `interrupt` stops the running turn; see *Message
+  interrupt* below.
 - **Output.** Job status, results and logs are uploaded through PRFactory's
   agent-stream endpoint with persisted positions. Artifacts are uploaded before
   completion. Managed uploads persist the exact pending batch before HTTP, so
   a lost acknowledgement or daemon restart replays the same sequence numbers.
+  A saved batch is sent before new batches of the same member. New sequence
+  numbers start above every turn of that member.
 - **Writable work.** See *Workspaces and publication* below. Completion reports
   only a pushed, verified public branch and HEAD; other phases omit them.
 - **Wake** stays local: ATF's commit-then-notice mechanism
@@ -184,6 +188,93 @@ has a base branch only to a worker that sends this token.
   Secondary repositories do not use the item's value.
 - **Missing branch.** If the remote has no branch with the item's `baseBranch`,
   the step fails and the text names the branch.
+
+## Message interrupt (`message-interrupt-v1`)
+
+A message from the ticket page can stop the running turn and start as the next
+turn in the same session. File changes of the stopped turn are kept. ATF adds a
+fixed instruction after the person's text: follow the message, then finish the
+original task. An interrupting message goes first. Other messages keep their
+order. A message that answers a question ignores `interrupt`.
+
+Registration and every poll send `message-interrupt-v1`. ATF sends the fields
+and values marked `[S]` only when `GET /api/worker/capabilities` lists it.
+
+This contract is canonical for ATF and for the PRFactory server. JSON is
+camelCase. All new fields are optional, and a null field is omitted.
+
+```text
+GET /api/worker/work-items/{id}/agent-commands?leaseToken={guid}
+  200 { "commands": [ { "commandId": guid, "kind": "SendMessage",
+        "targetAgentName": string, "text": string,
+        "interrupt": bool } ] }          // missing or null = false
+  "interrupt" is ignored for KillAgent and for a command with "questionId".
+
+POST /api/worker/work-items/{id}/agent-commands/ack
+  { "leaseToken": guid, "acks": [ { "commandId": guid, "accepted": bool,
+      "reason": string|null,
+      "deliveryState": "waiting" | "starting",   // [S], only if accepted
+      "deliveryReason": string } ] }             // [S], see reasons
+
+POST /api/worker/work-items/{id}/agent-stream
+  { "leaseToken": guid, "batchId": "message:{commandId}:{revision}",
+    "events": [ { "kind": "message",             // new kind [S]
+        "teamId": string, "agentName": string, "backend": string,
+        "repositoryId": guid|null, "spawnedBy": string|null, "state": null,
+        "commandId": guid,
+        "deliveryState": "waiting"|"starting"|"started"|"notDelivered",
+        "deliveryReason": string } ],
+    "lines": [] }
+  200 { "accepted": true, ... }  An empty acceptedThroughSeq is valid here.
+  The last event received wins. started and notDelivered are final.
+  The same batchId can arrive more than once, always with the same content.
+  A message can return to an earlier state; that event has a new revision.
+  An event can arrive before the acknowledgement of its command.
+
+  kind "member", field "state": the value "Interrupted" [S] is for a turn that a
+  message interrupted. Without the capability ATF sends "Killed".
+```
+
+| Reason | State | Meaning |
+| --- | --- | --- |
+| `interrupt_unsupported` | `waiting` | The turn cannot be interrupted. The message waits for its end. |
+| `interrupt_unconfirmed` | `waiting`, `starting` | The turn is not confirmed as stopped. The agent can still work. |
+| `account_limit` | `waiting`, `starting` | The account usage limit blocks new turns. |
+| `no_capacity` | `waiting`, `starting` | No other cause explains why no turn started. |
+| `member_closed`, `member_left`, `member_not_found`, `follow_up_unsupported`, or another error or job reason code | `notDelivered` (also as `reason` of `accepted: false`) | Show the code as text. |
+
+| Page state | Condition |
+| --- | --- |
+| Waiting | `waiting` without `interrupt_unsupported`, or no acknowledgement yet. Show a reason as "not yet delivered". |
+| Waiting, not interrupted (reason) | `waiting` with `interrupt_unsupported`, or the worker lacks the capability |
+| Interrupting | `starting`. With `interrupt_unconfirmed`, also show that the agent can still work. |
+| Delivered | `started` |
+| Not delivered (reason) | `notDelivered`, or `accepted: false`, or the phase ended before a final state |
+
+The server reports the cases that ATF cannot report: a disconnected worker, a
+message to a phase that has ended, and a worker without the capability.
+
+Known limits:
+
+- A headless Claude, Cursor or Droid turn has no early confirmation. The page
+  shows "Interrupting" until that turn ends, although the agent works on the
+  message. A second interrupt waits for that turn. Interactive agents, headless
+  Codex and Pi confirm early.
+- The first turn of a headless Claude session cannot be interrupted before its
+  transcript exists. The turn keeps running. After 10 seconds the message shows
+  `starting` with `interrupt_unconfirmed`.
+- ATF records the start and the end of the prompt write of a message turn. If a
+  daemon crash occurs before the write starts, ATF queues the turn again one
+  time. If the crash occurs during or after the write, and the agent did not
+  confirm the prompt, nothing proves the delivery. A completed write is not
+  proof, because the agent may not have read it. ATF does not send the message
+  again. The message stays `starting`, and the failed turn decides the phase.
+- ATF cannot prove that a headless process is gone after a daemon crash on
+  Windows. It does not repair an interrupted terminal tab after a restart. The
+  message then waits with `interrupt_unconfirmed` until a person stops the agent.
+- An external member never shows "Delivered". ATF puts the message in the
+  inbox and does not track when it is read.
+- A message to an agent with an unanswered question waits for the answer turn.
 
 ## Disconnects and restarts
 

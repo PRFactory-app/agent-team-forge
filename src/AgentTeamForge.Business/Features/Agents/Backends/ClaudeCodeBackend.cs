@@ -94,6 +94,7 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
         readonly Stream _stdout = new CapturingReadStream(process.StandardOutput.BaseStream, "stdout", output);
         readonly Task<string> _stderrDrain = BackendSessionErrors.ReadStderrAsync(new CapturingReadStream(process.StandardError.BaseStream, "stderr", output));
         bool _deliveryFailed;
+        public bool DeliveryFailed => _deliveryFailed;
 
         public int? ProcessId => _process.Id;
         public bool OwnedChildAlive => !_process.HasExited;
@@ -192,28 +193,28 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
 
         public void TerminateOwnedChild() => OwnedProcessTermination.Kill(_process);
 
+        // --session-id is known before Claude initializes its transcript.
+        // A resume sent before that file exists exits without a result.
+        public bool Resumable => !newSession || HasTranscript();
+
+        bool HasTranscript()
+        {
+            var projects = Path.Combine(ClaudeConfigRoot.Resolve(Environment.GetEnvironmentVariable, workingDirectory), "projects");
+            try
+            {
+                return Directory.Exists(projects) && Directory.EnumerateFiles(projects, sessionId + ".jsonl", SearchOption.AllDirectories)
+                    .Any(path => new FileInfo(path).Length > 0);
+            }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
+        }
+
         public void InterruptTurn()
         {
-            if (newSession)
+            var deadline = DateTime.UtcNow.AddSeconds(10);
+            while (!Resumable && DateTime.UtcNow < deadline && !_process.HasExited)
             {
-                // --session-id is known before Claude initializes its transcript.
-                // A resume sent before that file exists exits without a result.
-                var projects = Path.Combine(ClaudeConfigRoot.Resolve(Environment.GetEnvironmentVariable, workingDirectory), "projects");
-                var deadline = DateTime.UtcNow.AddSeconds(10);
-                while (DateTime.UtcNow < deadline && !_process.HasExited)
-                {
-                    try
-                    {
-                        if (Directory.Exists(projects) && Directory.EnumerateFiles(projects, sessionId + ".jsonl", SearchOption.AllDirectories)
-                            .Any(path => new FileInfo(path).Length > 0))
-                        {
-                            break;
-                        }
-                    }
-                    catch (IOException) { }
-                    catch (UnauthorizedAccessException) { }
-                    Thread.Sleep(100);
-                }
+                Thread.Sleep(100);
             }
 
             TerminateOwnedChild();

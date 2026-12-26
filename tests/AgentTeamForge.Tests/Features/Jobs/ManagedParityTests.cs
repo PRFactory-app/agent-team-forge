@@ -233,4 +233,37 @@ public sealed class ManagedParityTests
         public bool StopIdleSession(string sessionId) => throw new InvalidOperationException("must not close idle agent");
         public void StopAllIdleSessions() { }
     }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Interrupt_only_running_leaves_an_uncertain_turn_and_its_queue(bool onlyRunning)
+    {
+        using var f = new JobFixture();
+        var p = f.Submit("p");
+        var claim = f.Store.BeginNextAttempt()!;
+        f.Store.RecordSession(new RunRef(p.JobId, claim.RunId, claim.Generation, claim.Correlation), "native");
+        var follow = new FollowUpJob(f.Store, JobFixture.Operator, f.Accept());
+        string[] names = ["m", "a", "b"];
+        var waiting = names.Select(name =>
+            follow.Execute(new FollowUpRequest(p.JobId, name, name) { Defer = true }).Job!.JobId).ToList();
+        f.Store.QuarantineUncertainAttempts();
+        var stop = new StopJob(f.Store, JobFixture.Operator, _ => { }, stopReconciled: _ => ReconcileStop.Stopped,
+            interruptRunning: _ => { }, interruptOnlyRunning: onlyRunning);
+
+        var result = stop.Execute(p.JobId, true);
+
+        var statuses = waiting.Select(id => f.Store.GetJob(id)!.Status).ToList();
+        if (onlyRunning)
+        {
+            Assert.Equal("unchanged", result.Outcome);
+            Assert.Equal(JobStatus.NeedsReconciliation, f.Store.GetJob(p.JobId)!.Status);
+            Assert.All(statuses, status => Assert.Equal(JobStatus.Queued, status));
+        }
+        else
+        {
+            Assert.Equal("stopped", result.Outcome);
+            Assert.All(statuses, status => Assert.Equal(JobStatus.Cancelled, status));
+        }
+    }
 }
