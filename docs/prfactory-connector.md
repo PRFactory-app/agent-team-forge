@@ -265,8 +265,10 @@ Known limits:
   `starting` with `interrupt_unconfirmed`.
 - ATF records the start and the end of the prompt write of a message turn. If a
   daemon crash occurs before the write starts, ATF queues the turn again one
-  time. If the crash occurs during the write, nothing proves the delivery. The
-  message stays `starting`, and the failed turn decides the phase.
+  time. If the crash occurs during or after the write, and the agent did not
+  confirm the prompt, nothing proves the delivery. A completed write is not
+  proof, because the agent may not have read it. ATF does not send the message
+  again. The message stays `starting`, and the failed turn decides the phase.
 - ATF cannot prove that a headless process is gone after a daemon crash on
   Windows. It does not repair an interrupted terminal tab after a restart. The
   message then waits with `interrupt_unconfirmed` until a person stops the agent.

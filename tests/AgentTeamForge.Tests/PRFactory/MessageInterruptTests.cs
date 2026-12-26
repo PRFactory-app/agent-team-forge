@@ -1064,6 +1064,60 @@ public sealed class MessageInterruptTests
     }
 
     [Fact]
+    public async Task Restart_after_an_unread_prompt_write_leaves_the_delivery_unresolved()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "the fake Claude is a shell script");
+        using var rig = new Rig();
+        var p = await rig.Working();
+        var m = rig.Send(interrupt: false);
+        await rig.Tick();
+        rig.Complete(p.Run);
+        var job = rig.Turn(m).JobId;
+        using var dir = new TempStateDir();
+        var script = dir.File("claude");
+        // Like Claude during initialization: the prompt fits in the pipe, and nothing reads it yet.
+        File.WriteAllText(script, $$"""
+            #!/usr/bin/env bash
+            while [ ! -e '{{dir.File("gate")}}' ]; do sleep 0.05; done
+            cat >'{{dir.File("received")}}'
+            """.ReplaceLineEndings("\n"));
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using (var daemon = new DispatchJob(rig.Store, new BackendCatalog().Register(BackendCatalog.Codex, () => new ClaudeCodeBackend(script)),
+            new SpikeLimits(), DurabilityCheckpoints.None, new AdmissionGate(), rig.H.Logs.Add))
+        {
+            using var first = CancellationTokenSource.CreateLinkedTokenSource(Cancel);
+            var running = daemon.RunAsync(first.Token);
+            await Bounded.Until(() => rig.H.Teams.LatestRun(job) is { PromptSent: true }, "the end of the prompt write");
+            // The database keeps the turn as running, as after a crash.
+            await first.CancelAsync();
+            try { await running; }
+            catch (OperationCanceledException) { }
+        }
+
+        var store = new JobStore(rig.H.Database, DurabilityCheckpoints.None);
+        store.QuarantineUncertainAttempts();
+        await rig.Tick();
+        Assert.Equal("starting", rig.State(m));
+
+        using var restarted = new DispatchJob(store, new BackendCatalog(), new SpikeLimits(), DurabilityCheckpoints.None,
+            new AdmissionGate(), rig.H.Logs.Add);
+        restarted.RestoreAfterRestart(store.RestartCandidates());
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(Cancel);
+        var loop = restarted.RunAsync(lifetime.Token);
+        await Bounded.Until(() => rig.Job(job).Status == JobStatus.Failed, "restart recovery to fail the turn");
+        await lifetime.CancelAsync();
+        try { await loop; }
+        catch (OperationCanceledException) { }
+        await rig.Tick(3);
+
+        Assert.Equal("daemon_restart_agent_gone", rig.Job(job).ReasonCode);
+        Assert.Equal("starting", rig.State(m));
+        Assert.DoesNotContain(rig.Events(m), e => e.State is "started" or "notDelivered");
+        Assert.False(File.Exists(dir.File("received")));
+        Assert.Single(rig.TurnsOf("lead"), t => t.Instruction.Contains("Use option B", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task Message_sent_after_a_priority_turn_waits_behind_the_last_queued_turn()
     {
         using var rig = new Rig();

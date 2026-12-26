@@ -8,6 +8,7 @@ public sealed partial class PRFactoryWorkItems
     internal const string ContinueInstruction = "[AgentTeamForge] If your previous turn was stopped before it was finished, that was done to deliver the message above; your file changes are kept. Follow the message first. Then finish the remaining work of your original task for this phase, unless the message changes or stops that task. End with the final message that the original task asks for, not with a report about this message.";
 
     const string InterruptUnsupported = "interrupt_unsupported";
+    const string DaemonRestartUncertain = "daemon_restart_uncertain";
     static readonly TimeSpan LateStart = TimeSpan.FromSeconds(10);
     // Commands refused because the queue was full. The adapter is built for one tick, and a pending command is tried in each.
     readonly HashSet<Guid> queueRefused = [];
@@ -96,8 +97,10 @@ public sealed partial class PRFactoryWorkItems
         var run = teams.LatestRun(jobId);
         if (job.Status == JobStatus.Completed || run is { Acked: true }) { return (PRFactoryMessageState.Started, null); }
         // A headless turn has no earlier confirmation: its end proves the delivery if the prompt was written.
+        // A daemon restart is not such an end: the agent may never have read the pipe.
         var written = job.ReasonCode is not ("backend_delivery_failed" or "session_expired" or "backend_failed");
-        if (job.Status is JobStatus.Failed or JobStatus.NeedsReconciliation && written && run is { HasProcess: true, PromptSent: true })
+        var restarted = job.ReasonCode is DaemonRestartUncertain or DaemonRestartAgentGone;
+        if (job.Status is JobStatus.Failed or JobStatus.NeedsReconciliation && written && !restarted && run is { HasProcess: true, PromptSent: true })
         {
             return (PRFactoryMessageState.Started, null);
         }
