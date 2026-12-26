@@ -196,6 +196,7 @@ public sealed class DeliveryTests
     [InlineData("turn.failed", "Incorrect key {sk} used", "sk-", null)]
     [InlineData("error", "Rejected Bearer abc123xyz", "abc123xyz", null)]
     [InlineData("turn.failed", "Rejected Bearer \"token\"", "\"token\"", "Rejected Bearer [redacted]")]
+    [InlineData("turn.failed", "Invalid API key 'abc123xyz' for this account", "abc123xyz", "Invalid API key [redacted] for this account")]
     public async Task Codex_failure_credential_is_not_in_the_agent_stream(string type, string template, string secret, string? expected)
     {
         using var f = new Fixture();

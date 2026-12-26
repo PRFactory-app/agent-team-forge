@@ -386,15 +386,14 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
             result = null;
         }
 
-        if (result is null)
+        // Claude can exit directly after an error event. That event is then the only evidence of the failure.
+        if (result is null && !rateLimited && !apiErrorSeen)
         {
-            yield return rateLimited || apiError == "rate_limit"
-                ? new BackendEvidence.AgentError("agent_rate_limited", RateLimitDetails(reset))
-                : new BackendEvidence.ProtocolError("backend_malformed_output");
+            yield return new BackendEvidence.ProtocolError("backend_malformed_output");
             yield break;
         }
 
-        if (!string.IsNullOrEmpty(result.SessionId))
+        if (!string.IsNullOrEmpty(result?.SessionId))
         {
             yield return new BackendEvidence.Session(correlation, result.SessionId);
         }
@@ -409,7 +408,7 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
             yield return new BackendEvidence.AgentError("agent_rate_limited", RateLimitDetails(reset));
         }
         else if (apiError is "authentication_failed" or "authentication_error" or "not_logged_in" or "unauthorized" or "invalid_api_key"
-            || result.Result?.Contains("Not logged in", StringComparison.OrdinalIgnoreCase) == true)
+            || (result is null ? apiErrorText : result.Result)?.Contains("Not logged in", StringComparison.OrdinalIgnoreCase) == true)
         {
             yield return new BackendEvidence.AgentError("agent_login_required", "Claude is not logged in; run `claude` and /login.");
         }
@@ -423,7 +422,7 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
         }
         else
         {
-            yield return new BackendEvidence.ProtocolError("claude_error:" + (result.Subtype ?? "unknown"));
+            yield return new BackendEvidence.ProtocolError("claude_error:" + (result?.Subtype ?? "unknown"));
         }
     }
 

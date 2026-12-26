@@ -169,16 +169,21 @@ public sealed class FailureTextTests : IDisposable
     }
 
     // T02
-    [Fact]
-    public async Task Claude_provider_error_shows_its_message_on_the_step()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // Claude exits directly after the error event.
+    public async Task Claude_provider_error_shows_its_message_on_the_step(bool finalResult)
     {
         if (OperatingSystem.IsWindows()) { return; }
-        var claude = Prints([ClaudeError("server_error", "Provider overloaded, request req_1"), ClaudeResultError()]);
+        var error = ClaudeError("server_error", "Provider overloaded, request req_1");
+        var claude = Prints(finalResult ? [error, ClaudeResultError()] : [error]);
 
         using var h = await Run(new ClaudeCodeBackend(claude), PRFactoryAgentType.ClaudeCode);
 
         Assert.StartsWith("agent_api_error: Provider overloaded, request req_1", ErrorMessage(h), StringComparison.Ordinal);
         Assert.DoesNotContain("Claude API error:", ErrorMessage(h), StringComparison.Ordinal);
+        Assert.Equal((JobStatus.Failed, "agent_api_error"), (Job(h).Status, Job(h).ReasonCode));
+        AssertNotRetried(h);
     }
 
     // T03
@@ -345,6 +350,8 @@ public sealed class FailureTextTests : IDisposable
     // T08
     [Theory]
     [InlineData("API key: abc123xyz was rejected", "API key: [redacted] was rejected")]
+    [InlineData("Invalid API key 'abc123xyz' for this account", "Invalid API key [redacted] for this account")]
+    [InlineData("Invalid API key provided \"abc123xyz\" for this account", "Invalid API key provided [redacted] for this account")]
     [InlineData("Incorrect key {sk} used", "Incorrect key [redacted] used")]
     [InlineData("Rejected Bearer abc123xyz", "Rejected Bearer [redacted]")]
     [InlineData("Rejected Bearer \"token\"", "Rejected Bearer [redacted]")]

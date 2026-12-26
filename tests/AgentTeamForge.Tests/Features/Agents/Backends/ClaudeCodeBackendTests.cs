@@ -83,6 +83,37 @@ public sealed class ClaudeCodeBackendTests : IDisposable
         Assert.Equal("Claude API error: api_error", error.LimitText);
     }
 
+    [Theory]
+    [InlineData("authentication_failed", "Not logged in", false, "agent_login_required")]
+    [InlineData("unknown", "Not logged in · Please run /login", false, "agent_login_required")]
+    [InlineData("rate_limit", "Usage limit", false, "agent_rate_limited")]
+    [InlineData("server_error", "Provider overloaded", false, "agent_api_error")]
+    public async Task Error_event_without_a_final_result_is_an_agent_error(string category, string text, bool resume, string code)
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        var backend = new ClaudeCodeBackend(FakeClaude(
+            $$$"""{"type":"assistant","is_api_error_message":true,"error":"{{{category}}}","message":{"content":[{"type":"text","text":"{{{text}}}"}]}}"""));
+
+        var evidence = await RunAsync(backend, new BackendRequest("j1", "c1", "x", "") { WorkingDirectory = _dir.Path, ResumeSessionId = resume ? "s-1" : null });
+
+        Assert.Equal(code, Assert.Single(evidence.OfType<BackendEvidence.AgentError>()).Code);
+        Assert.DoesNotContain(evidence, e => e is BackendEvidence.ProtocolError or BackendEvidence.Result);
+    }
+
+    [Fact]
+    public async Task Expired_session_wins_over_an_error_event_without_a_final_result()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        var script = FakeClaude("""{"type":"assistant","is_api_error_message":true,"error":"server_error","message":{"content":[]}}""");
+        File.AppendAllText(script, "\necho 'No conversation found with session ID: s-1' >&2\n");
+
+        var evidence = await RunAsync(new ClaudeCodeBackend(script),
+            new BackendRequest("j1", "c1", "x", "") { WorkingDirectory = _dir.Path, ResumeSessionId = "s-1" });
+
+        Assert.Contains(new BackendEvidence.ProtocolError("session_expired"), evidence);
+        Assert.DoesNotContain(evidence, e => e is BackendEvidence.AgentError);
+    }
+
     [Fact]
     public async Task New_session_delivers_instruction_on_stdin_and_reports_session_then_result()
     {

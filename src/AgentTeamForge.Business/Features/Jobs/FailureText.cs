@@ -95,7 +95,8 @@ public static partial class FailureText
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex Bearer();
 
-    [GeneratedRegex(@"(\bAPI[ _-]?key(?: provided)?[ \t]*[:=][ \t]*)(?:""(?:\\.|[^""\\\r\n])*""?\S*|'(?:\\.|[^'\\\r\n])*'?\S*|\S+)",
+    // Without a colon or equals sign, only a quoted value is a key: the next word is ordinary text.
+    [GeneratedRegex(@"(\bAPI[ _-]?key(?: provided)?(?:[ \t]*[:=][ \t]*|[ \t]+(?=[""'])))(?:""(?:\\.|[^""\\\r\n])*""?\S*|'(?:\\.|[^'\\\r\n])*'?\S*|\S+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NamedApiKey();
 
