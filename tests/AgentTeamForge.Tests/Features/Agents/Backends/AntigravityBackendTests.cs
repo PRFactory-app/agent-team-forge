@@ -12,6 +12,7 @@ public sealed class AntigravityBackendTests : IDisposable
 {
     const string Success = """{"event":"result","result":{"status":"SUCCESS","response":"done"}}""";
 
+    static readonly string[] PasswordParts = ["aaaa", "bbbb", "cccc"];
     readonly TempStateDir _state = new();
 
     // As large as a job may be, with one-, two- and three-byte characters and a surrogate pair.
@@ -69,6 +70,22 @@ public sealed class AntigravityBackendTests : IDisposable
         Assert.Equal("agent_login_required", error.Code);
         Assert.Contains("agy login", error.Details, StringComparison.Ordinal);
         Assert.Contains("Error: authentication required for this account", error.Details, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Sign_in_text_in_an_overlong_line_does_not_keep_a_part_of_the_line()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        // One line: the password crosses character 4096, and the sign-in text comes after the second window starts.
+        var file = _state.File("stderr");
+        File.WriteAllText(file, new string('x', 4079) + " https://u:aaaaaaaaaabbbbbbbbbbcccccccccc@example.test "
+            + new string('y', 5000) + " authentication required");
+        var agent = FakeAgy($"cat > /dev/null\ncat '{file}' >&2\nexit 1");
+
+        var error = Assert.IsType<BackendEvidence.AgentError>(Assert.Single(await Run(agent, "task")));
+
+        Assert.Equal("agent_login_required", error.Code);
+        Assert.All(PasswordParts, part => Assert.DoesNotContain(part, error.Details, StringComparison.Ordinal));
     }
 
     [Fact]

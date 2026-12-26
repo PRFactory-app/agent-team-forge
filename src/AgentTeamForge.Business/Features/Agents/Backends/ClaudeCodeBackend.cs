@@ -129,6 +129,8 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
             yield return new BackendEvidence.Session(correlation, sessionId);
             var final = Array.Empty<byte>();
             string? apiError = null;
+            string? apiErrorText = null;
+            var apiErrorSeen = false;
             var rateLimited = false;
             DateTimeOffset? reset = null;
             await foreach (var line in ReadLinesAsync(_stdout, cancellationToken))
@@ -150,8 +152,10 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
                         && document.RootElement.TryGetProperty("is_api_error_message", out var isApiError)
                         && isApiError.ValueKind == JsonValueKind.True)
                     {
+                        apiErrorSeen = true;
                         apiError = document.RootElement.TryGetProperty("error", out var error)
-                            && error.ValueKind == JsonValueKind.String ? error.GetString() : "api_error";
+                            && error.ValueKind == JsonValueKind.String ? error.GetString() : null;
+                        apiErrorText = MessageText(document.RootElement);
                     }
                     else if (document.RootElement.ValueKind == JsonValueKind.Object
                         && document.RootElement.TryGetProperty("type", out var eventType) && eventType.ValueEquals("rate_limit_event")
@@ -170,7 +174,7 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
             }
             // A successful turn may itself mention these phrases; only a turn without a
             // result is checked for a missing native session.
-            var interpreted = Interpret(correlation, final, apiError, rateLimited, reset).ToList();
+            var interpreted = Interpret(correlation, final, apiError, rateLimited, reset, apiErrorSeen, apiErrorText).ToList();
             if (!newSession && !interpreted.Any(e => e is BackendEvidence.Result)
                 && (BackendSessionErrors.IsExpired(Encoding.UTF8.GetString(final))
                     || await BackendSessionErrors.HasExpiredDiagnosticAsync(_stderrDrain, cancellationToken)))
@@ -338,9 +342,25 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
         }
     }
 
+    /// <summary>The text blocks of an API error event's message; null when it has none.</summary>
+    static string? MessageText(JsonElement root)
+    {
+        if (!root.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object
+            || !message.TryGetProperty("content", out var content))
+        {
+            return null;
+        }
+        var text = content.ValueKind == JsonValueKind.String ? content.GetString()
+            : content.ValueKind != JsonValueKind.Array ? null
+            : string.Join('\n', content.EnumerateArray()
+                .Where(block => block.ValueKind == JsonValueKind.Object && block.TryGetProperty("text", out var t) && t.ValueKind == JsonValueKind.String)
+                .Select(block => block.GetProperty("text").GetString()));
+        return string.IsNullOrWhiteSpace(text) ? null : text;
+    }
+
     /// <summary>Maps claude's final result event to Session then Result or ProtocolError.</summary>
     internal static IEnumerable<BackendEvidence> Interpret(string correlation, byte[] output, string? apiError = null,
-        bool rateLimited = false, DateTimeOffset? reset = null)
+        bool rateLimited = false, DateTimeOffset? reset = null, bool apiErrorSeen = false, string? apiErrorText = null)
     {
         ClaudeResult? result;
         try
@@ -366,15 +386,14 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
             result = null;
         }
 
-        if (result is null)
+        // Claude can exit directly after an error event. That event is then the only evidence of the failure.
+        if (result is null && !rateLimited && !apiErrorSeen)
         {
-            yield return rateLimited || apiError == "rate_limit"
-                ? new BackendEvidence.AgentError("agent_rate_limited", RateLimitDetails(reset))
-                : new BackendEvidence.ProtocolError("backend_malformed_output");
+            yield return new BackendEvidence.ProtocolError("backend_malformed_output");
             yield break;
         }
 
-        if (!string.IsNullOrEmpty(result.SessionId))
+        if (!string.IsNullOrEmpty(result?.SessionId))
         {
             yield return new BackendEvidence.Session(correlation, result.SessionId);
         }
@@ -389,17 +408,21 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
             yield return new BackendEvidence.AgentError("agent_rate_limited", RateLimitDetails(reset));
         }
         else if (apiError is "authentication_failed" or "authentication_error" or "not_logged_in" or "unauthorized" or "invalid_api_key"
-            || result.Result?.Contains("Not logged in", StringComparison.OrdinalIgnoreCase) == true)
+            || (result is null ? apiErrorText : result.Result)?.Contains("Not logged in", StringComparison.OrdinalIgnoreCase) == true)
         {
             yield return new BackendEvidence.AgentError("agent_login_required", "Claude is not logged in; run `claude` and /login.");
         }
-        else if (apiError is not null)
+        else if (apiErrorSeen || apiError is not null)
         {
-            yield return new BackendEvidence.AgentError("agent_api_error", "Claude API error: " + apiError);
+            // The observer keeps the text it had before: the provider's message could look like a usage limit, park the job and
+            // start the run again.
+            yield return new BackendEvidence.AgentError("agent_api_error",
+                apiErrorText ?? (apiError is null ? "" : "Claude API error: " + apiError),
+                LimitText: "Claude API error: " + (apiError ?? "api_error"));
         }
         else
         {
-            yield return new BackendEvidence.ProtocolError("claude_error:" + (result.Subtype ?? "unknown"));
+            yield return new BackendEvidence.ProtocolError("claude_error:" + (result?.Subtype ?? "unknown"));
         }
     }
 

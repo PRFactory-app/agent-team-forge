@@ -88,6 +88,27 @@ public sealed class RecoverOnStartupTests
     }
 
     [Fact]
+    public void Restart_failure_does_not_keep_an_old_limit_text()
+    {
+        using var f = new JobFixture();
+        var jobs = new[] { f.Submit("first"), f.Submit("second") };
+        foreach (var _ in jobs)
+        {
+            var claim = f.Store.BeginNextAttempt()!;
+            Assert.True(f.Store.RecordAccountLimit(new RunRef(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation), "usage limit reached"));
+        }
+        new RecoverOnStartup(f.Store).Execute();
+        var second = f.Store.GetJob(jobs[1].JobId)!;
+
+        Assert.True(f.Store.FailUnattached(jobs[0].JobId));
+
+        var first = f.Store.GetJob(jobs[0].JobId)!;
+        Assert.Equal(("daemon_restart_agent_gone", null), (first.ReasonCode, first.ResultText));
+        var after = f.Store.GetJob(jobs[1].JobId)!;
+        Assert.Equal((second.Status, second.ResultText), (after.Status, after.ResultText));
+    }
+
+    [Fact]
     public async Task Restart_waits_for_a_killed_process_that_still_exits_and_releases_its_job()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "POSIX process markers");

@@ -117,7 +117,11 @@ public sealed class AntigravityBackend(string executable = "agy") : IJobBackend
         var head = new StringBuilder();
         var line = new StringBuilder();
         string? login = null;
-        void Inspect() => login ??= BackendLoginErrors.Inspect("agy", line.ToString()) is null ? null : line.ToString();
+        var discarded = false;
+        var overlong = false;
+        // A part of an overlong line can start or end inside a credential, so only the sign-in phrase of such a line is kept.
+        void Inspect() => login ??= BackendLoginErrors.Inspect("agy", line.ToString()) is null ? null
+            : overlong ? "authentication required" : line.ToString();
         try
         {
             using var reader = new StreamReader(stream, Encoding.UTF8);
@@ -125,13 +129,15 @@ public sealed class AntigravityBackend(string executable = "agy") : IJobBackend
             int read;
             while ((read = await reader.ReadAsync(chunk)) > 0)
             {
+                discarded |= read > MaxStderrChars - head.Length;
                 head.Append(chunk, 0, Math.Min(read, MaxStderrChars - head.Length));
                 foreach (var c in chunk.AsSpan(0, read))
                 {
-                    if (c == '\n') { Inspect(); line.Clear(); continue; }
+                    if (c == '\n') { Inspect(); line.Clear(); overlong = false; continue; }
                     if (line.Length == 2 * MaxStderrChars)
                     {
                         // A line without an end is inspected in overlapping parts.
+                        overlong = true;
                         Inspect();
                         line.Remove(0, MaxStderrChars);
                     }
@@ -141,7 +147,7 @@ public sealed class AntigravityBackend(string executable = "agy") : IJobBackend
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
         Inspect();
-        var text = head.ToString();
+        var text = discarded ? FailureText.EndAtCut(head.ToString()) : head.ToString();
         return login is null || BackendLoginErrors.Inspect("agy", text) is not null ? text : text + "\n" + login;
     }
 

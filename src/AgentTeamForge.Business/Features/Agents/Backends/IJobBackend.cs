@@ -30,8 +30,11 @@ public abstract record BackendEvidence
 
     public sealed record Result(string Correlation, string Output) : BackendEvidence;
 
-    /// <summary>The agent ended its turn with a reported API failure.</summary>
-    public sealed record AgentError(string Code, string Details, bool TurnEnded = false) : BackendEvidence;
+    /// <summary>
+    /// The agent ended its turn with a reported API failure. Empty <c>Details</c> means that the backend gave no message.
+    /// <c>LimitText</c>, when set, is what the account observer reads in place of <c>Details</c>; it is not stored, logged or sent.
+    /// </summary>
+    public sealed record AgentError(string Code, string Details, bool TurnEnded = false, string? LimitText = null) : BackendEvidence;
 
     /// <summary>A live interactive agent is waiting for its account limit to reset; its turn is still running.</summary>
     public sealed record AccountLimit(string Details) : BackendEvidence;

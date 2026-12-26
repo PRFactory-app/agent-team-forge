@@ -352,6 +352,46 @@ public sealed class InteractiveTranscriptReaderTests
         Assert.True(completed?.Completed);
     }
 
+    [Theory]
+    [InlineData(InteractiveAgentKind.Claude)]
+    [InlineData(InteractiveAgentKind.Codex)]
+    public void Error_without_a_message_has_an_empty_message(InteractiveAgentKind kind)
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, kind);
+        File.WriteAllLines(file, kind == InteractiveAgentKind.Claude
+            ? [ClaudeUser(Marker), """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","isApiErrorMessage":true,"message":{"role":"assistant","content":[]}}"""]
+            : [CodexMeta, CodexStarted, CodexUser(Marker), """{"type":"event_msg","payload":{"type":"task_complete","error":{}}}"""]);
+
+        var error = reader.Read(launch, Marker, DateTimeOffset.UtcNow)?.ApiError;
+
+        Assert.Equal(("agent_api_error", ""), (error?.Code, error?.Message));
+    }
+
+    static readonly string[] CredentialParts = ["aaaa", "bbbb", "cccc", "abc123xyz"];
+
+    [Fact]
+    public void Long_claude_error_is_cleaned_but_keeps_the_raw_limit_text()
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
+        const int limit = 32 * 1024;
+        const string end = " Authorization: Bearer abc123xyz — usage limit reached";
+        const string url = "https://u:aaaaaaaaaabbbbbbbbbbcccccccccc@example.test/x";
+        // The cut of the raw text is between the two halves of the password.
+        var after = new string('y', limit - end.Length - (url.Length - url.IndexOf("bbbb", StringComparison.Ordinal)) - 1);
+        var text = new string('x', 100) + " " + url + " " + after + end;
+        File.WriteAllLines(file, [ClaudeUser(Marker),
+            "{\"type\":\"assistant\",\"isSidechain\":false,\"sessionId\":\"claude-native\",\"isApiErrorMessage\":true,\"error\":\"server_error\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\""
+                + text + "\"}]}}"]);
+
+        var error = reader.Read(launch, Marker, DateTimeOffset.UtcNow)?.ApiError;
+
+        Assert.Equal("agent_api_error", error?.Code);
+        Assert.All(CredentialParts, part => Assert.DoesNotContain(part, error!.Message, StringComparison.Ordinal));
+        Assert.Equal(text[^limit..], error!.LimitText);
+    }
+
     [Fact]
     public void Codex_turn_ended_by_server_overload_is_a_final_api_error()
     {

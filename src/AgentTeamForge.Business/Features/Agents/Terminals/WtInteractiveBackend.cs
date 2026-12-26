@@ -299,7 +299,8 @@ public sealed class WtInteractiveBackend : IJobBackend, IInteractiveSessionStop,
                         if (output.Completed || apiError.TurnEnded || DateTimeOffset.UtcNow - _apiErrorSince >= apiError.QuietWindow)
                         {
                             _settled = true;
-                            yield return new BackendEvidence.AgentError(apiError.Code, apiError.Message, output.Completed || apiError.TurnEnded);
+                            yield return new BackendEvidence.AgentError(apiError.Code, apiError.Message, output.Completed || apiError.TurnEnded,
+                                apiError.LimitText);
                             yield break;
                         }
                     }

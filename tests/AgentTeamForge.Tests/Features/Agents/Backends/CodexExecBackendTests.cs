@@ -62,7 +62,7 @@ public sealed class CodexExecBackendTests : IDisposable
     }
 
     [Fact]
-    public async Task Failed_turn_is_a_protocol_error()
+    public async Task Failed_turn_is_an_agent_error_with_its_message()
     {
         var codex = FakeCodex(
             $$"""{"type":"thread.started","thread_id":"{{ThreadId}}"}""",
@@ -71,7 +71,7 @@ public sealed class CodexExecBackendTests : IDisposable
 
         var evidence = await RunAsync(new CodexExecBackend(codex), new BackendRequest("job-3", "corr-3", "x", "") { WorkingDirectory = _dir.Path });
 
-        Assert.Equal(new BackendEvidence.ProtocolError("codex_turn_failed"), evidence[^1]);
+        Assert.Equal(new BackendEvidence.AgentError("codex_turn_failed", "stream disconnected"), evidence[^1]);
         Assert.DoesNotContain(evidence, e => e is BackendEvidence.Result);
     }
 
@@ -99,13 +99,38 @@ public sealed class CodexExecBackendTests : IDisposable
     }
 
     [Fact]
-    public async Task Stream_error_without_completed_turn_is_a_protocol_error()
+    public async Task Stream_error_without_completed_turn_is_an_agent_error_with_its_message()
     {
         var codex = FakeCodex("""{"type":"error","message":"unauthorized"}""");
 
         var evidence = await RunAsync(new CodexExecBackend(codex), new BackendRequest("job-4", "corr-4", "x", "") { WorkingDirectory = _dir.Path });
 
-        Assert.Equal([new BackendEvidence.ProtocolError("codex_error")], evidence);
+        Assert.Equal([new BackendEvidence.AgentError("codex_error", "unauthorized")], evidence);
+        codex = FakeCodex("""{"type":"error"}""");
+        evidence = await RunAsync(new CodexExecBackend(codex), new BackendRequest("job-4b", "corr-4b", "x", "") { WorkingDirectory = _dir.Path });
+        Assert.Equal([new BackendEvidence.AgentError("codex_error", "")], evidence);
+    }
+
+    [Fact]
+    public async Task Failed_turn_stops_a_codex_process_that_does_not_end()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        var script = _dir.File("codex-failed-hang");
+        await File.WriteAllTextAsync(script, $$$"""
+            #!/bin/sh
+            [ $# -eq 0 ] && exit 0
+            cat > /dev/null
+            echo $$ > '{{{_dir.File("pid")}}}'
+            echo '{"type":"turn.failed","error":{"message":"stream disconnected"}}'
+            exec sleep 300
+            """.ReplaceLineEndings("\n"), TestContext.Current.CancellationToken);
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        WaitUntilExecutable(script);
+
+        await RunAsync(new CodexExecBackend(script), new BackendRequest("job-hang", "corr-hang", "x", ""), TimeSpan.FromSeconds(30));
+
+        var pid = int.Parse(File.ReadAllText(_dir.File("pid")).Trim(), System.Globalization.CultureInfo.InvariantCulture);
+        await Bounded.Until(() => GrandchildExited(pid), "codex exit");
     }
 
     [Fact]

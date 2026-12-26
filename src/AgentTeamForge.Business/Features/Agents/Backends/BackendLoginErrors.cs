@@ -1,4 +1,5 @@
 using System.Text;
+using AgentTeamForge.Business.Features.Jobs;
 
 namespace AgentTeamForge.Business.Features.Agents.Backends;
 
@@ -43,7 +44,7 @@ internal static class BackendLoginErrors
         }
 
         // Keep the CLI's own line (not a trailing docs path) so the reason stays readable.
-        var line = diagnostic.Split('\n').First(l => l.Contains(key, StringComparison.OrdinalIgnoreCase)).Trim();
+        var line = FailureText.Clean(diagnostic.Split('\n').First(l => l.Contains(key, StringComparison.OrdinalIgnoreCase)).Trim());
         return new(Code, hint + " " + (line.Length > MaxDiagnosticChars ? line[..MaxDiagnosticChars] + "…" : line));
     }
 

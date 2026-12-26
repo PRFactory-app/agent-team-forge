@@ -204,7 +204,9 @@ public sealed partial class PRFactoryWorkItems
                     // Publish terminal status/result only after the final output page.
                     var caughtUp = output is null || output.NextOffset >= output.EndOffset;
                     var resultOffset = position.ResultOffset;
-                    if (caughtUp && job.ResultText is { } result && resultOffset < result.Length)
+                    // The text of a failed job is provider text; its stored form stays as the agent gave it.
+                    var shown = job.ResultText is { } stored && job.Status == JobStatus.Failed ? FailureText.Clean(stored) : job.ResultText;
+                    if (caughtUp && shown is { } result && resultOffset < result.Length)
                     {
                         var count = Math.Min(8192, result.Length - resultOffset);
                         Add(result.Substring(resultOffset, count), "job-result");

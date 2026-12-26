@@ -1,3 +1,4 @@
+using AgentTeamForge.Business.Features.Jobs;
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -551,7 +552,15 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
         if (!Flag(root, "isApiErrorMessage") || !root.TryGetProperty("message", out var message)) { return null; }
         var error = Str(root, "error") ?? Str(message, "error");
         var text = AssistantText(root, InteractiveAgentKind.Claude);
-        if (text is { Length: > MaxErrorChars }) { text = text[^MaxErrorChars..]; }
+        // The raw tail decides the codes and the reset time. Only the message is cleaned, and before its own cut.
+        var shown = text;
+        string? rawTail = null;
+        if (text is { Length: > MaxErrorChars })
+        {
+            shown = FailureText.Clean(text);
+            if (shown.Length > MaxErrorChars) { shown = shown[^MaxErrorChars..]; }
+            text = rawTail = text[^MaxErrorChars..];
+        }
         var login = error is "authentication_failed" or "authentication_error" or "not_logged_in" or "unauthorized" or "invalid_api_key"
             || text?.Contains("Not logged in", StringComparison.OrdinalIgnoreCase) == true;
         var limited = error is "rate_limit" or "rate_limit_error" or "rate_limit_exceeded"
@@ -566,8 +575,9 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
         }
         return login
             ? new("agent_login_required", "Claude is not logged in; run `claude` and /login."
-                + (string.IsNullOrWhiteSpace(text) ? "" : " " + text))
-            : new("agent_api_error", string.IsNullOrWhiteSpace(text) ? $"Claude API error: {error ?? "unknown"}" : text);
+                + (string.IsNullOrWhiteSpace(shown) ? "" : " " + shown))
+            : new("agent_api_error", !string.IsNullOrWhiteSpace(shown) ? shown : error is null ? "" : "Claude API error: " + error,
+                LimitText: rawTail);
     }
 
     /// <summary>
@@ -599,7 +609,8 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
     static InteractiveApiError? CodexTurnError(JsonElement root) =>
         Str(root, "type") == "event_msg" && root.TryGetProperty("payload", out var payload) && Str(payload, "type") == "task_complete"
             && payload.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
-            ? new("agent_api_error", "Codex: " + (Str(error, "message") ?? "turn failed"), TurnEnded: true) : null;
+            ? new("agent_api_error", Str(error, "message") is { } text && !string.IsNullOrWhiteSpace(text) ? "Codex: " + text : "",
+                TurnEnded: true) : null;
 
     static int? HttpStatus(JsonElement info)
     {

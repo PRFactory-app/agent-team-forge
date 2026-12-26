@@ -356,6 +356,29 @@ public sealed class HerdrInteractiveBackendTests
     }
 
     [Fact]
+    public async Task Limit_text_goes_to_the_account_observer()
+    {
+        using var f = new JobFixture();
+        using var transcript = new ClaudeApiErrorTranscript();
+        var job = f.Submit("herdr-limit-text");
+        var claim = f.Store.BeginNextAttempt()!;
+        var text = "https://u:pa55word@example.test/x " + new string('y', 32 * 1024) + " Authorization: Bearer abc123xyz — usage limit reached";
+        transcript.Write(claim.Correlation, "server_error", text, turnEnded: true);
+        var backend = new HerdrInteractiveBackend(new FakeControl(), transcript.Reader, InteractiveAgentKind.Claude, Path.GetTempPath());
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        var observed = new List<string?>();
+        dispatcher.AgentErrorObserved = (_, _, details) => observed.Add(details);
+
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await dispatcher.RunAttemptAsync(claim, deadline.Token);
+
+        Assert.Equal(text[^(32 * 1024)..], Assert.Single(observed));
+        var stored = f.Store.GetJob(job.JobId)!.ResultText!;
+        Assert.NotEqual(text[^(32 * 1024)..], stored);
+        Assert.DoesNotContain("abc123xyz", stored, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Live_claude_limit_keeps_job_running_until_tui_resumes_and_completes()
     {
         using var f = new JobFixture();
