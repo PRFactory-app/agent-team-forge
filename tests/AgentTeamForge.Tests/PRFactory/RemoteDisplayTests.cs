@@ -45,4 +45,16 @@ public sealed class RemoteDisplayTests
     [InlineData("fatal: could not read Password for 'https://a.test': terminal prompts disabled", "fatal: could not read Password for 'https://a.test': terminal prompts disabled")]
     public void Text_redaction_removes_credentials_and_keeps_other_text(string text, string expected) =>
         Assert.Equal(expected, GitReason.Redact(text));
+
+    [Theory]
+    [InlineData("> Authorization: Bearer SECRET\nrefused", "> Authorization: [redacted]\nrefused")]
+    [InlineData("Authorization: Basic SECRET==\r\nrefused", "Authorization: [redacted]\r\nrefused")]
+    [InlineData("authorization=bearer SECRET", "authorization=[redacted]")]
+    [InlineData("Proxy-Authorization: Basic SECRET", "Proxy-Authorization: [redacted]")]
+    [InlineData("{\"Authorization\": \"Bearer SECRET\"}", "{\"Authorization\": [redacted]")]
+    [InlineData("Authorization:\nBearer SECRET\nrefused", "Authorization:\n[redacted]\nrefused")]
+    [InlineData("HTTP_AUTHORIZATION=Basic SECRET", "HTTP_AUTHORIZATION=[redacted]")]
+    [InlineData("authorization failed for the bearer\nrefused", "authorization failed for the bearer\nrefused")]
+    public void Output_redaction_drops_authorization_header_values(string output, string expected) =>
+        Assert.Equal(expected, GitReason.Redact(output));
 }

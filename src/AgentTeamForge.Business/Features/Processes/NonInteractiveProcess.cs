@@ -9,6 +9,7 @@ public static class NonInteractiveProcess
     {
         startInfo.RedirectStandardInput = true;
         OwnProcessGroup(startInfo);
+        HelperConsole.Apply(startInfo);
         var process = Process.Start(startInfo);
         process?.StandardInput.Close();
         return process;

@@ -141,7 +141,8 @@ public static partial class GitReason
     [GeneratedRegex(@"(?<!(?<![A-Za-z0-9+.-])file)://", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex NetworkUrl();
 
-    [GeneratedRegex(@"(\b(?:Proxy-)?Authorization[""']?[ \t]*[:=][ \t]*)[^\r\n]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    // The value may start on the next line. No word boundary before the name: HTTP_AUTHORIZATION is a header too.
+    [GeneratedRegex(@"(Authorization[""']?[ \t]*[:=]\s*)[^\r\n]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AuthorizationHeader();
 
     [GeneratedRegex(@"(\b(?:Bearer|Basic)[ \t]+)[A-Za-z0-9._~+/=-]{16,}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

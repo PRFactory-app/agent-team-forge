@@ -114,7 +114,8 @@ sealed class ChainHarness : IDisposable
     public void AddSecondary(Guid id)
     {
         SecondaryId = id;
-        SecondaryRemote = root.File("secondary.git");
+        // Forward slashes: a Windows path must be valid inside the JSON below, and tests replace it there verbatim.
+        SecondaryRemote = root.File("secondary.git").Replace('\\', '/');
         Git(root.Path, "init", "--bare", "-b", "main", SecondaryRemote);
         SecondaryRepo = Directory.CreateDirectory(root.File("secondary")).FullName;
         Git(SecondaryRepo, "init", "-b", "main");

@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using AgentTeamForge.Business.Features.Jobs;
+using AgentTeamForge.Business.Features.Processes;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
 
@@ -99,6 +101,75 @@ public sealed class PublicationChainTests
         Assert.Equal(head, publication.GetProperty("headSha").GetString());
         Assert.Equal("completed", h.Teams.Get(ChainServer.Url, h.Server.Item.Id)!.State);
         Assert.Empty(h.Server.Failures);
+    }
+
+    [Theory]
+    [InlineData("branch")]
+    [InlineData("attachments")]
+    public async Task Helper_failure_during_publication_reaches_PRFactory(string step)
+    {
+        using var h = new ChainHarness(Implementation());
+        var publish = $"prfactory/{h.Server.Item.Id}";
+        if (step == "branch")
+        {
+            var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
+            File.WriteAllText(hook, "#!/bin/sh\nexit 1\n");
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+        else
+        {
+            h.Server.BlobsSupported = true;
+            // An invalid hunk-header pattern: git status still works, git diff exits with 128.
+            ChainHarness.Git(h.Repo, "config", "diff.broken.xfuncname", "[");
+        }
+        await h.TickAsync();
+        Assert.Single(h.RunQueued(job =>
+        {
+            ChainHarness.Commit(job.Cwd!, ".gitattributes", "base.txt diff=broken\n");
+            ChainHarness.Commit(job.Cwd!, "base.txt", "changed\n");
+        }));
+
+        await h.TickAsync();
+
+        var failure = Assert.Single(h.Server.Failures);
+        Assert.Empty(h.Server.Completions);
+        if (step == "branch")
+        {
+            Assert.Contains($"Publication of {publish} failed:", failure);
+            Assert.Contains("Git push failed", failure);
+            Assert.Null(h.RemoteHead(publish));
+        }
+        else
+        {
+            Assert.Contains("Cannot upload attachments:", failure);
+            Assert.Contains("Invalid regexp", failure);
+            Assert.Empty(h.Server.Blobs);
+        }
+    }
+
+    [Fact]
+    public async Task A_refused_git_launch_for_the_attachment_diff_reaches_PRFactory()
+    {
+        using var h = new ChainHarness(Implementation());
+        h.Server.BlobsSupported = true;
+        await h.TickAsync();
+        Assert.Single(h.RunQueued(job => ChainHarness.Commit(job.Cwd!, "base.txt", "changed\n")));
+        // Windows can deny execution of git after the branch is already published.
+        HelperConsole.Starting.Value = info =>
+        {
+            if (info.ArgumentList.Contains("--no-textconv")) { throw new Win32Exception(5); }
+        };
+        try { await h.TickAsync(); }
+        finally { HelperConsole.Starting.Value = null; }
+
+        Assert.NotNull(h.RemoteHead("prfactory/" + h.Server.Item.Id));
+        Assert.Contains("Cannot upload attachments: Cannot generate attachment diff: git could not start (error 5)",
+            Assert.Single(h.Server.Failures));
+        Assert.Empty(h.Server.Completions);
+        Assert.Empty(h.Server.Blobs);
     }
 
     [Fact]
