@@ -143,7 +143,7 @@ public sealed partial class PRFactoryWorkItems(
                 log?.Invoke($"PRFactory work item {item.Id:D} not claimed: {blocked} default account is blocked by a usage limit");
                 continue;
             }
-            var reservation = accounts?.ReserveClaim(maxAcceptedTeams, DateTimeOffset.UtcNow);
+            var reservation = accounts?.ReserveClaim(server, maxAcceptedTeams, DateTimeOffset.UtcNow);
             if (accounts is not null && reservation is null)
             {
                 log?.Invoke("PRFactory intake paused: accepted-team admission is full (active or account-parked teams)");
@@ -581,7 +581,11 @@ public sealed partial class PRFactoryWorkItems(
                 {
                     _ = await PRFactoryRepositorySet.ParseAsync(item, repositories, WorkspaceKey(item.Id));
                 }
-                await Guard(item.Id, async () => workspace = await PrepareWorkspaceAsync(item, repo, managedMembers, baseWip, ct), ct);
+                try { await Guard(item.Id, async () => workspace = await PrepareWorkspaceAsync(item, repo, managedMembers, baseWip, ct), ct); }
+                catch (WorkspacePreparationException ex) when (multiRepo && repo is not null)
+                {
+                    throw PRFactoryRepositorySet.InRepository(null, repo.Directory, repo.Id.ToString("D"), ex);
+                }
                 if (multiRepo)
                 {
                     await Guard(item.Id, async () => _ = await repositorySets!.PrepareAsync(WorkspaceKey(item.Id),

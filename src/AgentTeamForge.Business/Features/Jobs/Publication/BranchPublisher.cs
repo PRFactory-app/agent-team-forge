@@ -216,7 +216,7 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
         var result = await JobWorktree.RunAsync(cwd, TimeSpan.FromMinutes(2), ct, args);
         if (result is { ExitCode: 0 }) { return result.Output.Trim(); }
         // Redact the full text first: a cut could leave a credential without the part that identifies it.
-        var reason = RemoteDisplay.RedactText(result?.Error.Trim() ?? "");
+        var reason = GitReason.Redact(result?.Error.Trim() ?? "");
         if (reason.Length > MaxReasonChars) { reason = reason[..MaxReasonChars]; }
         throw new InvalidOperationException($"Git {args[0]} failed; publication retained for retry."
             + (reason.Length == 0 ? "" : "\n" + reason));

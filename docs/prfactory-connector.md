@@ -60,11 +60,19 @@ server rejects the token (revoked), run `atf login` again.
    replaces the members of that repository. To remove a mapping or the CA
    file, run `atf prfactory disconnect` and connect again.
 3. `atf prfactory status` shows the URL, the CA file, mappings, pending join prompts and
-   whether the token was rejected. `atf prfactory disconnect` removes the
-   settings and token.
+   whether the token was rejected. It also lists every fenced work item, with its
+   release command, including items of a server that is not connected (with that
+   server's address, and without the fence reason), also when PRFactory is
+   disabled. The running daemon answers this list from its database; if it cannot
+   (for example when the daemon is not running), `status` says so and exits
+   non-zero. `atf prfactory disconnect` removes the settings and token.
 4. A work item the connector fenced (`reconciliation needed` in the status
    output) is never re-claimed on its own. `atf prfactory release WORK_ITEM_ID`
-   forgets that team, so the next poll can claim the item afresh. It works while
+   forgets that team, so the next poll can claim the item afresh. It finds the
+   item of any server, also when none is connected, and names the server. ATF
+   finishes the stop of a fenced item's agents and external members only while it
+   is connected to that item's server; until then such an item cannot be released.
+   Release works while
    the daemon runs (one database transaction; a late authority write for the
    released item is ignored) and refuses an unfenced or unknown team. It also
    refuses until the daemon has acknowledged the stop of every agent and
@@ -290,6 +298,34 @@ ordinary failure. If the earlier lead checkout is gone, ATF creates one in
 `<state>/prfactory-workspaces/publish-<work-item>/lead`. Without the field, the
 item starts as usual.
 
+### When git cannot prepare the workspace
+
+The item fails before an agent starts, and the ticket shows
+`workspace preparation failed:` and the reason from git. This applies to the
+checkout, the fetch and each remote query of the preparation.
+
+- The text names the team member whose workspace failed. If the item has more
+  than one repository, it also names the repository.
+- If a workspace from an earlier step or daemon run exists but fails a check,
+  the text gives its path and the check. ATF keeps the files.
+- If git gives no reason, the text names the git operation and says that it could
+  not start or did not finish in time.
+- ATF removes credentials: the user information, the query and the fragment of a
+  URL, authorization headers, values with a name such as `token` or `password`,
+  and known token forms. It can also remove harmless text next to them. Local
+  paths stay visible to everyone who can read the ticket.
+- The reason has a maximum of 2000 characters. A longer reason keeps its start
+  and the final error line, and shows where text was removed.
+
+### Long paths on Windows
+
+ATF sets `core.longpaths=true` for its own git commands, and for the git commands
+of agents that work under `<state>/prfactory-workspaces`. It uses command
+arguments and the `GIT_CONFIG_PARAMETERS` variable of the agent process. It does
+not write a git configuration file. A Codex `shell_environment_policy` that
+removes inherited variables also removes the setting for that agent's git
+commands. Other tools than git can still refuse a long path.
+
 ## Account limits and backlog
 
 A headless connector turn that reports a usage or spend limit fails with
@@ -303,7 +339,8 @@ blocks the account, and the TUI's later native completion settles the job; its
 turn deadline restarts at the reset (at most 24 hours when unknown), so a TUI
 that never resumes is still quarantined.
 Accepted-but-unfinished teams are capped (10) and polling asks only for free
-slots. Pruning never removes turns of accepted teams or unresumed parks.
+slots. Only the connected server's teams count; teams of another server use no
+slot until that server is connected again. Pruning never removes turns of accepted teams or unresumed parks.
 One connection works several work items at once, up to the worker token's
 `MaxConcurrentWorkItems` on the server. When the server advertises that cap
 (`maxConcurrentWorkItems`/`activeWorkItems` on poll) and it is reached,

@@ -138,7 +138,9 @@ Other `submit_job` options:
   effort by default. Codex `xhigh` uses `gpt-6.3-astra` at medium effort.
   Pi uses `openai-codex/gpt-6.2-sol` at low effort for
   `medium` and `openai-codex/gpt-6.2-astra` for `medium-fast` through `max`
-  at minimal, low, medium and high effort respectively.
+  at minimal, low, medium and high effort respectively. A Codex short name
+  (`sol`, `luna`, `terra`, `astra`) needs a readable model list; otherwise the
+  job is refused, and the reason is in `daemon.log`.
 - `effort`: for Claude or a raw Codex/Pi model; a tier sets its own effort.
   Claude takes `low` to `max`, Pi `off` to `max`. Codex takes the levels its
   model catalog (`codex debug models`) reports for that model, or its full

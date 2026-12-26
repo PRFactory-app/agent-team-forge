@@ -4,6 +4,7 @@ using AgentTeamForge.Business.Features.Processes;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using AgentTeamForge.DAL.Features.Jobs;
+using AgentTeamForge.Business.Features.Jobs;
 
 namespace AgentTeamForge.Host.Features.PRFactory;
 
@@ -327,7 +328,7 @@ public sealed partial class PRFactoryPullRequests(
             ["GIT_ASKPASS"] = null,
             ["SSH_ASKPASS"] = null
         };
-        string[] args = path is null ? ["credential", "fill"] : ["-c", "credential.useHttpPath=true", "credential", "fill"];
+        string[] args = [.. GitLongPaths.Arguments, .. path is null ? Array.Empty<string>() : ["-c", "credential.useHttpPath=true"], "credential", "fill"];
         ProcessResult result;
         try { result = await runner(new ProcessSpec("git", args, env, input, TokenTimeout), ct); }
         catch (TimeoutException) { throw new Failure($"git credential fill did not finish within {TokenTimeout.TotalSeconds:0} s."); }

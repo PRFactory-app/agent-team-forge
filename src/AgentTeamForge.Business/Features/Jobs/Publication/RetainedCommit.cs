@@ -17,7 +17,7 @@ public static class RetainedCommit
         if (result is not { ExitCode: 1 } || result.Error.Trim().Length != 0)
         {
             throw new InvalidOperationException("Cannot read the repository to find the finished commit: "
-                + RemoteDisplay.RedactText(result?.Error.Trim() ?? "git did not answer"));
+                + GitReason.Redact(result?.Error.Trim() ?? "git did not answer"));
         }
         // Git also answers 1, without a message, for an object file that it cannot open.
         try { OpenObjects(Path.Combine(common, "objects"), sha); }

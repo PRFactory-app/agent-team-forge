@@ -129,7 +129,7 @@ internal static class PRFactoryAttachments
         var start = new ProcessStartInfo("git") { WorkingDirectory = cwd, RedirectStandardOutput = true, RedirectStandardError = true };
         try { SandboxedWorktrees.ApplyGuard(start, cwd, args.FirstOrDefault()); }
         catch (TamperedWorktreeException ex) { throw new InvalidDataException("Cannot generate attachment diff: " + ex.Message); }
-        foreach (var arg in args) { start.ArgumentList.Add(arg); }
+        foreach (var arg in (string[])[.. GitLongPaths.Arguments, .. args]) { start.ArgumentList.Add(arg); }
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromMinutes(2));
         using var process = NonInteractiveProcess.Start(start) ?? throw new InvalidDataException("Cannot generate attachment diff");
