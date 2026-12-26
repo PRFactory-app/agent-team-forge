@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Processes;
 using AgentTeamForge.Business.Features.Wake;
@@ -297,20 +298,32 @@ public sealed class BackendModelDiscovery
 
     /// <summary>
     /// The rows under the table header of <c>pi --list-models</c>, or null when the output is neither that table
-    /// nor Pi's "No models" answer. Without the header, any two words would read as a model.
+    /// nor Pi's "No models available." answer. A row that does not fit the columns makes the whole output unreadable,
+    /// so that an error text never reads as a model or as an empty list.
     /// </summary>
     static string[]? ParsePi(string output)
     {
-        string[][] lines = [.. output.Split('\n').Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-            .Where(parts => parts.Length > 0)];
-        var header = Array.FindIndex(lines, parts => parts is ["provider", "model", ..]);
+        string[] text = [.. output.Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)];
+        string[][] lines = [.. text.Select(line => line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))];
+        var header = Array.FindIndex(lines, parts => parts is ["provider", "model", "context", ..]);
         if (header < 0)
         {
-            return lines is [["No", "models", ..], ..] ? [] : null;
+            // The login help after the first line is two paths of Pi's own documentation.
+            var none = text is ["No models available."]
+                || text is [var first, .. var help]
+                    && first.StartsWith("No models available. Use /login to log into a provider", StringComparison.Ordinal)
+                    && help.All(line => line.EndsWith(".md", StringComparison.Ordinal));
+            return none ? [] : null;
         }
+        var rows = lines[(header + 1)..];
+        if (!rows.All(parts => parts.Length == lines[header].Length && IsTokenCount(parts[2]))) { return null; }
         // provider/model, so the same model id from two providers stays distinct and launches as listed.
-        return [.. lines.Skip(header + 1).Where(parts => parts.Length > 1).Select(parts => parts[0] + "/" + parts[1])];
+        return [.. rows.Select(parts => parts[0] + "/" + parts[1])];
     }
+
+    /// <summary>A context size as Pi prints it, for example <c>8192</c>, <c>200K</c> or <c>1.5M</c>.</summary>
+    static bool IsTokenCount(string value) =>
+        double.TryParse(value.TrimEnd('K', 'M'), NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out _);
 
     /// <summary>Listed API models from <c>codex debug models</c>, with each model's reasoning levels when it reports them.</summary>
     internal static IReadOnlyCollection<string> ParseCodex(string output)
