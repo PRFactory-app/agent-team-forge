@@ -366,7 +366,7 @@
     const r = await api('GET', '/api/settings/tiers');
     if (!r?.ok) { $('settings-status').textContent = r?.error || 'Could not load settings.'; return; }
     tierSettings = r.tiers || [];
-    renderTierSettings(r.model_catalog || {}, r.model_efforts || {});
+    renderTierSettings(r.model_catalog || {}, r.model_efforts || {}, r.model_catalog_status || {});
   }
 
   function setPlacementControls(prefix, value) {
@@ -377,12 +377,14 @@
     return 'herdr-session:' + $(prefix + '-session').value.trim();
   }
 
-  function renderTierSettings(catalog, modelEfforts) {
+  function renderTierSettings(catalog, modelEfforts, catalogStatus) {
     const target = $('tier-settings');
     target.replaceChildren();
     for (const backend of ['codex', 'pi', 'cursor', 'droid']) {
       const section = element('section', 'tier-backend');
       section.append(element('h3', '', ({ codex: 'Codex', pi: 'Pi', cursor: 'Cursor CLI', droid: 'Factory Droid' })[backend]));
+      const notice = AtfLib.catalogNotice(catalogStatus[backend]);
+      if (notice) section.append(element('p', notice.failed ? 'tier-note error' : 'tier-note', notice.text));
       const table = element('table', 'tier-table');
       const head = element('thead');
       const headings = element('tr');

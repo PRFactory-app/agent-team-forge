@@ -206,6 +206,8 @@ public sealed partial class CodexQueueWake(Func<WakeRegistration, bool>? verify 
     internal static string Diagnostic(int? exitCode, bool timedOut, string stdout, string stderr, string outcome) =>
         $"codex queue exit_code={exitCode?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "unknown"} timeout={timedOut} outcome={outcome} stdout_tail={SafeTail(stdout)} stderr_tail={SafeTail(stderr)}";
 
+    internal static string Redact(string value) => Credential().Replace(value, "[REDACTED]");
+
     internal static string SafeTail(string value)
     {
         // The capture buffer may begin halfway through a credential-bearing line.
@@ -215,7 +217,7 @@ public sealed partial class CodexQueueWake(Func<WakeRegistration, bool>? verify 
             value = newline < 0 ? "[line omitted: too large]" : value[(newline + 1)..];
         }
         // Redact before truncating so a tail cannot expose the end of a recognized credential.
-        value = Credential().Replace(value, "[REDACTED]");
+        value = Redact(value);
         value = value.Length > 2048 ? value[^2048..] : value;
         return "\"" + value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)
             .Replace("\r", "\\r", StringComparison.Ordinal).Replace("\n", "\\n", StringComparison.Ordinal).Replace("\t", "\\t", StringComparison.Ordinal) + "\"";

@@ -1,4 +1,6 @@
 using AgentTeamForge.Business.Features.Agents.Backends;
+using AgentTeamForge.Business.Features.Jobs;
+using AgentTeamForge.DAL.Sqlite;
 using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Agents.Backends;
@@ -89,13 +91,105 @@ public sealed class PiBackendTests : IDisposable
         Assert.DoesNotContain("--thinking", args);
     }
 
-    [Fact]
-    public async Task Assistant_error_is_a_protocol_error()
+    // T21
+    [Theory]
+    [InlineData("\"errorMessage\":\"boom\",", "Pi: boom")]
+    [InlineData("", "Pi: turn failed")]
+    public void Assistant_error_is_an_agent_error_with_pi_text(string errorMessage, string text)
     {
-        var evidence = await RunAsync(Request("x", "model=error"));
+        var turn = new PiBackend.TurnState();
+        var message = System.Text.Encoding.UTF8.GetBytes(
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[]," + errorMessage + "\"stopReason\":\"error\"}}");
 
-        Assert.Equal(new BackendEvidence.ProtocolError("pi_error"), evidence[^2]);
-        Assert.DoesNotContain(evidence, e => e is BackendEvidence.Result);
+        Assert.Empty(turn.Observe(message, "c1"));
+        Assert.Equal(new BackendEvidence.AgentError("agent_api_error", text, TurnEnded: true),
+            Assert.Single(turn.Observe("""{"type":"agent_settled"}"""u8.ToArray(), "c1")));
+    }
+
+    // T23
+    [Fact]
+    public void Aborted_and_recovered_turns_keep_their_result()
+    {
+        var settled = """{"type":"agent_settled"}"""u8.ToArray();
+        static byte[] Message(string stop, string text) => System.Text.Encoding.UTF8.GetBytes(
+            "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"" + text + "\"}],\"stopReason\":\"" + stop + "\"}}");
+
+        var aborted = new PiBackend.TurnState();
+        Assert.Empty(aborted.Observe(Message("aborted", ""), "c1"));
+        Assert.Equal(new BackendEvidence.ProtocolError("pi_aborted"), Assert.Single(aborted.Observe(settled, "c1")));
+
+        var recovered = new PiBackend.TurnState();
+        Assert.Empty(recovered.Observe(Message("error", ""), "c1"));
+        Assert.Empty(recovered.Observe(Message("stop", "done"), "c1"));
+        Assert.Equal(new BackendEvidence.Result("c1", "done"), Assert.Single(recovered.Observe(settled, "c1")));
+    }
+
+    // T22
+    [Fact]
+    public async Task Unknown_model_before_a_turn_is_a_proven_launch_failure()
+    {
+        var script = _dir.File("pi-unknown-model");
+        File.WriteAllText(script, UnknownProvider);
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+        var evidence = await RunAsync(Request("x"), new PiBackend(script));
+
+        var failure = Assert.IsType<BackendEvidence.NotStarted>(Assert.Single(evidence));
+        Assert.Contains("Error: Model \"nosuchprovider/foo\" not found.", failure.Details, StringComparison.Ordinal);
+        Assert.DoesNotContain('\u001b', failure.Details);
+    }
+
+    const string UnknownProvider = """
+        #!/bin/sh
+        cat > /dev/null
+        printf '\033[31mError: Model "nosuchprovider/foo" not found. Use --list-models.\033[0m\n' >&2
+        exit 1
+
+        """;
+
+    // T14
+    [Fact]
+    public async Task Wrong_model_ends_the_job_failed_with_pi_error_in_get_job()
+    {
+        var script = _dir.File("pi-wrong-model");
+        File.WriteAllText(script, """
+            #!/bin/sh
+            case "$*" in
+              *nosuchprovider/foo*) cat > /dev/null; echo 'Error: Model "nosuchprovider/foo" not found.' >&2; exit 1 ;;
+            esac
+            cat > /dev/null
+            echo '{"type":"agent_start"}'
+            echo '{"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"404 model not found"}}'
+            echo '{"type":"agent_settled"}'
+
+            """.ReplaceLineEndings("\n"));
+        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        using var fixture = new JobFixture();
+        var accept = new AcceptJob(fixture.Store, JobFixture.Operator, fixture.Limits, fixture.TestProfile, fixture.Admission,
+            ["pi"], _ => []);
+        JobView Submit(string key, string model) =>
+            accept.Execute(new SubmitJobRequest(key, "task", null, false) { Backend = "pi", Model = model }).Job!;
+        using var dispatcher = new DispatchJob(fixture.Store, new BackendCatalog().Register("pi", () => new PiBackend(script)),
+            fixture.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        var provider = Submit("provider", "nosuchprovider/foo");
+        var model = Submit("model", "openai-codex/no-such-model");
+        var waiting = Submit("waiting", "openai-codex/other");
+
+        await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+        await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+
+        foreach (var (job, reason, text) in new[]
+        {
+            (provider, "backend_not_started", "Model \"nosuchprovider/foo\" not found."),
+            (model, "agent_api_error", "Pi: 404 model not found"),
+        })
+        {
+            var read = fixture.Get().Execute(job.JobId).Job!;
+            Assert.Equal(("failed", reason), (read.Status, read.ReasonCode));
+            Assert.Contains(text, read.Result, StringComparison.Ordinal);
+            Assert.Equal(JobErrors.NotFound, fixture.Get(new("someone-else", "spike-team", "fake-agent")).Execute(job.JobId).Error);
+        }
+        Assert.Equal("queued", fixture.Get().Execute(waiting.JobId).Job!.Status);
     }
 
     [Fact]
