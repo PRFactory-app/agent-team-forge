@@ -155,7 +155,8 @@ public sealed class JobWorktreeTests
         [
             new BackendEvidence.Session(r.Correlation, r.ResumeSessionId ?? "session-" + r.Correlation),
             new BackendEvidence.Result(r.Correlation, "done"),
-        ]) { OnStart = _ => starts++ };
+        ])
+        { OnStart = _ => starts++ };
         var catalog = new BackendCatalog().Register(BackendCatalog.Fake, () => backend);
         var accept = new AcceptJob(f.Store, JobFixture.Operator, f.Limits, true, f.Admission, catalog.Names);
         var follow = new FollowUpJob(f.Store, JobFixture.Operator, accept);
