@@ -345,7 +345,12 @@ public static partial class JobWorktree
         (await RunCoreAsync(cwd, timeout, cancellationToken, args)).Result;
 
     /// <summary>Like <see cref="RunAsync"/>, and says why there is no result.</summary>
-    internal static async Task<GitOutcome> RunCoreAsync(string cwd, TimeSpan timeout, CancellationToken cancellationToken, params string[] args)
+    internal static Task<GitOutcome> RunCoreAsync(string cwd, TimeSpan timeout, CancellationToken cancellationToken, params string[] args) =>
+        RunCoreAsync(cwd, timeout, null, MaxGitOutputBytes, cancellationToken, args);
+
+    /// <summary>With extra environment variables, such as a temporary index, and a different output cap.</summary>
+    internal static async Task<GitOutcome> RunCoreAsync(string cwd, TimeSpan timeout, IReadOnlyDictionary<string, string>? environment,
+        int outputCap, CancellationToken cancellationToken, params string[] args)
     {
         var started = false;
         try
@@ -363,6 +368,7 @@ public static partial class JobWorktree
             info.Environment["GIT_OPTIONAL_LOCKS"] = "0";
             // A worktree a sandboxed agent can write into is validated, pinned and hardened before git runs there (ADR 0013).
             SandboxedWorktrees.ApplyGuard(info, cwd, args.Length > 0 ? args[0] : null);
+            foreach (var (name, value) in environment ?? new Dictionary<string, string>()) { info.Environment[name] = value; }
             info.ArgumentList.Add("-C");
             info.ArgumentList.Add(cwd);
             foreach (var arg in (string[])[.. GitLongPaths.Arguments, .. args])
@@ -379,7 +385,7 @@ public static partial class JobWorktree
 
             // Each stream is read by its own thread, so a busy thread pool cannot delay reading git's output.
             // Output beyond the cap is discarded while draining continues, except the last lines of stderr.
-            var output = new OutputReader(process.StandardOutput.BaseStream);
+            var output = new OutputReader(process.StandardOutput.BaseStream, cap: outputCap);
             var error = new OutputReader(process.StandardError.BaseStream, keepLastLines: true);
             try
             {
@@ -442,10 +448,12 @@ public static partial class JobWorktree
         SafeWaitHandle? _thread;
 
         readonly LastLines? _last;
+        readonly int _cap;
 
         /// <summary>With keepLastLines, the final lines beyond the cap are kept too: git prints its error last.</summary>
-        public OutputReader(Stream stream, bool keepLastLines = false)
+        public OutputReader(Stream stream, bool keepLastLines = false, int cap = MaxGitOutputBytes)
         {
+            _cap = cap;
             _stream = stream;
             _last = keepLastLines ? new() : null;
             var delay = ReaderDelay.Value;
@@ -537,7 +545,7 @@ public static partial class JobWorktree
                     if (n == 0) { break; }
                     lock (_kept)
                     {
-                        var fits = Math.Min(n, MaxGitOutputBytes - _kept.WrittenCount);
+                        var fits = Math.Min(n, _cap - _kept.WrittenCount);
                         _kept.Write(buffer.AsSpan(0, fits));
                         if (fits < n) { _last?.Add(buffer.AsSpan(fits, n - fits), _kept.WrittenSpan); }
                     }

@@ -452,6 +452,48 @@ public sealed class WorkspaceCleanupTests
         else { Kept(result, PhaseWorkspaceReasons.NotDelivered); }
     }
 
+    // T33
+    [Theory]
+    [InlineData("wip/source/PRF-42", true)]
+    [InlineData("main", true)]
+    [InlineData("wip/source/PRF-42", false)]
+    public async Task A_branch_that_moved_on_in_another_clone_proves_only_its_ancestors(string branch, bool descendant)
+    {
+        using var f = await Phase.Finish();
+        using var other = new TempStateDir();
+        var head = Git(f.Lead, "rev-parse", "HEAD");
+        f.ForgetRecords();
+        Git(f.H.Repo, "push", "origin", ":refs/heads/" + f.Workspace.PublishBranch);
+        Git(f.H.Repo, "push", "--force", "origin", head + ":refs/heads/" + branch);
+        var clone = other.File("clone");
+        Git(other.Path, "clone", "--quiet", "--no-local", f.H.Remote, clone);
+        Git(clone, "checkout", "--quiet", "--detach", descendant ? "origin/" + branch : f.H.BaseSha);
+        var tip = Commit(clone, "elsewhere.txt", "elsewhere");
+        Git(clone, "push", "--force", "origin", "HEAD:refs/heads/" + branch);
+        var refs = Git(f.H.Repo, "for-each-ref");
+        var objects = Git(f.H.Repo, "count-objects", "-v");
+        var before = f.Snapshot();
+
+        var dry = await f.One(dryRun: true);
+
+        f.Unchanged(before);
+        Assert.Equal(refs, Git(f.H.Repo, "for-each-ref"));
+        Assert.Equal(objects, Git(f.H.Repo, "count-objects", "-v"));
+        var result = await f.One();
+        if (descendant)
+        {
+            Assert.Equal("would_remove", dry.Outcome);
+            Removed(f, result);
+        }
+        else
+        {
+            Kept(dry, PhaseWorkspaceReasons.NotDelivered);
+            Kept(result, PhaseWorkspaceReasons.NotDelivered);
+            Assert.Contains(head, result.Details!);
+        }
+        Assert.DoesNotContain(tip, Git(f.H.Repo, "for-each-ref"));
+    }
+
     static Action<bool, string> LeadWrites(string relative, byte[] content) => (lead, path) =>
     {
         if (!lead) { return; }
@@ -478,6 +520,31 @@ public sealed class WorkspaceCleanupTests
         Assert.False(Directory.Exists(result.Path));
         var uploads = PRFactoryUploads.Read(f.H.Teams, server, f.Id);
         Assert.NotEmpty(name.StartsWith("attachments/", StringComparison.Ordinal) ? uploads.Attachments : uploads.Documents);
+    }
+
+    // T10
+    [Theory]
+    [InlineData("report.md", "docs/tickets/PRF-42/report.md")]
+    [InlineData("attachments/log.txt", "attachments/")]
+    public async Task Individually_ignored_uploads_are_decided_by_their_content(string name, string pattern)
+    {
+        var relative = $"{Ticket}/{name}";
+        Action<ChainHarness> ignore = h => File.AppendAllText(Path.Combine(h.Repo, ".git/info/exclude"), pattern + "\n");
+
+        using (var unchanged = await Phase.Finish(LeadWrites(relative, "text"u8.ToArray()), blobs: true, prepare: ignore))
+        {
+            Removed(unchanged, await unchanged.One());
+        }
+
+        using var f = await Phase.Finish(LeadWrites(relative, "text"u8.ToArray()), blobs: true, prepare: ignore);
+        Write(f.Lead, relative, "changed");
+        var before = f.Snapshot();
+
+        var result = await f.One();
+
+        Kept(result, PhaseWorkspaceReasons.IgnoredFiles);
+        Assert.Equal([relative], result.Details!);
+        f.Unchanged(before);
     }
 
     // T11
@@ -547,6 +614,46 @@ public sealed class WorkspaceCleanupTests
         Kept(result, reason);
         Assert.Contains(expected, result.Details!);
         f.Unchanged(before);
+    }
+
+    // T12
+    [Theory]
+    [InlineData("--assume-unchanged", true)]
+    [InlineData("--assume-unchanged", false)]
+    [InlineData("--skip-worktree", true)]
+    [InlineData("--skip-worktree", false)]
+    public async Task A_tracked_edit_that_git_status_hides_stops_the_removal(string flag, bool inLead)
+    {
+        using var f = await Phase.Finish();
+        var checkout = inLead ? f.Lead : f.Child;
+        Git(checkout, "update-index", flag, "base.txt");
+        File.WriteAllText(Path.Combine(checkout, "base.txt"), "local setting");
+        Assert.Empty(Git(checkout, "status", "--porcelain", "--untracked-files=no"));
+        var index = Git(checkout, "ls-files", "-v", "--stage");
+        var before = f.Snapshot();
+
+        foreach (var dryRun in new[] { true, false })
+        {
+            var result = await f.One(dryRun);
+            Kept(result, PhaseWorkspaceReasons.Dirty);
+            Assert.Equal(["base.txt"], result.Details!);
+        }
+        f.Unchanged(before);
+        Assert.Equal(index, Git(checkout, "ls-files", "-v", "--stage"));
+    }
+
+    // T12
+    [Theory]
+    [InlineData("--assume-unchanged")]
+    [InlineData("--skip-worktree")]
+    public async Task A_flagged_file_without_an_edit_does_not_stop_the_removal(string flag)
+    {
+        using var f = await Phase.Finish();
+        Git(f.Lead, "update-index", flag, "base.txt");
+        // A sparse checkout leaves a skipped file absent: nothing is lost.
+        if (flag == "--skip-worktree") { File.Delete(Path.Combine(f.Child, "base.txt")); Git(f.Child, "update-index", flag, "base.txt"); }
+
+        Removed(f, await f.One());
     }
 
     // T32

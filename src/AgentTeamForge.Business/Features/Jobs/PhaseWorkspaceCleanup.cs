@@ -58,6 +58,31 @@ public sealed record DeletingEntry(string Path, long Length = 0, long Time = 0, 
 /// <summary>One answer of a remote, kept for one pass; with an error, ATF could not read it.</summary>
 public sealed record RemoteBranches(string? DefaultBranch, IReadOnlyList<(string Branch, string Sha)> Heads, string? Error = null);
 
+/// <summary>The remote answers of one pass, and the temporary object stores that hold the history fetched from them.</summary>
+public sealed class RemoteCache : IDisposable
+{
+    internal sealed class History(string? directory, IReadOnlyDictionary<string, string>? environment)
+    {
+        public string? Directory { get; } = directory;
+        /// <summary>Git writes new objects to the temporary directory and reads the repository's objects.</summary>
+        public IReadOnlyDictionary<string, string>? Environment { get; } = environment;
+        public string? Error { get; set; }
+    }
+
+    internal Dictionary<(string Repository, string Remote), RemoteBranches> Branches { get; } = [];
+    internal Dictionary<(string Repository, string Remote), History> Histories { get; } = [];
+
+    public void Dispose()
+    {
+        foreach (var directory in Histories.Values.Select(h => h.Directory).OfType<string>())
+        {
+            try { PhaseWorkspaceCleanup.Delete(directory); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // It is in the system temp directory.
+        }
+        Histories.Clear();
+    }
+}
+
 [JsonSerializable(typeof(DeletingEntry[]))]
 internal partial class DeletingJson : JsonSerializerContext;
 
@@ -149,7 +174,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
     }
 
     public async Task<WorktreeCleanupResult> ExamineAsync(PhaseWorkspaceTarget target, bool dryRun,
-        Dictionary<(string Repository, string Remote), RemoteBranches> remotes, CancellationToken ct)
+        RemoteCache remotes, CancellationToken ct)
     {
         await gate.WaitAsync(ct);
         try
@@ -165,8 +190,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         finally { gate.Release(); }
     }
 
-    async Task<WorktreeCleanupResult> Examine(PhaseWorkspaceTarget target, bool dryRun,
-        Dictionary<(string Repository, string Remote), RemoteBranches> remotes, CancellationToken ct)
+    async Task<WorktreeCleanupResult> Examine(PhaseWorkspaceTarget target, bool dryRun, RemoteCache remotes, CancellationToken ct)
     {
         WorktreeCleanupResult Kept(string reason, IReadOnlyList<string>? details = null) =>
             new(target.Path, null, "kept", reason, details is null ? null : [.. details.Take(20)]);
@@ -341,13 +365,15 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         if (toplevel is not { Length: > 0 }) { return Unknown(); }
         if (PhysicalPath.Resolve(path) is not { } physical || Path.GetFullPath(toplevel) != physical) { return new(NotOwnedPath, [path]); }
         checkout.Head = await JobWorktree.GitAsync(path, Timeout, ct, "rev-parse", "--verify", "HEAD");
+        var hidden = await HiddenEdits(path, ct);
+        if (hidden is null) { return Unknown(); }
         var status = await Listed(path, ct, "status", "--porcelain", "-z", "--untracked-files=all");
         var ignored = await WorktreeCleanup.IgnoredEntriesAsync(path, ct);
         if (checkout.Head is null || status is null || ignored is null) { return Unknown(); }
 
         // An unreadable claim: all of docs/tickets is the ticket folder, and nothing in it counts as uploaded.
         var folder = evidence.TicketFolder ?? "docs/tickets";
-        var dirty = new List<string>();
+        var dirty = new List<string>(hidden);
         var kept = new List<string>();
         var untracked = new HashSet<string>(StringComparer.Ordinal);
         bool InTicket(string name) => name.StartsWith(folder + "/", StringComparison.Ordinal) || name.TrimEnd('/') == folder;
@@ -402,6 +428,61 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         var locked = await JobWorktree.GitAsync(path, Timeout, ct, "rev-parse", "--git-path", "locked");
         if (locked is null) { return Unknown(); }
         return File.Exists(Path.Combine(path, locked)) ? new(WorktreeLocked, [$"{path} is locked"]) : null;
+    }
+
+    /// <summary>
+    /// The edits of files with the index flag assume-unchanged or skip-worktree, which git status does not show. Git compares these files
+    /// again with a copy of the index, so the user's index does not change. Null when git could not compare them.
+    /// </summary>
+    static async Task<string[]?> HiddenEdits(string path, CancellationToken ct)
+    {
+        // The list has each tracked file, so it can be larger than the usual cap.
+        const int listCap = 64 * 1024 * 1024;
+        var listing = (await JobWorktree.RunCoreAsync(path, Timeout, null, listCap, ct, "ls-files", "-v", "-s", "-z")).Result;
+        if (listing is not { ExitCode: 0 } || Encoding.UTF8.GetByteCount(listing.Output) >= listCap) { return null; }
+
+        // An entry is "<tag> <mode> <sha> <stage><TAB><path>": a lower-case tag is assume-unchanged, S is skip-worktree.
+        var flagged = new List<(string Info, string Name)>();
+        foreach (var entry in listing.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var tab = entry.IndexOf('\t');
+            if (!char.IsAsciiLetterLower(entry[0]) && entry[0] != 'S') { continue; }
+            var name = entry[(tab + 1)..];
+            var full = Path.Combine(path, name);
+            // A sparse checkout leaves a skipped file absent, and an absent file has no content to lose.
+            if (char.ToUpperInvariant(entry[0]) == 'S' && !File.Exists(full) && !Directory.Exists(full) && !IsLink(full)) { continue; }
+            var fields = entry[2..tab].Split(' ');
+            flagged.Add(($"{fields[0]},{fields[1]}", name));
+        }
+        if (flagged.Count == 0) { return []; }
+
+        var index = await JobWorktree.GitAsync(path, Timeout, ct, "rev-parse", "--path-format=absolute", "--git-path", "index");
+        if (index is null) { return null; }
+        var temporary = Directory.CreateTempSubdirectory("atf-index-").FullName;
+        try
+        {
+            var copy = Path.Combine(temporary, "index");
+            File.Copy(index, copy);
+            var environment = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = copy };
+            async Task<string?> Git(params string[] args)
+            {
+                var result = (await JobWorktree.RunCoreAsync(path, Timeout, environment, listCap, ct, args)).Result;
+                return result is { ExitCode: 0 } ? result.Output : null;
+            }
+
+            // A new entry from the same blob has no flags and no file times, so git reads the content of the file.
+            foreach (var chunk in flagged.Chunk(100))
+            {
+                string[] entries = [.. chunk.SelectMany(f => new[] { "--cacheinfo", $"{f.Info},{f.Name}" })];
+                if (await Git(["-c", "core.splitIndex=false", "update-index", "--add", .. entries]) is null) { return null; }
+            }
+            if (await Git("-c", "core.splitIndex=false", "update-index", "-q", "--unmerged", "--refresh") is null) { return null; }
+            if (await Git("diff-files", "--name-only", "-z") is not { } changed) { return null; }
+            var names = flagged.Select(f => f.Name).ToHashSet(StringComparer.Ordinal);
+            return [.. changed.Split('\0', StringSplitOptions.RemoveEmptyEntries).Where(names.Contains)];
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+        finally { Directory.Delete(temporary, recursive: true); }
     }
 
     /// <summary>The NUL-separated entries of a git command; null when git gave no complete answer.</summary>
@@ -482,7 +563,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
     }
 
     async Task<Block?> Delivery(WorkspaceSnapshot workspace, string repository, string server, Guid id, Checkout[] checkouts,
-        Dictionary<(string Repository, string Remote), RemoteBranches> remotes, CancellationToken ct)
+        RemoteCache remotes, CancellationToken ct)
     {
         var known = new List<string?> { workspace.BaseSha };
         if (handovers.Wip(workspace.Key) is { State: "reported", Receipt.Length: > 0 } wip) { known.Add(wip.HeadSha); }
@@ -492,6 +573,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         }
         var missing = new List<string>();
         RemoteBranches? remote = null;
+        string? unread = null;
         foreach (var checkout in checkouts)
         {
             var path = checkout.Place == Place.Original ? checkout.Path : repository;
@@ -506,18 +588,27 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
             {
                 remote ??= await Remote(repository, workspace.Remote, remotes, ct);
                 var accepted = remote.Heads.Where(h => h.Branch.StartsWith("wip/", StringComparison.Ordinal)
-                    || h.Branch == workspace.PublishBranch || h.Branch == remote.DefaultBranch).Select(h => h.Sha);
-                left = await Unknown(path, revisions, [.. known, .. accepted], ct);
+                    || h.Branch == workspace.PublishBranch || h.Branch == remote.DefaultBranch).ToArray();
+                List<string?> delivered = [.. known, .. accepted.Select(h => h.Sha)];
+                left = await Unknown(path, revisions, delivered, ct);
+                // A branch that moved on has a tip that the repository does not have; its history tells what it contains.
+                if (left is { Length: > 0 } && remote.Error is null)
+                {
+                    var history = await Fetched(repository, workspace.Remote, accepted, remotes, ct);
+                    unread = history.Error;
+                    if (history.Environment is not null) { left = await Unknown(path, revisions, delivered, ct, history.Environment); }
+                }
             }
             if (left is null) { return new(GitUnknown, [path]); }
             missing.AddRange(left);
         }
         if (missing.Count == 0) { return null; }
-        return remote?.Error is { } error ? new(RemoteUnreadable, [error]) : new(NotDelivered, [.. missing.Distinct().Take(20)]);
+        return (remote?.Error ?? unread) is { } error ? new(RemoteUnreadable, [error]) : new(NotDelivered, [.. missing.Distinct().Take(20)]);
     }
 
     /// <summary>The commits of these revisions that no known SHA and no fetched ATF ref contains.</summary>
-    static async Task<string[]?> Unknown(string path, string[] revisions, List<string?> known, CancellationToken ct)
+    static async Task<string[]?> Unknown(string path, string[] revisions, List<string?> known, CancellationToken ct,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
         string[] args =
         [
@@ -525,15 +616,59 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
             .. known.OfType<string>().Where(JobWorktree.IsCommitSha),
             "--glob=refs/atf/workspace-start/*", "--glob=refs/atf/base-refresh/*",
         ];
-        var output = await JobWorktree.GitAsync(path, Timeout, ct, args);
-        return output?.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var result = (await JobWorktree.RunCoreAsync(path, Timeout, environment, JobWorktree.OutputCap, ct, args)).Result;
+        return result is { ExitCode: 0 } ? result.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) : null;
     }
 
-    static async Task<RemoteBranches> Remote(string repository, string? recorded,
-        Dictionary<(string Repository, string Remote), RemoteBranches> remotes, CancellationToken ct)
+    /// <summary>
+    /// Fetches the accepted branches whose tips are not local into a temporary object store, once per pass. It writes no object and no
+    /// ref into the repository, so a dry run changes nothing.
+    /// </summary>
+    static async Task<RemoteCache.History> Fetched(string repository, string? recorded, (string Branch, string Sha)[] accepted,
+        RemoteCache remotes, CancellationToken ct)
     {
-        if (remotes.TryGetValue((repository, recorded ?? ""), out var known)) { return known; }
-        return remotes[(repository, recorded ?? "")] = await Read();
+        var key = (repository, recorded ?? "");
+        if (!remotes.Histories.TryGetValue(key, out var history))
+        {
+            var objects = await JobWorktree.GitAsync(repository, Timeout, ct, "rev-parse", "--path-format=absolute", "--git-path", "objects");
+            if (objects is null) { return new(null, null) { Error = $"git gave no answer for {repository}" }; }
+            var directory = Directory.CreateTempSubdirectory("atf-fetch-").FullName;
+            remotes.Histories[key] = history = new(directory, new Dictionary<string, string>
+            {
+                ["GIT_OBJECT_DIRECTORY"] = directory,
+                ["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = objects,
+            });
+        }
+        if (history.Error is not null) { return history; }
+
+        var present = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var chunk in accepted.Select(h => h.Sha).Where(JobWorktree.IsCommitSha).Chunk(200))
+        {
+            var found = (await JobWorktree.RunCoreAsync(repository, Timeout, history.Environment, JobWorktree.OutputCap, ct,
+                ["rev-list", "--no-walk", "--ignore-missing", .. chunk])).Result;
+            if (found is { ExitCode: 0 }) { present.UnionWith(found.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); }
+        }
+        foreach (var chunk in accepted.Where(h => !present.Contains(h.Sha)).Chunk(100))
+        {
+            string[] args =
+            [
+                "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-prune", "--no-recurse-submodules", "--no-auto-maintenance",
+                "--refmap=", "origin", .. chunk.Select(h => "refs/heads/" + h.Branch),
+            ];
+            var outcome = await JobWorktree.RunCoreAsync(repository, RemoteTimeout, history.Environment, JobWorktree.OutputCap, ct, args);
+            if (outcome.Result is not { ExitCode: 0 })
+            {
+                history.Error = GitReason.Describe(args, outcome);
+                break;
+            }
+        }
+        return history;
+    }
+
+    static async Task<RemoteBranches> Remote(string repository, string? recorded, RemoteCache remotes, CancellationToken ct)
+    {
+        if (remotes.Branches.TryGetValue((repository, recorded ?? ""), out var known)) { return known; }
+        return remotes.Branches[(repository, recorded ?? "")] = await Read();
 
         async Task<RemoteBranches> Read()
         {
@@ -655,7 +790,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
     }
 
     /// <summary>Deletes a checkout; .NET does not follow links here.</summary>
-    static void Delete(string directory)
+    internal static void Delete(string directory)
     {
         if (OperatingSystem.IsWindows())
         {

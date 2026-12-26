@@ -14,7 +14,7 @@ public sealed class PhaseWorkspacePrune(PhaseWorkspaceCleanup cleanup) : IDispos
     /// <summary>One workspace after the other; a failure of one does not stop the rest.</summary>
     public async Task RunAsync(bool dryRun, Action<WorktreeCleanupResult> report, CancellationToken ct, Action<int>? counted = null)
     {
-        var remotes = new Dictionary<(string Repository, string Remote), RemoteBranches>();
+        using var remotes = new RemoteCache();
         IReadOnlyList<PhaseWorkspaceTarget> targets;
         try { targets = cleanup.List(); }
         catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)

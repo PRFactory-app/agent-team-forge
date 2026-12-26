@@ -473,9 +473,13 @@ workspace, or none. It does so only when all of these are true:
 - No job, interactive agent or external member uses the workspace.
 - Each checkout has no tracked change. Each untracked or ignored file is build
   output, an uploaded ticket document or attachment, or an identical copy of a
-  staged child document.
+  staged child document. Git status does not show an edit of a file with the
+  `assume-unchanged` or `skip-worktree` index flag, so ATF compares these files
+  again in a copy of the index. A skipped file that is absent does not count.
 - Each commit is on a `wip/*` branch, the publish branch or the default branch
-  of the remote, or a stored record proves that it was delivered.
+  of the remote, or a stored record proves that it was delivered. If such a
+  branch moved on, ATF fetches its history into a temporary directory. It adds
+  no object and no ref to your repository.
 
 The local branches stay. There is no force option and no separate setting:
 `--job`, `--force` and `remove_worktree` do not reach these workspaces. A
