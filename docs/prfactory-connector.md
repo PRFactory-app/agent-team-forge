@@ -434,9 +434,16 @@ never the cause, and a failure without a message sends the code only.
   and known key formats. A key with an unknown format and no name stays.
 - The text has a maximum of 2000 characters, with the code. `[… N characters
   removed …]` or `[… text removed …]` shows where ATF removed text.
-- The agent stream shows the same clean text for the result of a failed job and
-  for the failure events of headless Codex. Other raw output is not changed.
-- The job in ATF keeps the message as the backend gave it.
+- ATF cleans all agent output, job results and external replies in the agent
+  stream with the same rules, also the text of a question to a person. It cleans
+  each output line before it writes the line to the job log, for all backends.
+- In the job log and the agent stream, a removed URL user name or password shows
+  as `[redacted]`. In a JSON line, only the text values with a credential change.
+- If ATF cannot clean a text, it shows `[line omitted: could not be cleaned]` or
+  `[text omitted: could not be cleaned]` in its place.
+- ATF cleans one line at a time. A credential that an agent divides between two
+  lines stays. Old job logs are not cleaned again.
+- The job in ATF keeps its result and the external replies as the agent gave them.
 - A message does not make ATF retry. The `agent_rate_limited` report is separate.
 
 ## Account limits and backlog

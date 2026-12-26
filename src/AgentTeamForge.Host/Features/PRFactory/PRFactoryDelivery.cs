@@ -195,23 +195,35 @@ public sealed partial class PRFactoryWorkItems
                     var lines = new List<PRFactoryStreamLine>();
                     void Add(string text, string kind)
                     {
-                        for (var i = 0; i < text.Length; i += 2048)
+                        for (int i = 0, length; i < text.Length; i += length)
                         {
-                            lines.Add(new(member.Member, ++seq, DateTimeOffset.UtcNow, "Record", text.Substring(i, Math.Min(2048, text.Length - i)), kind));
+                            length = PartLength(text, i, 2048);
+                            lines.Add(new(member.Member, ++seq, DateTimeOffset.UtcNow, "Record", text.Substring(i, length), kind));
                         }
                     }
                     if (output?.Text is { Length: > 0 } text) { Add(text, "job-output"); }
                     // Publish terminal status/result only after the final output page.
                     var caughtUp = output is null || output.NextOffset >= output.EndOffset;
-                    var resultOffset = position.ResultOffset;
-                    // The text of a failed job is provider text; its stored form stays as the agent gave it.
-                    var shown = job.ResultText is { } stored && job.Status == JobStatus.Failed ? FailureText.Clean(stored) : job.ResultText;
-                    if (caughtUp && shown is { } result && resultOffset < result.Length)
+                    var final = job.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled;
+                    // A live turn has only provisional text, such as an account limit. Progress in it would cut the final result.
+                    if (!final && position.ResultOffset != 0)
                     {
-                        var count = Math.Min(8192, result.Length - resultOffset);
-                        Add(result.Substring(resultOffset, count), "job-result");
-                        resultOffset += count;
-                        caughtUp = resultOffset == result.Length;
+                        position = position with { ResultOffset = 0 };
+                        teams.SaveStreamPosition(server, item.Id, job.JobId, position);
+                    }
+                    var resultOffset = position.ResultOffset;
+                    // Once the final status is published the result is complete; a longer clean text must not send its end again.
+                    if (caughtUp && final && position.Status != job.Status && job.ResultText is { } stored)
+                    {
+                        // Cleaned before it is divided; the stored result stays as the agent gave it.
+                        var result = OutputText.CleanText(stored);
+                        if (resultOffset < result.Length)
+                        {
+                            var count = PartLength(result, resultOffset, 8192);
+                            Add(result.Substring(resultOffset, count), "job-result");
+                            resultOffset += count;
+                            caughtUp = resultOffset == result.Length;
+                        }
                     }
                     if (caughtUp && position.Status != job.Status)
                     {
@@ -252,6 +264,13 @@ public sealed partial class PRFactoryWorkItems
             }
         }
         return drained;
+    }
+
+    /// <summary>At most <paramref name="max"/> characters from <paramref name="start"/>, without half of a surrogate pair.</summary>
+    static int PartLength(string text, int start, int max)
+    {
+        var length = Math.Min(max, text.Length - start);
+        return start + length < text.Length && char.IsHighSurrogate(text[start + length - 1]) ? length - 1 : length;
     }
 
     async Task<PRFactoryStreamPosition> SendPendingAsync(PRFactoryWorkItem item, string member, string jobId,

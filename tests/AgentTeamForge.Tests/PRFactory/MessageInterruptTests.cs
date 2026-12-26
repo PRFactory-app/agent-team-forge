@@ -785,10 +785,27 @@ public sealed class MessageInterruptTests
         Assert.Equal(JobStatus.Completed, rig.Job(p.Job.JobId).Status);
     }
 
-    static string Ask(Rig rig, JobRecord job)
+    [Fact]
+    public async Task Question_is_clean_in_the_stream_and_unchanged_in_the_store()
+    {
+        using var rig = new Rig();
+        var p = await rig.Working();
+        var question = Ask(rig, p.Job, "Use Bearer questionsecret1 here?");
+        rig.Complete(p.Run);
+
+        await rig.Tick(2);
+
+        var line = rig.H.Server.Lines.First(l => l.RecordKind == "human-wait");
+        using var notice = JsonDocument.Parse(line.Text);
+        Assert.Equal("Use Bearer [redacted] here?", notice.RootElement.GetProperty("question").GetString());
+        Assert.All(rig.H.Server.Lines, l => Assert.DoesNotContain("questionsecret1", l.Text, StringComparison.Ordinal));
+        Assert.Equal("Use Bearer questionsecret1 here?", rig.H.HumanWaits.Get(question)!.Question);
+    }
+
+    static string Ask(Rig rig, JobRecord job, string text = "Which option?")
     {
         var turn = rig.H.Teams.ManagedMembers(ChainServer.Url, rig.Id).Single(m => m.JobId == job.JobId).Turn;
-        var wait = rig.H.HumanWaits.Request(ChainServer.Url, rig.Id, "lead", turn, job.JobId, "key", "Which option?");
+        var wait = rig.H.HumanWaits.Request(ChainServer.Url, rig.Id, "lead", turn, job.JobId, "key", text);
         Assert.Null(wait.Error);
         return wait.Wait!.QuestionId;
     }

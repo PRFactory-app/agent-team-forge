@@ -1,6 +1,3 @@
-using System.Buffers;
-using System.Text.Encodings.Web;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using AgentTeamForge.Business.Features.Agents.Backends;
 
@@ -12,10 +9,10 @@ public static partial class FailureText
     const string Removed = "[redacted]";
 
     /// <summary>Call this before a cut: a cut can remove the part that shows that a text is a credential.</summary>
-    public static string Clean(string text)
+    public static string Clean(string text, bool markUserInfo = false)
     {
         // Color codes go first: one directly before a key would hide the key.
-        text = GitReason.Redact(PiBackend.StripAnsi(text));
+        text = GitReason.Redact(PiBackend.StripAnsi(text), markUserInfo);
         text = Bearer().Replace(text, "$1" + Removed);
         text = NamedApiKey().Replace(text, "$1" + Removed);
         return ProviderKey().Replace(text, Removed);
@@ -30,63 +27,6 @@ public static partial class FailureText
         // A password can contain a space, so an unfinished URL goes too.
         if (OpenAuthority().Match(kept) is { Success: true } url) { kept = kept[..url.Index].TrimEnd(); }
         return (kept + " [… text removed …]").TrimStart();
-    }
-
-    /// <summary>One stdout line of headless Codex: a failure event gets a clean message; every other line keeps its bytes.</summary>
-    public static byte[] CleanCodexFailure(byte[] line)
-    {
-        if (line.AsSpan().IndexOf("\"error\""u8) < 0 && line.AsSpan().IndexOf("turn.failed"u8) < 0) { return line; }
-        try
-        {
-            using var document = JsonDocument.Parse(line);
-            var root = document.RootElement;
-            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("type", out var type) || type.ValueKind != JsonValueKind.String)
-            {
-                return line;
-            }
-            var failed = type.ValueEquals("turn.failed");
-            if (!failed && !type.ValueEquals("error")) { return line; }
-            JsonElement message;
-            var inObject = false;
-            if (!failed)
-            {
-                if (!root.TryGetProperty("message", out message)) { return line; }
-            }
-            else
-            {
-                if (!root.TryGetProperty("error", out message)) { return line; }
-                if (message.ValueKind == JsonValueKind.Object)
-                {
-                    inObject = true;
-                    if (!message.TryGetProperty("message", out message)) { return line; }
-                }
-            }
-            if (message.ValueKind != JsonValueKind.String) { return line; }
-            var text = message.GetString()!;
-            var clean = Clean(text);
-            if (clean == text) { return line; }
-
-            var buffer = new ArrayBufferWriter<byte>();
-            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
-            {
-                writer.WriteStartObject();
-                writer.WriteString("type", type.GetString());
-                if (!failed) { writer.WriteString("message", clean); }
-                else if (!inObject) { writer.WriteString("error", clean); }
-                else
-                {
-                    writer.WriteStartObject("error");
-                    writer.WriteString("message", clean);
-                    writer.WriteEndObject();
-                }
-                writer.WriteEndObject();
-            }
-            return buffer.WrittenSpan.ToArray();
-        }
-        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
-        {
-            return line;
-        }
     }
 
     // Any length, unlike GitReason. A quoted value goes to its closing quote, and the rest of the word with it. The one exception

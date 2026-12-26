@@ -1,4 +1,5 @@
 using System.Text.Json;
+using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 
 namespace AgentTeamForge.Host.Features.PRFactory;
@@ -49,7 +50,8 @@ public sealed partial class PRFactoryWorkItems
     string Notice(PRFactoryWorkItem item, HumanWaitRecord wait, string agent, long seq)
     {
         var state = HumanWaitLifecycle(wait.Status);
-        var text = JsonSerializer.Serialize(new PRFactoryHumanWaitNotice(wait.QuestionId, wait.Question, wait.Status,
+        // Cleaned before the notice becomes JSON; the stored question stays as the agent asked it.
+        var text = JsonSerializer.Serialize(new PRFactoryHumanWaitNotice(wait.QuestionId, OutputText.CleanText(wait.Question), wait.Status,
             wait.AnswerCommandId, wait.Error), PRFactoryWorkItemJson.Default.PRFactoryHumanWaitNotice);
         var backend = wait.JobId is null ? "external" : getJob(wait.JobId)?.Backend ?? "";
         return JsonSerializer.Serialize(new PRFactoryStreamBatch(item.LeaseToken, $"human:{wait.QuestionId}:{wait.Status}",

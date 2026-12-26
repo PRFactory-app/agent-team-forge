@@ -9,42 +9,83 @@ namespace AgentTeamForge.Tests.Features.Jobs;
 
 public sealed class JobLogsTests
 {
-    [Fact]
-    public void Only_the_codex_failure_event_is_cleaned()
+    static string AfterHeader(string log) => log[(log.IndexOf("===\n", StringComparison.Ordinal) + 4)..];
+
+    [Theory]
+    [InlineData("claude", "stdout")]
+    [InlineData("codex", "stdout")]
+    [InlineData("pi", "stdout")]
+    [InlineData("cursor", "stdout")]
+    [InlineData("droid", "stdout")]
+    [InlineData("antigravity", "stdout")]
+    [InlineData("claude", "transcript")]
+    [InlineData("codex", "transcript")]
+    public void Credentials_are_removed_for_every_backend_and_stream(string backend, string stream)
     {
         using var state = new TempStateDir();
         var logs = new JobLogs(state.Path);
-        const string warning = "warning: https://example.test/v1?sig=abc123xyz failed";
-        const string ordinary = """{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"Bearer abc123xyz","status":"error"}, "key":"error"}""";
-        string[] failures =
-        [
-            """{"type":"error","message":"Rejected Bearer abc123xyz"}""",
-            """{"type":"turn.failed","error":{"message":"Rejected Bearer abc123xyz"}}""",
-            """{"type":"turn.failed","error":"Rejected Bearer abc123xyz"}""",
-        ];
-        string Body(string jobId, string backend)
+        var write = logs.BeginRun("job", "run", backend);
+
+        write(stream, "Bearer abc123xyz\n"u8.ToArray());
+        write(stream, "https://user:pass@example.org/path\n"u8.ToArray());
+
+        Assert.Equal($"[{stream}]\nBearer [redacted]\n[{stream}]\nhttps://[redacted]@example.org/path\n", AfterHeader(logs.Read("job").Text));
+    }
+
+    [Fact]
+    public void Stderr_and_lines_that_are_not_json_are_cleaned()
+    {
+        using var state = new TempStateDir();
+        var logs = new JobLogs(state.Path);
+        var first = logs.BeginRun("first", "run", "claude");
+        var second = logs.BeginRun("second", "run", "codex");
+        second("stdout", "Bearer secondjob"u8.ToArray());
+        var stderr = "Bearer stderrsecret1\n"u8.ToArray();
+        var stdout = "plain Bearer plainsecret1\n{\"password\":\"jsonsecret1\nBearer lastsecret1"u8.ToArray();
+
+        for (var i = 0; i < Math.Max(stderr.Length, stdout.Length); i += 7)
         {
-            var write = logs.BeginRun(jobId, "run", backend);
-            void Line(string stream, string line)
-            {
-                var bytes = Encoding.UTF8.GetBytes(line + "\n");
-                for (var i = 0; i < bytes.Length; i += 7) { write(stream, bytes.AsMemory(i, Math.Min(7, bytes.Length - i))); }
-            }
-            Line("stderr", warning);
-            Line("stdout", ordinary);
-            foreach (var failure in failures) { Line("stdout", failure); }
-            var text = logs.Read(jobId).Text;
-            return text[(text.IndexOf("===\n", StringComparison.Ordinal) + 4)..];
+            if (i < stdout.Length) { first("stdout", stdout.AsMemory(i, Math.Min(7, stdout.Length - i))); }
+            if (i < stderr.Length) { first("stderr", stderr.AsMemory(i, Math.Min(7, stderr.Length - i))); }
         }
+        first("stderr", ReadOnlyMemory<byte>.Empty);
+        first("stdout", ReadOnlyMemory<byte>.Empty);
+        second("stdout", "secret\n"u8.ToArray());
 
-        var codex = Body("codex-job", "codex").Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(l => l is not ("[stdout]" or "[stderr]")).ToArray();
+        var text = logs.Read("first").Text;
+        Assert.Contains("[stderr]\nBearer [redacted]\n", text, StringComparison.Ordinal);
+        Assert.Contains("[stdout]\nplain Bearer [redacted]\n", text, StringComparison.Ordinal);
+        Assert.Contains("[stdout]\n{\"password\":[redacted]\n", text, StringComparison.Ordinal);
+        Assert.Contains("[stdout]\nBearer [redacted]\n", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("secondjob", text, StringComparison.Ordinal);
+        Assert.Equal("[stdout]\nBearer [redacted]\n", AfterHeader(logs.Read("second").Text));
+    }
 
-        Assert.Equal([warning, ordinary,
-            """{"type":"error","message":"Rejected Bearer [redacted]"}""",
-            """{"type":"turn.failed","error":{"message":"Rejected Bearer [redacted]"}}""",
-            """{"type":"turn.failed","error":"Rejected Bearer [redacted]"}"""], codex);
-        var claude = Body("claude-job", "claude");
-        Assert.All([warning, ordinary, .. failures], line => Assert.Contains(line + "\n", claude, StringComparison.Ordinal));
+    [Fact]
+    public void Output_and_activity_show_clean_entries_in_order()
+    {
+        using var f = new JobFixture();
+        var accept = new AcceptJob(f.Store, JobFixture.Operator, f.Limits, true, f.Admission, ["claude"]);
+        var job = accept.Execute(new SubmitJobRequest("activity", "hello", null, false) { Backend = "claude" }).Job!;
+        var logs = new JobLogs(Path.GetDirectoryName(f.DatabasePath)!);
+        var write = logs.BeginRun(job.JobId, "run-1", "claude");
+        foreach (var message in new[] { "first", "second Bearer activitysecret2", "third Bearer activitysecret3" })
+        {
+            write("stdout", Encoding.UTF8.GetBytes("{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"" + message + "\"}]}}\n"));
+        }
+        var endpoint = new JobsEndpoint(accept, f.Get(), new FollowUpJob(f.Store, JobFixture.Operator, accept), f.List(),
+            new StopJob(f.Store, JobFixture.Operator, _ => { }), new DurabilityCheckpoints(null), () => { }, logs: logs);
+
+        var activity = endpoint.Handle(new IpcRequest { Op = IpcProtocol.JobActivity, JobId = job.JobId }).Activity!;
+        var output = endpoint.Handle(new IpcRequest { Op = IpcProtocol.JobOutput, JobId = job.JobId, Offset = 0 }).Output!.Text;
+        var listed = Assert.Single(new ListJobs(f.Store, JobFixture.Operator, logs).Execute(new ListJobsRequest()).Page!.Jobs);
+
+        Assert.Equal(["first", "second Bearer [redacted]", "third Bearer [redacted]"], activity.Entries.Select(e => e.Text));
+        Assert.True(output.IndexOf("first", StringComparison.Ordinal) < output.IndexOf("second Bearer [redacted]", StringComparison.Ordinal));
+        Assert.True(output.IndexOf("second Bearer", StringComparison.Ordinal) < output.IndexOf("third Bearer [redacted]", StringComparison.Ordinal));
+        Assert.DoesNotContain("activitysecret", output, StringComparison.Ordinal);
+        Assert.Equal("third Bearer [redacted]", listed.LastActivity);
     }
 
     [Theory]
