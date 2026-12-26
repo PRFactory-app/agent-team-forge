@@ -2,7 +2,7 @@ namespace AgentTeamForge.DAL.Features.Jobs;
 
 public sealed record PRFactoryManagedMember(string Member, int Turn, string JobId);
 public sealed record PRFactoryPendingCommand(Guid Id, string Payload, string? ParentJob);
-public sealed record PRFactoryStreamPosition(long Offset, long Seq, string? Status, string? Pending, int ResultOffset = 0);
+public sealed record PRFactoryStreamPosition(long Offset, long Seq, string? Status, string? Pending, int ResultOffset = 0, bool ResultFinal = false);
 
 public sealed partial class PRFactoryTeamStore
 {
@@ -83,12 +83,12 @@ public sealed partial class PRFactoryTeamStore
     {
         using var connection = database.OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = "SELECT offset,seq,status,pending,result_offset FROM prfactory_stream_positions WHERE server=$server AND work_item_id=$id AND job_id=$job";
+        command.CommandText = "SELECT offset,seq,status,pending,result_offset,result_final FROM prfactory_stream_positions WHERE server=$server AND work_item_id=$id AND job_id=$job";
         command.Parameters.AddWithValue("$server", server);
         command.Parameters.AddWithValue("$id", id.ToString("D"));
         command.Parameters.AddWithValue("$job", jobId);
         using var reader = command.ExecuteReader();
-        return reader.Read() ? new(reader.GetInt64(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetInt32(4)) : new(0, 0, null, null);
+        return reader.Read() ? new(reader.GetInt64(0), reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3), reader.GetInt32(4), reader.GetBoolean(5)) : new(0, 0, null, null);
     }
 
     public void SaveStreamPosition(string server, Guid id, string jobId, PRFactoryStreamPosition position)
@@ -96,8 +96,8 @@ public sealed partial class PRFactoryTeamStore
         using var connection = database.OpenConnection();
         using var command = connection.CreateCommand();
         command.CommandText = """
-            INSERT INTO prfactory_stream_positions VALUES ($server,$id,$job,$offset,$seq,$status,$pending,$result)
-            ON CONFLICT(server,work_item_id,job_id) DO UPDATE SET offset=$offset,seq=$seq,status=$status,pending=$pending,result_offset=$result
+            INSERT INTO prfactory_stream_positions VALUES ($server,$id,$job,$offset,$seq,$status,$pending,$result,$final)
+            ON CONFLICT(server,work_item_id,job_id) DO UPDATE SET offset=$offset,seq=$seq,status=$status,pending=$pending,result_offset=$result,result_final=$final
             """;
         command.Parameters.AddWithValue("$server", server);
         command.Parameters.AddWithValue("$id", id.ToString("D"));
@@ -107,6 +107,7 @@ public sealed partial class PRFactoryTeamStore
         command.Parameters.AddWithValue("$status", (object?)position.Status ?? DBNull.Value);
         command.Parameters.AddWithValue("$pending", (object?)position.Pending ?? DBNull.Value);
         command.Parameters.AddWithValue("$result", position.ResultOffset);
+        command.Parameters.AddWithValue("$final", position.ResultFinal);
         command.ExecuteNonQuery();
     }
 }

@@ -5,7 +5,7 @@ namespace AgentTeamForge.DAL.Migrations;
 
 static class Schema
 {
-    public const int CurrentVersion = 39;
+    public const int CurrentVersion = 40;
 
     internal const string V1 = """
         CREATE TABLE schema_migrations(
@@ -412,7 +412,10 @@ static class Schema
     /// <summary>v39: the documents of a finished commit whose push failed. They live with the publication, which a release keeps.</summary>
     internal const string V39 = "ALTER TABLE prfactory_publications ADD COLUMN documents TEXT NULL;";
 
-    static readonly string[] Migrations = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39];
+    /// <summary>v40: says that a saved result offset counts the final result, not the provisional text of a live turn.</summary>
+    internal const string V40 = "ALTER TABLE prfactory_stream_positions ADD COLUMN result_final INTEGER NOT NULL DEFAULT 0;";
+
+    static readonly string[] Migrations = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40];
 
     /// <summary>
     /// Checks the stored version before any write. A newer version is refused

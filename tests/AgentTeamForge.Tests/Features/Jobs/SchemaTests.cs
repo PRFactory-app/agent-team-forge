@@ -8,7 +8,7 @@ namespace AgentTeamForge.Tests.Features.Jobs;
 
 public sealed class SchemaTests
 {
-    const string UndoV37 = "ALTER TABLE prfactory_publications DROP COLUMN documents; DELETE FROM schema_migrations WHERE version=39; DROP TABLE prfactory_messages; DELETE FROM schema_migrations WHERE version=38; DROP INDEX events_run; DROP INDEX jobs_parent; DROP INDEX jobs_requested_parent; DROP INDEX native_claude_child; DELETE FROM schema_migrations WHERE version=37; ";
+    const string UndoV37 = "ALTER TABLE prfactory_stream_positions DROP COLUMN result_final; DELETE FROM schema_migrations WHERE version=40; ALTER TABLE prfactory_publications DROP COLUMN documents; DELETE FROM schema_migrations WHERE version=39; DROP TABLE prfactory_messages; DELETE FROM schema_migrations WHERE version=38; DROP INDEX events_run; DROP INDEX jobs_parent; DROP INDEX jobs_requested_parent; DROP INDEX native_claude_child; DELETE FROM schema_migrations WHERE version=37; ";
 
     [Fact]
     public void Version_17_connector_rows_survive_wave_two_upgrade()

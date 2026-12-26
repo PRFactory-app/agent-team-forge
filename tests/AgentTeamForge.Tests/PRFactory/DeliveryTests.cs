@@ -505,8 +505,11 @@ public sealed class DeliveryTests
         Assert.DoesNotContain(f.Lines, l => l.RecordKind == "job-result");
     }
 
-    [Fact]
-    public async Task Old_progress_of_a_running_job_does_not_shorten_its_result()
+    [Theory]
+    [InlineData(true, "Bearer x done", "Bearer [redacted] done")]
+    [InlineData(false, "Bearer x done", "Bearer [redacted] done")]
+    [InlineData(false, Uncleanable, null)]
+    public async Task Old_progress_of_a_running_job_does_not_shorten_its_result(bool tickFirst, string result, string? expected)
     {
         using var f = new Fixture();
         await f.Adapter().TickAsync(null, CancellationToken.None);
@@ -514,12 +517,31 @@ public sealed class DeliveryTests
         var id = claim.Job.JobId;
         f.Teams.SaveStreamPosition(Fixture.Url, f.Item.Id, id, new(0, 1, JobStatus.Running, null, 100));
 
-        await f.Adapter().TickAsync(null, CancellationToken.None);
-        Assert.Equal(0, f.Teams.StreamPosition(Fixture.Url, f.Item.Id, id).ResultOffset);
+        if (tickFirst)
+        {
+            await f.Adapter().TickAsync(null, CancellationToken.None);
+            Assert.Equal(0, f.Teams.StreamPosition(Fixture.Url, f.Item.Id, id).ResultOffset);
+        }
 
-        Assert.True(f.Jobs.Complete(new(id, claim.RunId, claim.Generation, claim.Correlation), "a short result"));
+        Assert.True(f.Jobs.Complete(new(id, claim.RunId, claim.Generation, claim.Correlation), result));
         await f.Drain();
-        Assert.Equal("a short result", f.Joined("job-result"));
+        Assert.Equal(expected ?? OutputText.OmittedText, f.Joined("job-result"));
+        Assert.All(f.Bodies, body => Assert.DoesNotContain("omitsecret2", body, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Old_progress_between_result_pages_is_kept()
+    {
+        using var f = new Fixture();
+        await f.Adapter().TickAsync(null, CancellationToken.None);
+        var id = f.Teams.MemberJob(Fixture.Url, f.Item.Id, "lead", 0)!;
+        f.Finish(id, new string('a', 8192) + "the second page");
+        // The older version sent the first page and saved the status that it published before the result.
+        f.Teams.SaveStreamPosition(Fixture.Url, f.Item.Id, id, new(0, 5, JobStatus.Running, null, 8192));
+
+        await f.Drain();
+
+        Assert.Equal("the second page", f.Joined("job-result"));
     }
 
     sealed class Fixture : IDisposable
