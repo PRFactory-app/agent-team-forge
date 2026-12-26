@@ -151,6 +151,8 @@ public static class IpcProtocol
     public const string JobPrune = "job_prune";
     public const string JobRemoveWorktree = "job_remove_worktree";
     public const string JobPruneWorktrees = "job_prune_worktrees";
+    public const string JobPruneWorkspaces = "job_prune_workspaces";
+    public const string JobPruneWorkspacesStatus = "job_prune_workspaces_status";
     public const string ClaudeWakeTake = "claude_wake_take";
     public const string ClaudeWakeComplete = "claude_wake_complete";
     public const string ClaudeDeliveryTake = "claude_delivery_take";

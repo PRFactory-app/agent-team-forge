@@ -277,8 +277,9 @@ cannot contain control characters. An empty name clears it.
 
 `worktree=true` (CLI: `--worktree` with `--cwd` inside a git checkout) creates
 `worktrees/<job-id>` on branch `atf/job-<job-id>`. Job views show the path and
-branch; follow-ups reuse the checkout. Worktrees are never deleted
-automatically.
+branch; follow-ups reuse the checkout. The daily prune removes a job worktree
+only when nothing would be lost (see [State, logs and
+pruning](#state-logs-and-pruning)).
 
 The agent owns its worktree: it can switch, create, rebase or reset branches
 there, also onto a base that does not contain the submit-time commit. Before a
@@ -291,7 +292,7 @@ these reason codes, and its result text gives the failed check and the next step
 
 | Reason | Meaning |
 |---|---|
-| `worktree_missing` | The worktree directory is gone. A follow-up never creates it again. |
+| `worktree_missing` | The worktree directory is gone, or ATF removed the checkout of a finished PRFactory phase. A follow-up never creates it again; submit a new job. |
 | `worktree_unavailable` | The path is not a linked worktree root of the job's repository, git did not answer the check in time on the third try, or git could not create the root job's worktree. |
 | `sandbox_worktree_tampered` | A sandboxed worktree failed its tamper checks ([ADR 0013](adr/0013-sandboxed-launch-mode.md)). |
 
@@ -461,4 +462,53 @@ worktree fails `no_worktree`, and a removal git refuses (for example a locked
 worktree) is kept as `git_refused` with git's message in its details. The branch
 `atf/job-<id>` is deleted with the worktree; the job row is kept, so a later
 follow-up fails `worktree_missing`.
-Worktrees are left for manual cleanup.
+
+#### Checkouts of finished PRFactory phases
+
+The daily prune (`auto_prune`) and `atf worktrees prune` also remove the
+checkouts in `prfactory-workspaces/`. ATF removes all checkouts of one
+workspace, or none. It does so only when all of these are true:
+
+- The phase completed successfully at least one day (24 hours) ago.
+- No job, interactive agent or external member uses the workspace.
+- Each checkout has no tracked change. Each untracked or ignored file is build
+  output, an uploaded ticket document or attachment, or an identical copy of a
+  staged child document.
+- Each commit is on a `wip/*` branch, the publish branch or the default branch
+  of the remote, or a stored record proves that it was delivered.
+
+The local branches stay. There is no force option and no separate setting:
+`--job`, `--force` and `remove_worktree` do not reach these workspaces. A
+workspace with a release follows the release cleanup of the connector instead.
+`--dry-run` changes nothing, also when the command must start the daemon.
+
+Each checkout first moves to `.removing-<name>` beside it, and ATF deletes it
+there. A later run continues an interrupted removal. A new or changed file in
+that directory stops the removal.
+
+The command prints one JSON line for each workspace. A kept workspace has one
+of these reasons; `details` names the files, commits or jobs:
+
+| Reason | Meaning |
+| --- | --- |
+| `phase_unknown` | No record connects the directory to a phase. |
+| `released` | The work was released to another machine. |
+| `phase_not_finished` | The phase did not complete successfully: it runs, is held, failed or was cancelled. |
+| `finish_time_unknown` | The stored finish time cannot be read. |
+| `finished_less_than_one_day` | The one-day limit did not end; `details` gives the time. |
+| `no_repository` | The workspace has no git repository. |
+| `job_active` | A job still uses the workspace. |
+| `agent_live` | An interactive agent is live. Use `stop_agent` first. |
+| `external_member_open` | An external member did not leave. |
+| `remove_failed` | An earlier removal failed; `details` gives the error and the path. |
+| `not_owned_path` | A path is a link or is outside the workspace root. |
+| `git_unknown` | Git gave no answer for a checkout. |
+| `dirty` | A checkout has changed or new files. |
+| `ignored_files` | A checkout has ignored files that are not build output. |
+| `worktree_locked` | The git worktree is locked. |
+| `not_delivered` | Commits are not on the remote; `details` gives the SHAs. |
+| `remote_unreadable` | ATF could not read the remote. |
+| `git_refused` | Git refused to move or remove a worktree, for example with submodules. |
+| `staged_documents` | Child documents in the staging folder were not uploaded. The checkouts can be gone. |
+| `unknown_files` | The workspace root has files that ATF does not know. |
+| `examination_failed` | The examination of this workspace failed. |

@@ -146,6 +146,41 @@ public sealed class JobWorktreeTests
     }
 
     [Fact]
+    public async Task Follow_up_to_a_removed_phase_checkout_fails_worktree_missing()
+    {
+        using var f = new JobFixture();
+        var workspaces = Path.Combine(Path.GetDirectoryName(f.DatabasePath)!, "prfactory-workspaces");
+        var starts = 0;
+        var backend = new ScriptedBackend(r =>
+        [
+            new BackendEvidence.Session(r.Correlation, r.ResumeSessionId ?? "session-" + r.Correlation),
+            new BackendEvidence.Result(r.Correlation, "done"),
+        ]) { OnStart = _ => starts++ };
+        var catalog = new BackendCatalog().Register(BackendCatalog.Fake, () => backend);
+        var accept = new AcceptJob(f.Store, JobFixture.Operator, f.Limits, true, f.Admission, catalog.Names);
+        var follow = new FollowUpJob(f.Store, JobFixture.Operator, accept);
+        async Task<JobRecord> Run(string name, bool remove)
+        {
+            var cwd = Directory.CreateDirectory(Path.Combine(workspaces, name, "lead")).FullName;
+            var parent = accept.Execute(new SubmitJobRequest(name, "first", null, false) { Cwd = cwd }).Job!;
+            await Dispatch(f, catalog);
+            if (remove) { Directory.Delete(cwd); }
+            var child = follow.Execute(new FollowUpRequest(parent.JobId, "two", name + "-2")).Job!;
+            await Dispatch(f, catalog);
+            Assert.Equal(!remove, Directory.Exists(cwd));
+            return f.Store.GetJob(child.JobId)!;
+        }
+
+        var failed = await Run("gone", remove: true);
+        Assert.Equal((JobStatus.Failed, JobWorktree.Missing), (failed.Status, failed.ReasonCode));
+        Assert.Contains("submit a new job", failed.ResultText);
+        Assert.Equal(1, starts);
+
+        Assert.Equal(JobStatus.Completed, (await Run("present", remove: false)).Status);
+        Assert.Equal(3, starts);
+    }
+
+    [Fact]
     public async Task Follow_up_whose_worktree_was_removed_fails_as_missing_with_a_recovery_hint()
     {
         using var f = new JobFixture();

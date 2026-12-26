@@ -52,6 +52,26 @@ public sealed class WorktreeCleanupTests
     }
 
     [Fact]
+    public async Task Job_and_force_options_do_not_reach_a_phase_workspace()
+    {
+        using var e = new Env();
+        using var state = new TempStateDir();
+        var lead = Directory.CreateDirectory(Path.Combine(state.Path, "prfactory-workspaces", "one", "lead")).FullName;
+        var accept = e.Fixture.Accept();
+        var job = accept.Execute(new SubmitJobRequest("phase", "x", null, false) { Cwd = lead }).Job!;
+        var cleanup = new WorktreeCleanup(e.Fixture.Store, new BackendCatalog());
+
+        var (result, error) = await cleanup.RemoveJobAsync(job.JobId, force: true, dryRun: false, TestContext.Current.CancellationToken);
+
+        Assert.Equal((null, JobErrors.NoWorktree), (result, error));
+        Assert.True(Directory.Exists(lead));
+        var path = e.Make("job_bin");
+        File.AppendAllText(Path.Combine(e.Clone, ".git", "info", "exclude"), "bin\n");
+        File.WriteAllText(Path.Combine(path, "bin"), "x");
+        Assert.Equal("removed", (await e.Cleanup.RemoveAsync(path, false, false, false, TestContext.Current.CancellationToken)).Outcome);
+    }
+
+    [Fact]
     public async Task Merged_clean_worktree_is_removed_and_job_branch_deleted()
     {
         using var e = new Env();

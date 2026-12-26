@@ -359,6 +359,8 @@ public static partial class JobWorktree
                 UseShellExecute = false,
             };
             info.Environment["GIT_TERMINAL_PROMPT"] = "0";
+            // A status must not write the index only to save time: a dry run changes nothing.
+            info.Environment["GIT_OPTIONAL_LOCKS"] = "0";
             // A worktree a sandboxed agent can write into is validated, pinned and hardened before git runs there (ADR 0013).
             SandboxedWorktrees.ApplyGuard(info, cwd, args.Length > 0 ? args[0] : null);
             info.ArgumentList.Add("-C");

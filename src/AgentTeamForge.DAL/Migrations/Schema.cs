@@ -5,7 +5,7 @@ namespace AgentTeamForge.DAL.Migrations;
 
 static class Schema
 {
-    public const int CurrentVersion = 40;
+    public const int CurrentVersion = 41;
 
     internal const string V1 = """
         CREATE TABLE schema_migrations(
@@ -415,7 +415,18 @@ static class Schema
     /// <summary>v40: says that a saved result offset counts the final result, not the provisional text of a live turn.</summary>
     internal const string V40 = "ALTER TABLE prfactory_stream_positions ADD COLUMN result_final INTEGER NOT NULL DEFAULT 0;";
 
-    static readonly string[] Migrations = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40];
+    // No foreign key: a publish-* checkout has no row in prfactory_workspaces.
+    internal const string V41 = """
+        CREATE TABLE prfactory_workspace_removals(
+            workspace_key TEXT PRIMARY KEY,
+            started_at TEXT NOT NULL,
+            repository_path TEXT NOT NULL,
+            deleting_path TEXT NULL,
+            deleting_entries TEXT NULL,
+            error TEXT NULL);
+        """;
+
+    static readonly string[] Migrations = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41];
 
     /// <summary>
     /// Checks the stored version before any write. A newer version is refused

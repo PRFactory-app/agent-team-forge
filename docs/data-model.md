@@ -4,7 +4,7 @@ The daemon keeps structured state in one SQLite database, `jobs.db`, in the
 state directory. Only the daemon opens it. The schema is defined by the
 forward-only migrations in
 [`src/AgentTeamForge.DAL/Migrations/Schema.cs`](../src/AgentTeamForge.DAL/Migrations/Schema.cs)
-(current version **15**). This page describes the resulting tables; the code is
+(current version **41**). This page describes the resulting tables; the code is
 authoritative.
 
 ## Connection and migrations
@@ -156,6 +156,7 @@ State for claimed PRFactory work items ([PRFactory connector](prfactory-connecto
 | `prfactory_members` | Stable job per `(server, work_item_id, member, turn)`, so a repeated claim or command never submits twice |
 | `prfactory_external` | External recipe members: mapped external team, current ticket and expiry, upload flag, reply cursor, `closed` |
 | `prfactory_command_receipts` | Server commands already handled, with the outcome |
+| `prfactory_workspace_removals` | One row per workspace whose removal started and did not end: repository path, the checkout that ATF deletes now with its file list, and the last error (v41) |
 | `prfactory_messages` | Delivery state of each ticket-page message per `(server, work_item_id, command_id)`: member, `interrupt`, the message turn, the interrupted turn, state, reason, revision and reported revision (v38) |
 
 ## Pruning
@@ -181,4 +182,5 @@ left for manual cleanup.
 | `daemon.sock`, `daemon.lock` | IPC socket (named pipe on Windows) and single-instance lock |
 | `daemon.log`, `logs/<job-id>.log` | Daemon and per-job output |
 | `worktrees/<job-id>` | Per-job git worktrees |
+| `prfactory-workspaces/` | Checkouts of PRFactory phases; removed after a successful phase ([Usage](usage.md#checkouts-of-finished-prfactory-phases)) |
 | `backups/` | Startup database backups |
