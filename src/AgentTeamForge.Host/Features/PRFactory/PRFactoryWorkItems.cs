@@ -618,7 +618,9 @@ public sealed partial class PRFactoryWorkItems(
             && teams.MemberJob(server, item.Id, "lead", 0) is null)
         {
             var refreshKey = $"{server}|{item.Id:D}";
-            if (!refreshBackoff.Due(refreshKey, "", clock.GetUtcNow())) { return; }
+            // The accepted job is the head: a retry of the same item is a new acceptance and is checked at once.
+            var acceptedJob = team.AtfJobId ?? "";
+            if (!refreshBackoff.Due(refreshKey, acceptedJob, clock.GetUtcNow())) { return; }
             if (multiRepo)
             {
                 var set = repositorySets!.Get(workspace.Key)!;
@@ -627,7 +629,7 @@ public sealed partial class PRFactoryWorkItems(
                 var mayRun = results.Count == set.Members.Length && results.All(r => r.Result.AgentMayRun);
                 // Recorded before the reports, so a failed report does not bring the fast loop back.
                 if (mayRun) { refreshBackoff.Succeeded(refreshKey); }
-                else { refreshBackoff.Failed(refreshKey, "", clock.GetUtcNow()); }
+                else { refreshBackoff.Failed(refreshKey, acceptedJob, clock.GetUtcNow()); }
                 foreach (var (entry, refreshed) in results)
                 {
                     if (item.LeaseToken is not Guid multiLease) { throw new InvalidOperationException("Missing repository lease."); }
@@ -654,7 +656,7 @@ public sealed partial class PRFactoryWorkItems(
                 await Guard(item.Id, async () => freshness = await workspaces!.Freshness(handovers!)
                     .EnsureFreshAsync(workspace, item.PlanBasisCommitSha), ct);
                 if (freshness.AgentMayRun) { refreshBackoff.Succeeded(refreshKey); }
-                else { refreshBackoff.Failed(refreshKey, "", clock.GetUtcNow()); }
+                else { refreshBackoff.Failed(refreshKey, acceptedJob, clock.GetUtcNow()); }
                 workspace = workspaces!.Get(workspace.Key)!;
                 if (item.LeaseToken is not Guid lease || item.RepositoryId is not Guid repository)
                 {
