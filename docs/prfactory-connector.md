@@ -421,6 +421,24 @@ not write a git configuration file. A Codex `shell_environment_policy` that
 removes inherited variables also removes the setting for that agent's git
 commands. Other tools than git can still refuse a long path.
 
+## Failure text of a failed step
+
+When an agent run fails, ATF sends PRFactory the error code and, if the backend
+gave one, the message of the failure:
+`<code>: <message>. Lead job: <id>; worktree: <path>; inspect local job results and logs`.
+In a team, the text comes from the job that failed. Ordinary agent output is
+never the cause, and a failure without a message sends the code only.
+
+- ATF removes credentials from the full message before it shortens or sends it:
+  URL passwords and queries, authorization headers, bearer tokens, named secrets
+  and known key formats. A key with an unknown format and no name stays.
+- The text has a maximum of 2000 characters, with the code. `[… N characters
+  removed …]` or `[… text removed …]` shows where ATF removed text.
+- The agent stream shows the same clean text for the result of a failed job and
+  for the failure events of headless Codex. Other raw output is not changed.
+- The job in ATF keeps the message as the backend gave it.
+- A message does not make ATF retry. The `agent_rate_limited` report is separate.
+
 ## Account limits and backlog
 
 A headless connector turn that reports a usage or spend limit fails with

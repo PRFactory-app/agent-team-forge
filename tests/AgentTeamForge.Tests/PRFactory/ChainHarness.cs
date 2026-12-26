@@ -91,7 +91,8 @@ sealed class ChainHarness : IDisposable
     public FollowUpJob FollowUp { get; }
     public StopJob Stop { get; }
     public PRFactoryAuthority Authority { get; }
-    public string WorkspaceRoot => root.File("workspaces");
+    public string? WorkspaceRootOverride { get; set; }
+    public string WorkspaceRoot => WorkspaceRootOverride ?? root.File("workspaces");
     /// <summary>What the dispatcher's StopReconciled reports: NoRecord is the proof that no owned pane or marked process is left.</summary>
     public ReconcileStop Reconcile { get; set; } = ReconcileStop.Refused;
     /// <summary>The authority never sees an owned turn unwind, as with an agent that ignores its stop.</summary>

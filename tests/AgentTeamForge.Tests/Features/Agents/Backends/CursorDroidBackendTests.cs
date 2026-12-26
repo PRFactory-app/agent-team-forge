@@ -55,6 +55,31 @@ public sealed class CursorDroidBackendTests : IDisposable
             await Run(agent, request with { ResumeSessionId = "session-1" }));
     }
 
+    [Theory]
+    [InlineData("cursor", "cursor-agent_error")]
+    [InlineData("droid", "droid_error")]
+    public async Task Nonzero_exit_reports_only_a_message_that_the_cli_gave(string backend, string code)
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        const string structured = """{"type":"result","subtype":"failure","is_error":true,"result":"model unavailable","session_id":"s"}""";
+        foreach (var (stdout, stderr, details) in new[]
+        {
+            (structured, "", "model unavailable"),
+            (structured, "warning: deprecated flag", "model unavailable"),
+            ("", "stream broke", "stream broke"),
+            ("", "", ""),
+        })
+        {
+            var script = FakeCli(stdout, 1, stderr);
+            IJobBackend agent = backend == "cursor" ? new CursorCliBackend(script) : new DroidBackend(script);
+
+            var error = Assert.IsType<BackendEvidence.AgentError>(Assert.Single(
+                await Run(agent, new BackendRequest("job", "corr", "task", "") { WorkingDirectory = _state.Path })));
+
+            Assert.Equal((code, details), (error.Code, error.Details.Trim()));
+        }
+    }
+
     // Captured from signed-out CLIs (HOME without credentials).
     [Theory]
     [InlineData("droid", """{"type":"result","subtype":"failure","is_error":true,"duration_ms":1,"num_turns":0,"result":"Authentication failed. Please log in using /login or set a valid FACTORY_API_KEY environment variable.","session_id":"8f4ea11a-d301-4f10-93eb-d565f1841798"}""", "", 1)]

@@ -192,6 +192,53 @@ public sealed class DeliveryTests
         Assert.Equal(0, process.ExitCode);
     }
 
+    [Theory]
+    [InlineData("turn.failed", "Incorrect key {sk} used", "sk-", null)]
+    [InlineData("error", "Rejected Bearer abc123xyz", "abc123xyz", null)]
+    [InlineData("turn.failed", "Rejected Bearer \"token\"", "\"token\"", "Rejected Bearer [redacted]")]
+    public async Task Codex_failure_credential_is_not_in_the_agent_stream(string type, string template, string secret, string? expected)
+    {
+        using var f = new Fixture();
+        await f.Adapter().TickAsync(null, CancellationToken.None);
+        var id = f.Teams.MemberJob(Fixture.Url, f.Item.Id, "lead", 0)!;
+        var message = template.Replace("{sk}", "sk-" + "test1234567890abcdef", StringComparison.Ordinal);
+        var quoted = "\"" + JsonEncodedText.Encode(message, System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping) + "\"";
+        var line = type == "error" ? "{\"type\":\"error\",\"message\":" + quoted + "}"
+            : "{\"type\":\"turn.failed\",\"error\":{\"message\":" + quoted + "}}";
+        var sink = f.Logs.BeginRun(id, "run", "codex");
+        // The raw credential crosses byte 8192 of the log, where one page of the stream ends.
+        var tag = "[stdout]\n".Length;
+        var at = line.IndexOf(secret.Replace("\"", "\\\"", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.True(at > 0);
+        var filler = new string('f', 8192 - (int)f.Logs.Read(id).EndOffset - tag - 1 - tag - at - 4);
+        sink("stdout", Encoding.UTF8.GetBytes(filler + "\n" + line + "\n"));
+        using var dispatcher = new DispatchJob(f.Jobs, new BackendCatalog().Register("codex", () => new ScriptedBackend(r =>
+            [new BackendEvidence.Ack(r.Correlation), new BackendEvidence.AgentError("codex_turn_failed", message), new BackendEvidence.EndOfOutput()])),
+            new SpikeLimits(), DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        await dispatcher.RunAttemptAsync(f.Jobs.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+
+        for (var i = 0; i < 10; i++) { await f.Adapter().TickAsync(null, CancellationToken.None); }
+
+        string Joined(string kind) => string.Concat(f.Lines.Where(l => l.RecordKind == kind).OrderBy(l => l.Seq).Select(l => l.Text));
+        var output = Joined("job-output");
+        var result = Joined("job-result");
+        Assert.Contains(filler + "\n", output, StringComparison.Ordinal);
+        Assert.All(new[] { output, result }, text =>
+        {
+            Assert.DoesNotContain("abc123", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("test1234", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("\"token\"", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("\\\"token", text, StringComparison.Ordinal);
+        });
+        if (expected is not null)
+        {
+            Assert.Equal(expected, result);
+            Assert.Contains("\"message\":\"" + expected + "\"", output, StringComparison.Ordinal);
+        }
+        Assert.Equal(f.Lines.Count, f.Lines.Select(l => l.Seq).Distinct().Count());
+        Assert.Single(f.Lines, l => l.RecordKind == "job-status" && l.Text.StartsWith(JobStatus.Failed, StringComparison.Ordinal));
+    }
+
     sealed class Fixture : IDisposable
     {
         public const string Url = "https://example.test";

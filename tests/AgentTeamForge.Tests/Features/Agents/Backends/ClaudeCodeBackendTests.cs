@@ -68,6 +68,22 @@ public sealed class ClaudeCodeBackendTests : IDisposable
     }
 
     [Fact]
+    public async Task Error_event_without_text_and_category_has_no_message()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        var backend = new ClaudeCodeBackend(FakeClaude("""
+            {"type":"assistant","is_api_error_message":true,"message":{"content":[]}}
+            {"type":"result","subtype":"success","is_error":true,"result":"failed","session_id":"s-1"}
+            """));
+
+        var evidence = await RunAsync(backend, new BackendRequest("j1", "c1", "x", "") { WorkingDirectory = _dir.Path });
+
+        var error = Assert.Single(evidence.OfType<BackendEvidence.AgentError>());
+        Assert.Equal(("agent_api_error", ""), (error.Code, error.Details));
+        Assert.Equal("Claude API error: api_error", error.LimitText);
+    }
+
+    [Fact]
     public async Task New_session_delivers_instruction_on_stdin_and_reports_session_then_result()
     {
         var backend = new ClaudeCodeBackend(FakeClaude("""{"type":"result","subtype":"success","is_error":false,"result":"hello","session_id":"s-1"}"""));

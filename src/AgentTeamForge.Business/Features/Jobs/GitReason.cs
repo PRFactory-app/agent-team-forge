@@ -6,7 +6,7 @@ namespace AgentTeamForge.Business.Features.Jobs;
 /// <summary>Why a git command failed, for a reader of the ticket: without credentials, and short enough to show.</summary>
 public static partial class GitReason
 {
-    const int Limit = 2000;
+    public const int Limit = 2000;
     const int Head = 600;
     // Room for the marker between the start and the end, with its line ends.
     const int MarkerRoom = 40;
@@ -49,13 +49,13 @@ public static partial class GitReason
         return word[..rest] + location + suffix;
     }
 
-    /// <summary>At most 2000 characters: the start, the end and always the final error line. Redact first: a cut can divide a credential.</summary>
-    public static string Bound(string text)
+    /// <summary>At most <paramref name="limit"/> characters: the start, the end and always the final error line. Redact first: a cut can divide a credential.</summary>
+    public static string Bound(string text, int limit = Limit)
     {
-        if (text.Length <= Limit) { return text; }
+        if (text.Length <= limit) { return text; }
         var (errorStart, errorEnd) = FinalErrorLine(text);
         var headEnd = Head;
-        var tailStart = text.Length - (Limit - Head - MarkerRoom);
+        var tailStart = text.Length - (limit - Head - MarkerRoom);
         var tailEnd = text.Length;
         if (errorStart < tailStart && errorEnd > headEnd)
         {
@@ -64,7 +64,7 @@ public static partial class GitReason
             var after = text.Length - errorEnd;
             var beforeCost = Math.Min(errorStart, Marker(errorStart, before: true).Length);
             var afterCost = Math.Min(after, Marker(after, before: false).Length);
-            var spare = Limit - beforeCost - (errorEnd - errorStart) - afterCost;
+            var spare = limit - beforeCost - (errorEnd - errorStart) - afterCost;
             tailStart = errorStart;
             if (errorStart == beforeCost) { headEnd = errorStart; }
             else
@@ -72,7 +72,7 @@ public static partial class GitReason
                 headEnd = Math.Clamp(spare, 0, Math.Min(headEnd, errorStart));
                 spare -= headEnd;
             }
-            tailEnd = spare < 0 ? errorStart + Limit - beforeCost - Marker(text.Length - errorStart, before: false).Length
+            tailEnd = spare < 0 ? errorStart + limit - beforeCost - Marker(text.Length - errorStart, before: false).Length
                 : after == afterCost ? text.Length
                 : Math.Min(text.Length, errorEnd + spare);
         }

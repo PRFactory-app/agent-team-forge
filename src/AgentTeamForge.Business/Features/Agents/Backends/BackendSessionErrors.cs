@@ -1,4 +1,5 @@
 using System.Text;
+using AgentTeamForge.Business.Features.Jobs;
 
 namespace AgentTeamForge.Business.Features.Agents.Backends;
 
@@ -10,11 +11,13 @@ internal static class BackendSessionErrors
     {
         var buffer = new byte[4096];
         var text = new StringBuilder();
+        var discarded = false;
         try
         {
             int read;
             while ((read = await stream.ReadAsync(buffer)) > 0)
             {
+                discarded |= read > 4096 - text.Length;
                 if (text.Length < 4096)
                 {
                     text.Append(Encoding.UTF8.GetString(buffer, 0, Math.Min(read, 4096 - text.Length)));
@@ -23,7 +26,7 @@ internal static class BackendSessionErrors
         }
         catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
 
-        return text.ToString();
+        return discarded ? FailureText.EndAtCut(text.ToString()) : text.ToString();
     }
 
     public static bool IsExpired(string diagnostic) =>
