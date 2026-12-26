@@ -93,8 +93,9 @@ public sealed partial class PRFactoryClient
 
     public async Task ReportBaseConflictAsync(Guid id, PRFactoryBaseConflictRequest request, CancellationToken ct)
     {
+        await ServerCapabilitiesAsync(ct); // sets workerVersion
         using var response = await httpClient.PostAsJsonAsync(
-            $"api/worker/work-items/{id:D}/base-conflict?workerVersion=1.0.0", request,
+            $"api/worker/work-items/{id:D}/base-conflict?workerVersion={workerVersion}", request,
             PRFactoryBaseWipJson.Default.PRFactoryBaseConflictRequest, ct);
         await RejectTokenAsync(response, ct);
         if (response.StatusCode == HttpStatusCode.Conflict)
