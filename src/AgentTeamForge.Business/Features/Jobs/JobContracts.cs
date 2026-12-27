@@ -92,6 +92,7 @@ public static class JobErrors
     public const string NoWorktree = "no_worktree";
     public const string SessionOwned = "session_owned";
     public const string PruneRunning = "prune_running";
+    public const string SessionNotRecoverable = "session_not_recoverable";
 
     public static string InstructionSizeDetail(int actual, int limit, string unit) => $"Instruction has {actual} {unit}; the limit is {limit}.";
 

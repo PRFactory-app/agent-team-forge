@@ -126,6 +126,37 @@ public sealed class WakeTests
         }
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Completion_after_a_folder_move_wakes_the_lead(bool newTargetBound)
+    {
+        using var f = new JobFixture();
+        var sessions = new AgentTeamForge.DAL.Features.Sessions.LeadSessionStore(f.Database);
+        var wake = new WakeStore(f.Database);
+        var old = sessions.Start("/workspace/first", "old", "claude", "native-a", "/home/.claude");
+        var oldTarget = wake.Register("codex:old", "codex", "old", "", "/tmp");
+        sessions.BindWake(old.SessionId, oldTarget.Key, oldTarget.Generation);
+        var job = f.Accept().Execute(new SubmitJobRequest("job", "hello", null, false)
+        { LeadSessionId = old.SessionId, WakeKey = oldTarget.Key, WakeGeneration = oldTarget.Generation }).Job!;
+        var claim = f.Store.BeginNextAttempt()!;
+
+        Assert.NotNull(sessions.Resume(old.SessionId, "/workspace/second", "new", "claude", "native-a", "/home/.claude").Session);
+        var expected = oldTarget.Key;
+        if (newTargetBound)
+        {
+            var newTarget = wake.Register("codex:new", "codex", "new", "", "/tmp");
+            sessions.BindWake(old.SessionId, newTarget.Key, newTarget.Generation);
+            expected = newTarget.Key;
+        }
+        Assert.True(f.Store.Complete(new AgentTeamForge.DAL.Features.Jobs.RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation), "done"));
+        var poster = new FakePoster();
+        var coordinator = new WakeCoordinator(wake, poster, _ => { }, coalesce: TimeSpan.Zero, claudeGone: _ => false);
+        await coordinator.TickAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, Assert.Single(poster.Attempts).Target.Key);
+    }
+
     static string Finish(JobFixture fixture, WakeRegistration target, string key)
     {
         var accepted = fixture.Accept().Execute(new SubmitJobRequest(key, "secret result", null, false) { WakeKey = target.Key, WakeGeneration = target.Generation });

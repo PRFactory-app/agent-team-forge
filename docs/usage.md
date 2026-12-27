@@ -247,13 +247,27 @@ Each MCP lead has its own session and sees only its own jobs, even when
 several leads share a folder. `list_jobs(all_workspace=true)` shows the other
 leads' jobs in that folder. After a restart, `session_info()` shows the
 current session, its stable `lead_token` and recoverable sessions for the
-folder; `resume_session(session_id=...)` adopts a prior session's jobs and
-unread wake notices. Each recoverable session shows `owner_native_id`,
+folder, plus those of the same native session from other folders;
+`resume_session(session_id=...)` adopts a prior session's jobs, unread wake
+notices and external member messages. Each recoverable session shows `owner_native_id`,
 `owner_live` and `is_current` (owned by this native session; a Pi lead is
 identified by its `pi:<pid>` wake target). A session with a known live bridge
 or native owner cannot be resumed by another lead without `force=true`.
 A bridge whose parent process and folder survive a restart reconnects to
 the same session automatically.
+
+`resume_session` can also recover a session from another folder, for example
+when a client restarts in a subfolder. The kind, the configuration home and the
+native session id must all be known on both sides and be equal. `force=true`
+does not replace this identity match. The session then moves to the folder of
+the caller: it is one session, not a copy, and the working folders of its jobs
+do not change. `list_jobs(all_workspace=true)` shows its jobs under the new
+folder. Recovery from another folder is not available for Pi, Codex without a
+thread id, sessions without a stored identity, PRFactory connector sessions or
+managed agent sessions, and a managed agent cannot use it. A refused call
+states the reason and, when the folder is the reason, names the folder
+(`session_not_recoverable`, or `not_found` for a missing or closed session).
+Every lead of the same daemon can see that folder path.
 
 A job request can implicitly adopt a prior session for 30 days from the job's
 last activity when the workspace, native backend and configuration home match,

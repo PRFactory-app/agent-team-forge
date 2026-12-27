@@ -24,6 +24,24 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
     StopIdleAgents? stopIdle = null, ArchiveJobs? archive = null, SandboxConfiguration? sandboxSettings = null,
     Func<IReadOnlyList<string>>? prfactoryFences = null, PhaseWorkspacePrune? workspacePrune = null)
 {
+    static string DenialDetail(string sessionId, LeadSessionDenial denial, string callerFolder)
+    {
+        var prefix = $"Session {sessionId} belongs to folder {denial.Workspace}; this client runs in folder {callerFolder}. " +
+            "Recovery from another folder requires the same native session (kind, home and session id).";
+        var start = $"Start your client in {denial.Workspace} and call resume_session there. The rules for a live owner apply there.";
+        return denial.Reason switch
+        {
+            LeadSessionBarrier.Missing => $"Session {sessionId} does not exist.",
+            LeadSessionBarrier.Closed => $"Session {sessionId} is closed.",
+            LeadSessionBarrier.ManagedAgent => $"{prefix} The session belongs to a managed agent.",
+            LeadSessionBarrier.ManagedCaller => $"{prefix} This client is a managed agent and cannot recover a session from another folder.",
+            LeadSessionBarrier.PRFactoryConnector => $"{prefix} The native identity is unknown. The session belongs to the PRFactory connector.",
+            LeadSessionBarrier.UnknownIdentity => $"{prefix} The native identity of the session or of this client is unknown. {start}",
+            LeadSessionBarrier.DifferentNative => $"{prefix} This client has a different native session. {start}",
+            _ => throw new ArgumentOutOfRangeException(nameof(denial))
+        };
+    }
+
     JobResult ReadJob(IpcRequest request)
     {
         var result = get.Execute(request.JobId ?? string.Empty);
@@ -138,10 +156,12 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
             {
                 return new IpcResponse(false, JobErrors.InvalidRequest);
             }
-            var (resumed, liveOwner) = sessions.Resume(request.LeadSessionId, request.Workspace!, request.BindingKey!, request.NativeKind, request.NativeSessionId, request.NativeHome, request.Force, request.WakeKey, request.BridgeProcess);
+            var (resumed, liveOwner, denial) = sessions.Resume(request.LeadSessionId, request.Workspace!, request.BindingKey!, request.NativeKind, request.NativeSessionId, request.NativeHome, request.Force, request.WakeKey, request.BridgeProcess);
             return liveOwner is not null
                 ? new IpcResponse(false, JobErrors.SessionOwned, ErrorDetail: $"Session {request.LeadSessionId} is bound to live native session {liveOwner}; adopting it would take over that lead's wakes and results. Pass force=true only if that session is dead.")
-                : resumed is null ? new IpcResponse(false, JobErrors.NotFound) : new IpcResponse(true, Outcome: "resumed", Session: resumed);
+                : resumed is not null ? new IpcResponse(true, Outcome: "resumed", Session: resumed)
+                : new IpcResponse(false, denial!.Reason is LeadSessionBarrier.Missing or LeadSessionBarrier.Closed ? JobErrors.NotFound : JobErrors.SessionNotRecoverable,
+                    ErrorDetail: DenialDetail(request.LeadSessionId, denial, request.Workspace!));
         }
         if (request.Op == IpcProtocol.SessionInfo)
         {
@@ -212,15 +232,16 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
                 if (reach.Error is { } error)
                 {
                     var tool = reach.PreviousSessionId is not null && (error is "owned_by_live_lead" or "owned_by_previous_session") ? "resume_session" : "list_jobs";
-                    return new IpcResponse(false, error, ErrorDetail: error switch
+                    return new IpcResponse(false, error, ErrorDetail: reach.Denial is { } refused ? $"Job {jobId}: {DenialDetail(reach.PreviousSessionId!, refused, workspace)}" : error switch
                     {
                         "owned_by_live_lead" => $"Job {jobId} belongs to live lead {reach.LiveOwner}. Explicit resume_session with force=true is required to take over.",
-                        "owned_by_previous_session" => "Implicit adoption is unavailable (unknown owner/liveness, caller already has jobs, or inbox read). Use explicit resume_session for a known prior session if it is yours; unscoped jobs require the local operator.",
+                        "owned_by_previous_session" => "Implicit adoption is unavailable (another folder, unknown owner/liveness, caller already has jobs, or inbox read). Use explicit resume_session for a known prior session if it is yours; unscoped jobs require the local operator.",
                         "expired" => "The job's 30-day cross-session reach window since last activity has expired. List jobs or submit new work.",
                         _ => "Unknown job. Use list_jobs to find an existing job."
                     })
                     {
-                        Recovery = new JobRecovery(tool, new JobRecoveryArguments(null)
+                        // A refused session has no call that succeeds from here, so no recovery is named.
+                        Recovery = reach.Denial is not null ? null : new JobRecovery(tool, new JobRecoveryArguments(null)
                         { SessionId = tool == "resume_session" ? reach.PreviousSessionId : null, Force = error == "owned_by_live_lead" ? true : null }),
                         OwnerLead = reach.LiveOwner,
                         ReachExpiresAt = reach.ExpiresAt

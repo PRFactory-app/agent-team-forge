@@ -343,6 +343,157 @@ public sealed class JobReachTests
         }
     }
 
+    static (string First, string Second) Folders(JobFixture f)
+    {
+        var root = Path.GetDirectoryName(f.DatabasePath)!;
+        return (Path.Combine(root, "first"), Path.Combine(root, "second"));
+    }
+
+    static (LeadSessionInfo Session, string Job) Earlier(JobFixture f, LeadSessionStore sessions, string workspace, string binding = "old",
+        string? native = "native-a")
+    {
+        var old = sessions.Start(workspace, binding, native is null ? null : "claude", native, native is null ? null : "/home/.claude");
+        var job = f.Accept().Execute(new SubmitJobRequest("job-" + old.SessionId, "hello", null, false) { LeadSessionId = old.SessionId }).Job!;
+        return (old, job.JobId);
+    }
+
+    static IpcRequest Recovery(string op, string sessionId, string jobId, string callerId, string workspace, string? native) =>
+        op == IpcProtocol.SessionResume
+            ? new IpcRequest
+            {
+                Op = op,
+                LeadSessionId = sessionId,
+                Workspace = workspace,
+                BindingKey = "new",
+                NativeKind = native is null ? null : "claude",
+                NativeSessionId = native,
+                NativeHome = native is null ? null : "/home/.claude"
+            }
+            : new IpcRequest { Op = op, JobId = jobId, LeadSessionId = callerId, Workspace = workspace };
+
+    static LeadSessionDenial? Denial(LeadSessionStore sessions, IpcRequest request) =>
+        request.Op == IpcProtocol.SessionResume
+            ? sessions.Resume(request.LeadSessionId!, request.Workspace!, request.BindingKey!, request.NativeKind, request.NativeSessionId, request.NativeHome).Denial
+            : sessions.ReachJob(request.JobId!, request.LeadSessionId!, request.Workspace!, DateTimeOffset.UtcNow).Denial;
+
+    static (IpcResponse Response, LeadSessionDenial? Denial, string First) Denied(JobFixture f, string op,
+        string? oldNative, string? callerNative, string oldBinding = "old")
+    {
+        var (first, second) = Folders(f);
+        var sessions = Sessions(f);
+        var (old, job) = Earlier(f, sessions, first, oldBinding, oldNative);
+        var caller = sessions.Start(second, "new", callerNative is null ? null : "claude", callerNative, callerNative is null ? null : "/home/.claude");
+        var request = Recovery(op, old.SessionId, job, caller.SessionId, second, callerNative);
+        var response = Endpoint(f, sessions).Handle(request);
+        TestContext.Current.TestOutputHelper!.WriteLine($"{op} old={oldNative} caller={callerNative} binding={oldBinding} folder={first}: {response.ErrorDetail}");
+        Assert.Equal("queued", f.Store.GetJob(job)!.Status);
+        Assert.True(sessions.Exists(old.SessionId, first));
+        return (response, Denial(sessions, request), first);
+    }
+
+    static string Code(string op) => op == IpcProtocol.SessionResume ? JobErrors.SessionNotRecoverable : "owned_by_previous_session";
+
+    [Theory]
+    [InlineData(IpcProtocol.SessionResume)]
+    [InlineData(IpcProtocol.JobStop)]
+    public void Denial_from_another_folder_names_the_folder(string op)
+    {
+        using var f = new JobFixture();
+        var (response, denial, first) = Denied(f, op, "native-a", "native-b");
+        Assert.Equal(new LeadSessionDenial(LeadSessionBarrier.DifferentNative, first), denial);
+        Assert.Equal(Code(op), response.Error);
+        Assert.Contains(first, response.ErrorDetail);
+    }
+
+    [Theory]
+    [InlineData(IpcProtocol.SessionResume)]
+    [InlineData(IpcProtocol.JobStop)]
+    public void Denial_from_another_folder_has_no_local_recovery(string op)
+    {
+        using var f = new JobFixture();
+        var (response, _, _) = Denied(f, op, "native-a", "native-b");
+        Assert.Equal(Code(op), response.Error);
+        Assert.Null(response.Recovery);
+    }
+
+    [Theory]
+    [InlineData(IpcProtocol.SessionResume, null, "native-a", "old", LeadSessionBarrier.UnknownIdentity)]
+    [InlineData(IpcProtocol.SessionResume, "native-a", null, "old", LeadSessionBarrier.UnknownIdentity)]
+    [InlineData(IpcProtocol.SessionResume, null, null, "old", LeadSessionBarrier.UnknownIdentity)]
+    [InlineData(IpcProtocol.SessionResume, null, "native-a", "prfactory:https://prfactory.example", LeadSessionBarrier.PRFactoryConnector)]
+    [InlineData(IpcProtocol.JobStop, null, "native-a", "old", LeadSessionBarrier.UnknownIdentity)]
+    [InlineData(IpcProtocol.JobStop, "native-a", null, "old", LeadSessionBarrier.UnknownIdentity)]
+    [InlineData(IpcProtocol.JobStop, null, null, "old", LeadSessionBarrier.UnknownIdentity)]
+    [InlineData(IpcProtocol.JobStop, null, "native-a", "prfactory:https://prfactory.example", LeadSessionBarrier.PRFactoryConnector)]
+    public void Unknown_identity_from_another_folder_is_refused(string op, string? oldNative, string? callerNative, string binding, LeadSessionBarrier reason)
+    {
+        using var f = new JobFixture();
+        var (response, denial, first) = Denied(f, op, oldNative, callerNative, binding);
+        Assert.Equal(new LeadSessionDenial(reason, first), denial);
+        Assert.Equal(Code(op), response.Error);
+        Assert.Contains(first, response.ErrorDetail);
+        Assert.Null(response.Recovery);
+    }
+
+    [Fact]
+    public void Recoverable_job_from_another_folder_names_a_resume_that_succeeds()
+    {
+        using var f = new JobFixture();
+        var (first, second) = Folders(f);
+        var sessions = Sessions(f);
+        var (old, job) = Earlier(f, sessions, first);
+        var caller = sessions.Start(second, "new", "claude", "native-a", "/home/.claude");
+        var endpoint = Endpoint(f, sessions);
+        var stop = new IpcRequest { Op = IpcProtocol.JobStop, JobId = job, LeadSessionId = caller.SessionId, Workspace = second };
+
+        var refused = endpoint.Handle(stop);
+        Assert.Equal("owned_by_previous_session", refused.Error);
+        Assert.Null(refused.Session);
+        Assert.Equal("queued", f.Store.GetJob(job)!.Status);
+        Assert.Equal("resume_session", refused.Recovery!.Tool);
+        Assert.Equal((old.SessionId, null), (refused.Recovery.Arguments.SessionId, refused.Recovery.Arguments.Force));
+
+        var resumed = endpoint.Handle(Recovery(IpcProtocol.SessionResume, refused.Recovery.Arguments.SessionId!, job, caller.SessionId, second, "native-a"));
+        Assert.True(resumed.Ok, resumed.Error);
+        var stopped = endpoint.Handle(stop with { LeadSessionId = old.SessionId });
+        Assert.True(stopped.Ok, stopped.Error);
+    }
+
+    [Theory]
+    [InlineData("closed-here", LeadSessionBarrier.Closed)]
+    [InlineData("closed-elsewhere", LeadSessionBarrier.Closed)]
+    [InlineData("inbox", LeadSessionBarrier.DifferentNative)]
+    public void Job_call_without_a_recoverable_session_has_no_recovery(string boundary, LeadSessionBarrier reason)
+    {
+        using var f = new JobFixture();
+        var (first, second) = Folders(f);
+        var folder = boundary == "closed-here" ? second : first;
+        var sessions = Sessions(f);
+        var (old, job) = Earlier(f, sessions, folder);
+        var team = new ExternalTeam(new ExternalMemberStore(f.Database), new WakeStore(f.Database));
+        var ticket = team.CreateTicket(old.SessionId, folder, "worker", null).Ticket!;
+        Assert.True(team.Send(team.Join(old.SessionId, ticket.Token).Member!.MemberToken, "prior report").Ok);
+        if (reason == LeadSessionBarrier.Closed) { Assert.True(sessions.Close(old.SessionId, folder)); }
+        var caller = sessions.Start(second, "new", "claude", "native-b", "/home/.claude");
+
+        var result = Endpoint(f, sessions).Handle(new IpcRequest
+        {
+            Op = boundary == "inbox" ? IpcProtocol.ExternalLeadRead : IpcProtocol.JobStop,
+            JobId = job,
+            LeadSessionId = caller.SessionId,
+            Workspace = second
+        });
+        TestContext.Current.TestOutputHelper!.WriteLine($"{boundary} folder={folder}: {result.ErrorDetail}");
+
+        Assert.Equal("owned_by_previous_session", result.Error);
+        Assert.Null(result.Recovery);
+        Assert.Null(result.Session);
+        Assert.Null(result.Inbox);
+        Assert.Equal(reason, sessions.ReachJob(job, caller.SessionId, second, DateTimeOffset.UtcNow, allowAdopt: false).Denial?.Reason);
+        Assert.Equal("queued", f.Store.GetJob(job)!.Status);
+        if (boundary == "inbox") { Assert.Single(team.ReadLead(old.SessionId, folder, null, null).Inbox!.Messages); }
+    }
+
     static LeadSessionStore Sessions(JobFixture f) => new(f.Database)
     {
         BridgeLive = LeadBridgeLiveness.IsLive,
