@@ -1,6 +1,10 @@
+using AgentTeamForge.Business.Features.Agents.Backends;
+using AgentTeamForge.Business.Features.External;
 using AgentTeamForge.Business.Features.Jobs;
+using AgentTeamForge.DAL.Features.External;
 using AgentTeamForge.DAL.Features.Sessions;
 using AgentTeamForge.DAL.Features.Wake;
+using AgentTeamForge.DAL.Sqlite;
 using AgentTeamForge.Host.Features.Jobs;
 using AgentTeamForge.Host.Transport;
 using AgentTeamForge.Tests.Support;
@@ -333,12 +337,339 @@ public sealed class LeadSessionTests
         Assert.DoesNotContain(List(endpoint, b).Page!.Jobs, job => job.JobId == id);
     }
 
-    static JobsEndpoint Endpoint(JobFixture f, LeadSessionStore sessions, WakeStore? wake = null)
+    const string First = "/workspace/first", Second = "/workspace/second", Home = "/home/.claude";
+
+    static LeadSessionInfo Lead(LeadSessionStore sessions, string workspace, string binding,
+        string? kind = "claude", string? native = "native-a", string? home = Home) =>
+        sessions.Start(workspace, binding, kind, native, home);
+
+    static IpcRequest ResumeFrom(string sessionId, string workspace, string binding = "new",
+        string? kind = "claude", string? native = "native-a", string? home = Home) => new()
+        {
+            Op = IpcProtocol.SessionResume,
+            LeadSessionId = sessionId,
+            Workspace = workspace,
+            BindingKey = binding,
+            NativeKind = kind,
+            NativeSessionId = native,
+            NativeHome = home
+        };
+
+    static IpcResponse Call(JobsEndpoint endpoint, string op, string sessionId, string workspace) =>
+        endpoint.Handle(new IpcRequest { Op = op, LeadSessionId = sessionId, Workspace = workspace });
+
+    static string[] Jobs(JobsEndpoint endpoint, string sessionId, string workspace, bool all = false) =>
+        [.. endpoint.Handle(new IpcRequest { Op = IpcProtocol.JobList, LeadSessionId = sessionId, Workspace = workspace, AllWorkspace = all })
+            .Page!.Jobs.Select(j => j.JobId).Order(StringComparer.Ordinal)];
+
+    static void Moved(JobsEndpoint endpoint, IpcRequest resume)
+    {
+        var response = endpoint.Handle(resume);
+        Assert.True(response.Ok, response.Error);
+        Assert.Equal(resume.LeadSessionId, response.Session!.SessionId);
+    }
+
+    static string Row(JobFixture f, string sql)
+    {
+        using var connection = f.Database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        using var reader = command.ExecuteReader();
+        var rows = new List<string>();
+        while (reader.Read())
+        {
+            var values = new object[reader.FieldCount];
+            reader.GetValues(values);
+            rows.Add(string.Join('|', values));
+        }
+        return string.Join('\n', rows);
+    }
+
+    [Fact]
+    public void Session_info_lists_the_same_native_session_from_another_folder()
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "old");
+        var endpoint = Endpoint(f, sessions);
+        Submit(endpoint, old, "job");
+        var caller = Lead(sessions, Second, "new");
+
+        var listed = Assert.Single(Call(endpoint, IpcProtocol.SessionInfo, caller.SessionId, Second).Session!.RecoverableSessions);
+
+        Assert.Equal((old.SessionId, true, 1), (listed.SessionId, listed.IsCurrent, listed.JobCount));
+    }
+
+    [Fact]
+    public void Moved_session_keeps_unread_external_messages()
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "old");
+        var team = new ExternalTeam(new ExternalMemberStore(f.Database), new WakeStore(f.Database));
+        var ticket = team.CreateTicket(old.SessionId, First, "worker", null).Ticket!;
+        var token = team.Join(old.SessionId, ticket.Token).Member!.MemberToken;
+        Assert.True(team.Send(token, "prior report").Ok);
+        var endpoint = Endpoint(f, sessions, external: team);
+
+        Moved(endpoint, ResumeFrom(old.SessionId, Second));
+        var read = Call(endpoint, IpcProtocol.ExternalLeadRead, old.SessionId, Second);
+
+        Assert.Equal("prior report", Assert.Single(read.Inbox!.Messages).Text);
+    }
+
+    [Fact]
+    public async Task Moved_session_accepts_submit_follow_up_rename_and_list()
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "old");
+        var endpoint = Endpoint(f, sessions);
+        var earlier = Submit(endpoint, old, "earlier");
+        var backend = new ScriptedBackend(r => [new BackendEvidence.Ack(r.Correlation), new BackendEvidence.Session(r.Correlation, "child-native"),
+            new BackendEvidence.Result(r.Correlation, "done")]);
+        using (var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { }))
+        {
+            await dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, CancellationToken.None);
+        }
+
+        Moved(endpoint, ResumeFrom(old.SessionId, Second));
+        var moved = new IpcRequest { Op = IpcProtocol.JobSubmit, LeadSessionId = old.SessionId, Workspace = Second };
+        var submitted = endpoint.Handle(moved with { Op = IpcProtocol.JobSubmit, Backend = "fake", IdempotencyKey = "later", Instruction = "hello" });
+        Assert.True(submitted.Ok, submitted.Error);
+        var followed = endpoint.Handle(moved with { Op = IpcProtocol.JobFollowUp, JobId = earlier, IdempotencyKey = "follow", Instruction = "again" });
+        Assert.True(followed.Ok, followed.Error);
+        var renamed = endpoint.Handle(moved with { Op = IpcProtocol.SessionInfo, SessionName = "planner" });
+        Assert.Equal((old.SessionId, "planner"), (renamed.Session!.SessionId, renamed.Session.Name));
+
+        string[] expected = [earlier, submitted.Job!.JobId, followed.Job!.JobId];
+        Assert.Equal(expected.Distinct().Order(StringComparer.Ordinal), Jobs(endpoint, old.SessionId, Second));
+        Assert.Equal(JobErrors.InvalidRequest, Call(endpoint, IpcProtocol.JobList, old.SessionId, First).Error);
+    }
+
+    [Fact]
+    public void Moved_session_lists_its_jobs_only_in_the_new_folder()
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "old");
+        var other = Lead(sessions, First, "other", native: "native-b");
+        var endpoint = Endpoint(f, sessions);
+        var mine = Submit(endpoint, old, "mine");
+        var theirs = Submit(endpoint, other, "theirs");
+        var row = $"SELECT * FROM lead_sessions WHERE session_id='{other.SessionId}'";
+        var before = Row(f, row);
+
+        Moved(endpoint, ResumeFrom(old.SessionId, Second));
+
+        Assert.Equal([mine], Jobs(endpoint, old.SessionId, Second, all: true));
+        Assert.Equal([theirs], Jobs(endpoint, other.SessionId, First, all: true));
+        Assert.Equal(before, Row(f, row));
+    }
+
+    [Fact]
+    public void Same_native_session_can_move_back_to_the_first_folder()
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "old");
+        var endpoint = Endpoint(f, sessions);
+        var job = Submit(endpoint, old, "job");
+
+        Moved(endpoint, ResumeFrom(old.SessionId, Second));
+        Lead(sessions, First, "again");
+        Moved(endpoint, ResumeFrom(old.SessionId, First, "again"));
+
+        Assert.Equal([job], Jobs(endpoint, old.SessionId, First));
+    }
+
+    [Fact]
+    public void Recovery_keeps_the_new_session_and_its_jobs_recoverable()
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "old");
+        var caller = Lead(sessions, Second, "new");
+        var endpoint = Endpoint(f, sessions);
+        Submit(endpoint, old, "old");
+        var own = Submit(endpoint, caller, "own");
+
+        Moved(endpoint, ResumeFrom(old.SessionId, Second));
+        var listed = Assert.Single(Call(endpoint, IpcProtocol.SessionInfo, old.SessionId, Second).Session!.RecoverableSessions);
+        Assert.Equal((caller.SessionId, 1), (listed.SessionId, listed.JobCount));
+        Moved(endpoint, ResumeFrom(caller.SessionId, Second));
+
+        Assert.Equal([own], Jobs(endpoint, caller.SessionId, Second));
+    }
+
+    [Theory]
+    [InlineData("codex", "native-a", Home, false)]
+    [InlineData("codex", "native-a", Home, true)]
+    [InlineData("claude", "native-b", Home, false)]
+    [InlineData("claude", "native-b", Home, true)]
+    [InlineData("claude", "native-a", "/other/.claude", false)]
+    [InlineData("claude", "native-a", "/other/.claude", true)]
+    public void Different_identity_cannot_move_a_session(string kind, string native, string home, bool force)
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "old");
+        var wake = new WakeStore(f.Database);
+        var target = wake.Register("codex:old", "codex", "old", "", "/tmp");
+        sessions.BindWake(old.SessionId, target.Key, target.Generation);
+        var team = new ExternalTeam(new ExternalMemberStore(f.Database), wake);
+        var ticket = team.CreateTicket(old.SessionId, First, "worker", null).Ticket!;
+        Assert.True(team.Send(team.Join(old.SessionId, ticket.Token).Member!.MemberToken, "prior report").Ok);
+        var endpoint = Endpoint(f, sessions, wake, team);
+        Submit(endpoint, old, "job");
+        var caller = Lead(sessions, Second, "new", kind, native, home);
+        string[] queries =
+        [
+            $"SELECT * FROM lead_sessions WHERE session_id='{old.SessionId}'",
+            "SELECT * FROM jobs", "SELECT * FROM wake_jobs", "SELECT * FROM external_messages"
+        ];
+        var before = queries.Select(q => Row(f, q)).ToArray();
+
+        var response = endpoint.Handle(ResumeFrom(old.SessionId, Second, kind: kind, native: native, home: home) with { Force = force });
+
+        Assert.Equal(JobErrors.SessionNotRecoverable, response.Error);
+        Assert.Equal(LeadSessionBarrier.DifferentNative,
+            sessions.Resume(old.SessionId, Second, "new", kind, native, home, force).Denial?.Reason);
+        Assert.Equal(before, queries.Select(q => Row(f, q)));
+        Assert.Equal(caller.SessionId, Lead(sessions, Second, "new", kind, native, home).SessionId);
+    }
+
+    [Theory]
+    [InlineData("codex", "native-a", Home)]
+    [InlineData("claude", "native-b", Home)]
+    [InlineData("claude", "native-a", "/other/.claude")]
+    public void Different_identity_does_not_list_the_session(string kind, string native, string home)
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "old");
+        var endpoint = Endpoint(f, sessions);
+        Submit(endpoint, old, "job");
+
+        var same = Lead(sessions, Second, "same");
+        Assert.Contains(Call(endpoint, IpcProtocol.SessionInfo, same.SessionId, Second).Session!.RecoverableSessions,
+            s => s.SessionId == old.SessionId);
+        var caller = Lead(sessions, Second, "different", kind, native, home);
+        Assert.DoesNotContain(Call(endpoint, IpcProtocol.SessionInfo, caller.SessionId, Second).Session!.RecoverableSessions,
+            s => s.SessionId == old.SessionId);
+    }
+
+    [Theory]
+    [InlineData("malformed", LeadSessionBarrier.Missing)]
+    [InlineData("unknown", LeadSessionBarrier.Missing)]
+    [InlineData(Second, LeadSessionBarrier.Closed)]
+    [InlineData(First, LeadSessionBarrier.Closed)]
+    public void Resume_distinguishes_missing_from_closed(string target, LeadSessionBarrier reason)
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        Lead(sessions, Second, "new");
+        var id = target switch { "malformed" => "nope", "unknown" => Guid.NewGuid().ToString("D"), _ => Lead(sessions, target, "old").SessionId };
+        if (reason == LeadSessionBarrier.Closed) { Assert.True(sessions.Close(id, target)); }
+
+        var response = Endpoint(f, sessions).Handle(ResumeFrom(id, Second));
+        TestContext.Current.TestOutputHelper!.WriteLine($"{target}: {response.ErrorDetail}");
+
+        Assert.Equal(reason, sessions.Resume(id, Second, "new", "claude", "native-a", Home).Denial?.Reason);
+        Assert.Equal(JobErrors.NotFound, response.Error);
+        Assert.NotNull(response.ErrorDetail);
+        Assert.Null(response.Recovery);
+        var other = Endpoint(f, sessions).Handle(ResumeFrom(reason == LeadSessionBarrier.Missing ? ClosedSession(sessions) : "nope", Second));
+        Assert.NotEqual(other.ErrorDetail, response.ErrorDetail);
+        if (reason == LeadSessionBarrier.Closed) { Assert.False(sessions.Exists(id, target)); }
+
+        static string ClosedSession(LeadSessionStore sessions)
+        {
+            var closed = Lead(sessions, Second, "closed").SessionId;
+            Assert.True(sessions.Close(closed, Second));
+            return closed;
+        }
+    }
+
+    [Theory]
+    [InlineData(IpcProtocol.SessionResume, "native-a", false)]
+    [InlineData(IpcProtocol.SessionResume, "native-b", false)]
+    [InlineData(IpcProtocol.SessionResume, "native-a", true)]
+    [InlineData(IpcProtocol.JobStop, "native-a", false)]
+    [InlineData(IpcProtocol.JobStop, "native-b", false)]
+    public void Managed_session_in_another_folder_is_refused(string op, string native, bool force)
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "managed-child:job");
+        var endpoint = Endpoint(f, sessions);
+        var job = Submit(endpoint, old, "job");
+        var caller = Lead(sessions, Second, "new", native: native);
+        var row = $"SELECT binding_key,workspace FROM lead_sessions WHERE session_id='{old.SessionId}'";
+        var before = Row(f, row);
+
+        var resume = op == IpcProtocol.SessionResume;
+        var response = endpoint.Handle(resume
+            ? ResumeFrom(old.SessionId, Second, native: native) with { Force = force }
+            : new IpcRequest { Op = op, JobId = job, LeadSessionId = caller.SessionId, Workspace = Second });
+        TestContext.Current.TestOutputHelper!.WriteLine($"managed agent {op}: {response.ErrorDetail}");
+
+        Assert.Equal(LeadSessionBarrier.ManagedAgent, resume
+            ? sessions.Resume(old.SessionId, Second, "new", "claude", native, Home, force).Denial?.Reason
+            : sessions.ReachJob(job, caller.SessionId, Second, DateTimeOffset.UtcNow).Denial?.Reason);
+        Assert.Equal(resume ? JobErrors.SessionNotRecoverable : "owned_by_previous_session", response.Error);
+        Assert.Null(response.Recovery);
+        Assert.Equal(before, Row(f, row));
+    }
+
+    [Fact]
+    public void Same_native_session_moves_while_the_old_bridge_is_live()
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database) { OwnerLive = _ => true, BridgeLive = _ => true };
+        var old = sessions.Start(First, "old", "claude", "native-a", Home, new BridgeProcessIdentity(1, 1));
+        var endpoint = Endpoint(f, sessions);
+        Submit(endpoint, old, "job");
+        var bridge = new BridgeProcessIdentity(2, 2);
+
+        Moved(endpoint, ResumeFrom(old.SessionId, Second) with { BridgeProcess = bridge });
+
+        Assert.Equal(old.SessionId, sessions.Start(Second, "new", "claude", "native-a", Home, bridge).SessionId);
+    }
+
+    [Theory]
+    [InlineData(IpcProtocol.SessionResume, false)]
+    [InlineData(IpcProtocol.SessionResume, true)]
+    [InlineData(IpcProtocol.JobStop, false)]
+    public void Managed_caller_cannot_recover_a_session_from_another_folder(string op, bool force)
+    {
+        using var f = new JobFixture();
+        var sessions = new LeadSessionStore(f.Database);
+        var old = Lead(sessions, First, "old");
+        var endpoint = Endpoint(f, sessions);
+        var job = Submit(endpoint, old, "job");
+        var caller = Lead(sessions, Second, "managed-child:caller");
+
+        var resume = op == IpcProtocol.SessionResume;
+        var response = endpoint.Handle(resume
+            ? ResumeFrom(old.SessionId, Second, "managed-child:caller") with { Force = force }
+            : new IpcRequest { Op = op, JobId = job, LeadSessionId = caller.SessionId, Workspace = Second });
+        TestContext.Current.TestOutputHelper!.WriteLine($"managed caller {op}: {response.ErrorDetail}");
+
+        Assert.Equal(LeadSessionBarrier.ManagedCaller, resume
+            ? sessions.Resume(old.SessionId, Second, "managed-child:caller", "claude", "native-a", Home, force).Denial?.Reason
+            : sessions.ReachJob(job, caller.SessionId, Second, DateTimeOffset.UtcNow).Denial?.Reason);
+        Assert.Null(response.Recovery);
+        Assert.Empty(Call(endpoint, IpcProtocol.SessionInfo, caller.SessionId, Second).Session!.RecoverableSessions);
+        Assert.True(sessions.Exists(old.SessionId, First));
+    }
+
+    static JobsEndpoint Endpoint(JobFixture f, LeadSessionStore sessions, WakeStore? wake = null, ExternalTeam? external = null)
     {
         var accept = f.Accept();
         return new JobsEndpoint(accept, f.Get(), new FollowUpJob(f.Store, JobFixture.Operator, accept), f.List(),
-            new StopJob(f.Store, JobFixture.Operator, _ => { }), new AgentTeamForge.DAL.Sqlite.DurabilityCheckpoints(null),
-            () => { }, wake, jobStore: f.Store, sessions: sessions);
+            new StopJob(f.Store, JobFixture.Operator, _ => { }), new DurabilityCheckpoints(null),
+            () => { }, wake, jobStore: f.Store, sessions: sessions, external: external);
     }
 
     static string Submit(JobsEndpoint endpoint, LeadSessionInfo session, string key)

@@ -88,10 +88,11 @@ public sealed class SpikeRig : IDisposable
     }
 
     public async Task<(Process Process, McpClient Client)> StartBridgeAsync(string? leadParentId = null, bool externalOnly = false, string? managedContext = null,
-        IReadOnlyDictionary<string, string>? environment = null)
+        IReadOnlyDictionary<string, string>? environment = null, string? workingDirectory = null)
     {
         var info = Info(managedContext is null ? ["mcp", "--state-dir", StateDir]
             : ["mcp", "--state-dir", StateDir, "--managed-context", managedContext], redirectInput: true);
+        if (workingDirectory is not null) { info.WorkingDirectory = workingDirectory; }
         if (environment is not null)
         {
             foreach (var (key, value) in environment) { info.Environment[key] = value; }

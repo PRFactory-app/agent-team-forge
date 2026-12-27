@@ -123,7 +123,7 @@ An uncertain dispatch keeps the fence and is never automatically retried.
 
 | Table | Purpose |
 | --- | --- |
-| `lead_sessions` | One row per MCP lead session: `workspace` (folder), `binding_key` (host process binding used to reconnect automatically), `lead_token`, current `wake_key`, `closed_at` |
+| `lead_sessions` | One row per MCP lead session: `workspace` (folder; a `resume_session` of the same native session from another folder moves it), `binding_key` (host process binding used to reconnect automatically), `lead_token`, current `wake_key`, `closed_at` |
 | `wake_targets` | Native wake target per `target_key`: `kind` (`claude`, `codex`, `pi`), `address`, `secret`, `home`, increasing `generation`, notification progress (`notified_seq`, `external_notified_seq`, last success times) and `active` |
 | `wake_jobs` | Jobs routed to a wake target; `read_at` is set when the lead reads the result. Unread rows keep a job from being pruned |
 

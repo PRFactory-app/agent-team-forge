@@ -1,5 +1,9 @@
+using System.Text.Json;
+using AgentTeamForge.Host.Transport;
 using AgentTeamForge.Tests.Support;
 using Microsoft.Data.Sqlite;
+using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 
 namespace AgentTeamForge.Tests.Scenarios;
 
@@ -108,5 +112,85 @@ public sealed class LeadSessionScenarios
         Assert.Equal(("native-a", false), (listed.OwnerNativeId, listed.OwnerLive));
         Assert.True((await SpikeRig.CallAsync(other, "get_job", new() { ["job_id"] = jobId })).Ok);
         Assert.Equal(ownerSession.SessionId, (await SpikeRig.CallAsync(other, "session_info", [])).Session!.SessionId);
+    }
+
+    static readonly Dictionary<string, string> SameNative = new() { ["CLAUDE_CODE_SESSION_ID"] = "native-a", ["CODEX_THREAD_ID"] = "native-a" };
+
+    static async Task<JsonElement> RawAsync(McpClient client, string tool, Dictionary<string, object?> arguments)
+    {
+        var result = await client.CallToolAsync(tool, arguments, cancellationToken: TestContext.Current.CancellationToken);
+        using var document = JsonDocument.Parse(Assert.IsType<TextContentBlock>(Assert.Single(result.Content)).Text);
+        return document.RootElement.Clone();
+    }
+
+    static Task<IpcResponse> SubmitFake(McpClient client, string key, string behavior = "complete", bool hold = false) =>
+        SpikeRig.CallAsync(client, "submit_job", new()
+        { ["backend"] = "fake", ["instruction"] = key, ["idempotency_key"] = key, ["behavior"] = behavior, ["hold"] = hold });
+
+    [Fact]
+    public async Task Restarted_lead_recovers_its_session_from_a_subfolder()
+    {
+        using var rig = new SpikeRig();
+        await rig.InitAsync();
+        await rig.StartDaemonAsync();
+        using var folders = new TempStateDir();
+        var parent = Directory.CreateDirectory(Path.Combine(folders.Path, "parent")).FullName;
+        var sub = Directory.CreateDirectory(Path.Combine(parent, "sub")).FullName;
+        var (firstProcess, first) = await rig.StartBridgeAsync("lead-one", environment: SameNative, workingDirectory: parent);
+        var earlier = (await SpikeRig.CallAsync(first, "session_info", [])).Session!.SessionId;
+        var done = (await SubmitFake(first, "done")).Job!.JobId;
+        var finished = await rig.WaitForStatusAsync(done, "completed");
+        var hanging = (await SubmitFake(first, "hang", AgentTeamForge.Business.Features.Jobs.FakeBehavior.Hang)).Job!.JobId;
+        await rig.WaitForStatusAsync(hanging, "running");
+        OwnedProcesses.KillAbruptly(firstProcess);
+
+        var (_, second) = await rig.StartBridgeAsync("lead-two", environment: SameNative, workingDirectory: sub);
+        var info = await RawAsync(second, "session_info", []);
+        var listed = Assert.Single(info.GetProperty("session").GetProperty("recoverable_sessions").EnumerateArray(),
+            s => s.GetProperty("session_id").GetString() == earlier);
+        Assert.True(listed.GetProperty("is_current").GetBoolean());
+        var refused = await RawAsync(second, "stop_job", new() { ["job_id"] = hanging });
+        Assert.Equal("owned_by_previous_session", refused.GetProperty("error").GetString());
+        var recovery = refused.GetProperty("recovery");
+        Assert.Equal("resume_session", recovery.GetProperty("tool").GetString());
+        Assert.Equal(earlier, recovery.GetProperty("arguments").GetProperty("session_id").GetString());
+
+        var resumed = await SpikeRig.CallAsync(second, "resume_session", new() { ["session_id"] = earlier });
+        Assert.True(resumed.Ok, resumed.Error);
+        Assert.Equal(earlier, resumed.Session!.SessionId);
+        Assert.True((await SpikeRig.CallAsync(second, "stop_job", new() { ["job_id"] = hanging })).Ok);
+        await rig.WaitForStatusAsync(hanging, "cancelled");
+        var read = await SpikeRig.CallAsync(second, "get_job", new() { ["job_id"] = done });
+        Assert.Equal(finished.Job!.Result, read.Job!.Result);
+        Assert.NotNull(read.Job.Result);
+    }
+
+    [Fact]
+    public async Task Denied_recovery_names_the_folder_on_the_wire()
+    {
+        using var rig = new SpikeRig();
+        await rig.InitAsync();
+        await rig.StartDaemonAsync();
+        using var folders = new TempStateDir();
+        var f = Directory.CreateDirectory(Path.Combine(folders.Path, "first")).FullName;
+        var g = Directory.CreateDirectory(Path.Combine(folders.Path, "second")).FullName;
+        var (firstProcess, first) = await rig.StartBridgeAsync("lead-one", environment: SameNative, workingDirectory: f);
+        var earlier = (await SpikeRig.CallAsync(first, "session_info", [])).Session!;
+        var held = (await SubmitFake(first, "held", hold: true)).Job!.JobId;
+        OwnedProcesses.KillAbruptly(firstProcess);
+        var (_, second) = await rig.StartBridgeAsync("lead-two", environment: new Dictionary<string, string>
+        { ["CLAUDE_CODE_SESSION_ID"] = "native-b", ["CODEX_THREAD_ID"] = "native-b" }, workingDirectory: g);
+
+        var resume = await RawAsync(second, "resume_session", new() { ["session_id"] = earlier.SessionId, ["force"] = true });
+        var stop = await RawAsync(second, "stop_job", new() { ["job_id"] = held });
+
+        Assert.Equal("session_not_recoverable", resume.GetProperty("error").GetString());
+        Assert.Equal("owned_by_previous_session", stop.GetProperty("error").GetString());
+        foreach (var response in new[] { resume, stop })
+        {
+            Assert.Contains(earlier.Workspace, response.GetProperty("error_detail").GetString());
+            Assert.False(response.TryGetProperty("recovery", out var recovery) && recovery.ValueKind != JsonValueKind.Null);
+        }
+        Assert.NotEqual("cancelled", (await rig.GetAsync(held)).Job!.Status);
     }
 }

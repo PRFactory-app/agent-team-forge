@@ -20,6 +20,12 @@ public sealed record LeadSessionInfo(string SessionId, string Workspace, string 
     public string SessionDir { get; init; } = string.Empty;
 }
 
+/// <summary>Why the caller cannot recover an earlier session.</summary>
+public enum LeadSessionBarrier { Missing, Closed, ManagedAgent, ManagedCaller, PRFactoryConnector, UnknownIdentity, DifferentNative }
+
+/// <summary>Why a session cannot be resumed. Workspace is set when the session is in another folder.</summary>
+public sealed record LeadSessionDenial(LeadSessionBarrier Reason, string? Workspace = null);
+
 /// <summary>One durable lead per MCP binding. Session IDs are explicit recovery handles.</summary>
 public sealed class LeadSessionStore(JobDatabase database)
 {
@@ -33,7 +39,7 @@ public sealed class LeadSessionStore(JobDatabase database)
     {
         using var connection = database.OpenConnection();
         using var tx = connection.BeginTransaction(deferred: false);
-        var existing = Sessions(connection, workspace, tx).FirstOrDefault(s => s.BindingKey == bindingKey);
+        var existing = InFolder(connection, workspace, tx).FirstOrDefault(s => s.BindingKey == bindingKey);
         var id = existing?.Id ?? Guid.NewGuid().ToString("D");
         var token = existing?.Token ?? Guid.NewGuid().ToString("N");
         using var command = connection.CreateCommand();
@@ -61,22 +67,29 @@ public sealed class LeadSessionStore(JobDatabase database)
         return Info(id, workspace)!;
     }
 
-    /// <summary>Adopt a session. A session bound to another live native session is refused (LiveOwner set) unless forced.</summary>
-    public (LeadSessionInfo? Session, string? LiveOwner) Resume(string id, string workspace, string bindingKey, string? nativeKind = null, string? nativeSessionId = null, string? nativeHome = null, bool force = false, string? callerWakeKey = null, BridgeProcessIdentity? bridge = null)
+    /// <summary>Adopt a session. A session bound to another live native session is refused (LiveOwner set) unless forced.
+    /// A session of another folder moves to this folder, but only for the same native session, also when forced.</summary>
+    public (LeadSessionInfo? Session, string? LiveOwner, LeadSessionDenial? Denial) Resume(string id, string workspace, string bindingKey, string? nativeKind = null, string? nativeSessionId = null, string? nativeHome = null, bool force = false, string? callerWakeKey = null, BridgeProcessIdentity? bridge = null)
     {
         if (!Guid.TryParseExact(id, "D", out var parsed) || parsed.ToString("D") != id)
         {
-            return (null, null);
+            return (null, null, new(LeadSessionBarrier.Missing));
         }
         using var connection = database.OpenConnection();
         using var tx = connection.BeginTransaction(deferred: false);
-        var previous = Sessions(connection, workspace, tx).FirstOrDefault(s => s.Id == id);
-        var sameBridge = bridge is not null && previous?.Bridge == bridge;
-        var sameNative = previous?.Owner?.Is(nativeSessionId, callerWakeKey) == true;
-        if (!force && previous is not null && !sameBridge && !sameNative
+        var previous = ById(connection, id, tx);
+        if (previous is null) { return (null, null, new(LeadSessionBarrier.Missing)); }
+        if (previous.Closed) { return (null, null, new(LeadSessionBarrier.Closed, previous.Workspace == workspace ? null : previous.Workspace)); }
+        if (previous.Workspace != workspace && Barrier(previous, bindingKey, nativeKind, nativeSessionId, nativeHome) is { } barrier)
+        {
+            return (null, null, new(barrier, previous.Workspace));
+        }
+        var sameBridge = bridge is not null && previous.Bridge == bridge;
+        var sameNative = previous.Owner?.Is(nativeSessionId, callerWakeKey) == true;
+        if (!force && !sameBridge && !sameNative
             && (BridgeState(previous) == true || previous.Owner is { } owner && IsLive(owner)))
         {
-            return (null, previous.Name ?? previous.Owner?.NativeId ?? $"bridge {previous.Bridge?.Pid}");
+            return (null, previous.Name ?? previous.Owner?.NativeId ?? $"bridge {previous.Bridge?.Pid}", null);
         }
         using var command = connection.CreateCommand();
         command.Transaction = tx;
@@ -84,8 +97,7 @@ public sealed class LeadSessionStore(JobDatabase database)
         // session, so a bridge restart under the same parent re-adopts it, not the
         // empty session it started with.
         command.CommandText = """
-            UPDATE lead_sessions SET binding_key=$binding, updated_at=$now, native_kind=$kind, native_session_id=$native, native_home=$home, bridge_pid=$pid, bridge_start_token=$start,bridge_pid_namespace=$namespace WHERE session_id=$id AND workspace=$workspace AND closed_at IS NULL;
-            SELECT changes();
+            UPDATE lead_sessions SET workspace=$workspace, binding_key=$binding, updated_at=$now, native_kind=$kind, native_session_id=$native, native_home=$home, bridge_pid=$pid, bridge_start_token=$start,bridge_pid_namespace=$namespace WHERE session_id=$id AND closed_at IS NULL;
             """;
         command.Parameters.AddWithValue("$binding", bindingKey);
         command.Parameters.AddWithValue("$kind", (object?)nativeKind ?? DBNull.Value);
@@ -97,14 +109,11 @@ public sealed class LeadSessionStore(JobDatabase database)
         command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
         command.Parameters.AddWithValue("$id", id);
         command.Parameters.AddWithValue("$workspace", workspace);
-        if ((long)command.ExecuteScalar()! != 1)
-        {
-            return (null, null);
-        }
+        command.ExecuteNonQuery();
         command.CommandText = "UPDATE lead_sessions SET binding_key='' WHERE binding_key=$binding AND workspace=$workspace AND session_id<>$id";
         command.ExecuteNonQuery();
         tx.Commit();
-        return (Info(id, workspace), null);
+        return (Info(id, workspace), null, null);
     }
 
     /// <summary>Address a retained job and atomically rebind its prior session. Native kind/home identify
@@ -129,10 +138,20 @@ public sealed class LeadSessionStore(JobDatabase database)
         if (lead is null) { return new("owned_by_previous_session"); }
         var expires = activity.AddDays(30);
         if (now > expires) { return new("expired", PreviousSessionId: lead, ExpiresAt: expires); }
-        var rows = Sessions(connection, workspace, tx);
+        var rows = InFolder(connection, workspace, tx);
         var previous = rows.FirstOrDefault(s => s.Id == lead);
         var caller = rows.FirstOrDefault(s => s.Id == callerId);
-        if (previous is null || caller is null) { return new("owned_by_previous_session", PreviousSessionId: lead); }
+        if (previous is null)
+        {
+            // Not an open session of this folder. A job call never adopts it; it only says whether resume_session can.
+            var elsewhere = ById(connection, lead, tx);
+            var denial = elsewhere is null ? new LeadSessionDenial(LeadSessionBarrier.Missing)
+                : elsewhere.Closed ? new(LeadSessionBarrier.Closed, elsewhere.Workspace == workspace ? null : elsewhere.Workspace)
+                : caller is not null && Barrier(elsewhere, caller.BindingKey, caller.NativeKind, caller.NativeId, caller.NativeHome) is { } barrier
+                    ? new(barrier, elsewhere.Workspace) : null;
+            return new("owned_by_previous_session", PreviousSessionId: lead, Denial: denial);
+        }
+        if (caller is null) { return new("owned_by_previous_session", PreviousSessionId: lead); }
         // Absence of native liveness is not evidence of death. Legacy/null-owner sessions
         // and bridges whose process identity cannot be checked require explicit resume.
         if (previous.Owner is null) { return new("owned_by_previous_session", PreviousSessionId: lead); }
@@ -192,19 +211,46 @@ public sealed class LeadSessionStore(JobDatabase database)
         !previous.BindingKey.StartsWith("managed-child:", StringComparison.Ordinal)
         && !caller.BindingKey.StartsWith("managed-child:", StringComparison.Ordinal)
         && previous.NativeKind is { Length: > 0 } && previous.NativeKind == caller.NativeKind
-        && previous.NativeHome is { Length: > 0 } && string.Equals(previous.NativeHome, caller.NativeHome, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        && previous.NativeHome is { Length: > 0 } && SameHome(previous.NativeHome, caller.NativeHome);
+
+    static bool SameHome(string? first, string? second) =>
+        string.Equals(first, second, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    static bool Known(string? kind, string? nativeId, string? home) =>
+        kind is { Length: > 0 } && nativeId is { Length: > 0 } && home is { Length: > 0 };
+
+    static bool IsManaged(string bindingKey) => bindingKey.StartsWith("managed-child:", StringComparison.Ordinal);
+
+    /// <summary>Why a caller cannot recover an open session of another folder, or null when it can.
+    /// Only the stored native columns count: a wake target is not proof of the same native session.</summary>
+    static LeadSessionBarrier? Barrier(SessionRow previous, string callerBinding, string? kind, string? nativeId, string? home)
+    {
+        if (IsManaged(previous.BindingKey)) { return LeadSessionBarrier.ManagedAgent; }
+        if (previous.BindingKey.StartsWith("prfactory:", StringComparison.Ordinal)) { return LeadSessionBarrier.PRFactoryConnector; }
+        if (IsManaged(callerBinding)) { return LeadSessionBarrier.ManagedCaller; }
+        if (!Known(previous.NativeKind, previous.NativeId, previous.NativeHome) || !Known(kind, nativeId, home)) { return LeadSessionBarrier.UnknownIdentity; }
+        return previous.NativeKind == kind && previous.NativeId == nativeId && SameHome(previous.NativeHome, home)
+            ? null : LeadSessionBarrier.DifferentNative;
+    }
 
     public LeadSessionInfo? Info(string id, string workspace)
     {
         using var connection = database.OpenConnection();
-        var sessions = Sessions(connection, workspace);
+        var sessions = InFolder(connection, workspace);
         var current = sessions.FirstOrDefault(s => s.Id == id);
         if (current is null)
         {
             return null;
         }
+        // The same native session can also recover its sessions of other folders.
+        var elsewhere = Known(current.NativeKind, current.NativeId, current.NativeHome)
+            ? Sessions(connection, "s.workspace<>$workspace AND s.native_session_id=$native AND s.closed_at IS NULL",
+                    null, ("$workspace", workspace), ("$native", current.NativeId!))
+                .Where(s => Barrier(s, current.BindingKey, current.NativeKind, current.NativeId, current.NativeHome) is null)
+            : [];
         // Sessions bound to another live native session belong to that lead; never offer them for adoption.
-        var recoverable = sessions.Where(s => s.Id != id && s.Count > 0)
+        var recoverable = sessions.Concat(elsewhere).Where(s => s.Id != id && s.Count > 0)
+            .OrderByDescending(s => s.UpdatedAt, StringComparer.Ordinal)
             .Select(s => (Row: s, IsCurrent: s.Owner is { } owner && current.Owner is { } self && owner.Is(self.NativeId, self.WakeKey)))
             .Select(x => new RecoverableLeadSession(x.Row.Id, x.Row.Count, x.Row.UpdatedAt, x.Row.Owner?.NativeId,
                 BridgeState(x.Row) == true || x.Row.Owner is { } owner && IsLive(owner), x.IsCurrent))
@@ -353,18 +399,27 @@ public sealed class LeadSessionStore(JobDatabase database)
         }
         return result;
     }
-    static List<SessionRow> Sessions(Microsoft.Data.Sqlite.SqliteConnection connection, string workspace, Microsoft.Data.Sqlite.SqliteTransaction? tx = null)
+    static List<SessionRow> InFolder(Microsoft.Data.Sqlite.SqliteConnection connection, string workspace, Microsoft.Data.Sqlite.SqliteTransaction? tx = null) =>
+        Sessions(connection, "s.workspace=$workspace AND s.closed_at IS NULL", tx, ("$workspace", workspace));
+
+    /// <summary>One session of any folder, also a closed one.</summary>
+    static SessionRow? ById(Microsoft.Data.Sqlite.SqliteConnection connection, string id, Microsoft.Data.Sqlite.SqliteTransaction tx) =>
+        Sessions(connection, "s.session_id=$id", tx, ("$id", id)).FirstOrDefault();
+
+    static List<SessionRow> Sessions(Microsoft.Data.Sqlite.SqliteConnection connection, string filter, Microsoft.Data.Sqlite.SqliteTransaction? tx,
+        params (string Name, string Value)[] parameters)
     {
         using var command = connection.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = """
+        command.CommandText = $"""
             SELECT s.session_id,s.binding_key,s.lead_token,s.updated_at,count(j.job_id),s.display_name,
-                s.native_session_id,t.target_key,t.kind,t.address,t.secret,t.home,s.native_kind,s.native_home,s.bridge_pid,s.bridge_start_token,s.bridge_pid_namespace
+                s.native_session_id,t.target_key,t.kind,t.address,t.secret,t.home,s.native_kind,s.native_home,s.bridge_pid,s.bridge_start_token,s.bridge_pid_namespace,
+                s.workspace,s.closed_at
             FROM lead_sessions s LEFT JOIN jobs j ON j.lead_session_id=s.session_id
             LEFT JOIN wake_targets t ON t.target_key=s.wake_key AND t.active=1
-            WHERE s.workspace=$workspace AND s.closed_at IS NULL GROUP BY s.session_id ORDER BY s.updated_at DESC
+            WHERE {filter} GROUP BY s.session_id ORDER BY s.updated_at DESC
             """;
-        command.Parameters.AddWithValue("$workspace", workspace);
+        foreach (var (name, value) in parameters) { command.Parameters.AddWithValue(name, value); }
         using var reader = command.ExecuteReader();
         var result = new List<SessionRow>();
         while (reader.Read())
@@ -373,16 +428,17 @@ public sealed class LeadSessionStore(JobDatabase database)
             var owner = Text(6) is { Length: > 0 } native ? new LeadSessionOwner(native, Text(7), Text(8), Text(9), Text(10), Text(11))
                 : Text(8) == "pi" ? new LeadSessionOwner(Text(7)!, Text(7), "pi", Text(9), Text(10), Text(11)) : null;
             result.Add(new SessionRow(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetInt32(4), Text(5), owner, Text(12), Text(13), Text(7),
-                reader.IsDBNull(14) || reader.IsDBNull(15) ? null : new BridgeProcessIdentity(reader.GetInt32(14), reader.GetInt64(15), reader.IsDBNull(16) ? null : reader.GetString(16))));
+                reader.IsDBNull(14) || reader.IsDBNull(15) ? null : new BridgeProcessIdentity(reader.GetInt32(14), reader.GetInt64(15), reader.IsDBNull(16) ? null : reader.GetString(16)), reader.GetString(17), !reader.IsDBNull(18), Text(6)));
         }
         return result;
     }
 
-    sealed record SessionRow(string Id, string BindingKey, string Token, string UpdatedAt, int Count, string? Name, LeadSessionOwner? Owner, string? NativeKind, string? NativeHome, string? ActiveWakeKey, BridgeProcessIdentity? Bridge);
+    sealed record SessionRow(string Id, string BindingKey, string Token, string UpdatedAt, int Count, string? Name, LeadSessionOwner? Owner, string? NativeKind, string? NativeHome, string? ActiveWakeKey, BridgeProcessIdentity? Bridge,
+        string Workspace, bool Closed, string? NativeId);
 }
 
 public sealed record NativeSessionBinding(string SessionId, string Kind, string NativeId, string? Home);
 
-public sealed record LeadJobReach(string? Error = null, LeadSessionInfo? Session = null, string? PreviousSessionId = null, string? LiveOwner = null, DateTimeOffset? ExpiresAt = null);
+public sealed record LeadJobReach(string? Error = null, LeadSessionInfo? Session = null, string? PreviousSessionId = null, string? LiveOwner = null, DateTimeOffset? ExpiresAt = null, LeadSessionDenial? Denial = null);
 
 public sealed record BridgeProcessIdentity(int Pid, long StartToken, string? PidNamespace = null);

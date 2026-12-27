@@ -106,9 +106,17 @@ Use `set_session_name(name="planner")` to name your lead session in the web
 console and `session_info`; an empty name clears it.
 
 After your own restart, empty `list_jobs` does not mean no work: call
-`session_info`, then `resume_session(session_id)` for the prior lead session. A
-queued child reporting `parent_needs_reconciliation` is fenced: inspect the
-parent and stop or reconcile it before continuing.
+`session_info`, then `resume_session(session_id)` for the prior lead session.
+
+This also works if you restarted in another folder. The kind, home and native
+session id must be known and equal; `force=true` does not replace that match.
+The session moves to your folder, with its jobs and inbox. Job calls never adopt
+across folders: call `resume_session` first. If an error has no `recovery`,
+follow `error_detail`: it gives the reason and, if the folder is the reason, the
+folder.
+
+A queued child that reports `parent_needs_reconciliation` is fenced: inspect
+the parent and stop or reconcile it before you continue.
 
 ## Anti-patterns
 
