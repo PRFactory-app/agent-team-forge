@@ -199,6 +199,7 @@ public sealed class FailureTextTests : IDisposable
     [InlineData("claude-interactive", "agent_api_error")]
     [InlineData("codex-interactive", "agent_api_error")]
     [InlineData("pi-interactive", "agent_login_required")]
+    [InlineData("codex-policy-interactive", "provider_policy_block")]
     public async Task Failed_run_reports_code_and_message_for_each_backend(string row, string code)
     {
         if (OperatingSystem.IsWindows()) { return; }
@@ -224,6 +225,7 @@ public sealed class FailureTextTests : IDisposable
             "antigravity" => (new AntigravityBackend(Prints([$$$"""{"event":"result","result":{"status":"ERROR","error":"{{{message}}}"}}"""])), PRFactoryAgentType.Antigravity),
             "claude-interactive" => (FromTranscript(InteractiveAgentKind.Claude, message), PRFactoryAgentType.ClaudeCode),
             "codex-interactive" => (FromTranscript(InteractiveAgentKind.Codex, message), PRFactoryAgentType.Codex),
+            "codex-policy-interactive" => (FromTranscript(InteractiveAgentKind.Codex, message, "cyber_policy"), PRFactoryAgentType.Codex),
             _ => (new HerdrInteractiveBackend(new SignedOutPi(message), new NoTranscript(), InteractiveAgentKind.Pi, Path.GetTempPath()),
                 PRFactoryAgentType.PiAgent),
         };
@@ -232,10 +234,11 @@ public sealed class FailureTextTests : IDisposable
 
         Assert.StartsWith(code + ": ", ErrorMessage(h), StringComparison.Ordinal);
         Assert.Contains(message, ErrorMessage(h), StringComparison.Ordinal);
+        if (row == "codex-policy-interactive") { AssertNotRetried(h); }
     }
 
     /// <summary>The code and message that the interactive reader takes from a native transcript.</summary>
-    ScriptedBackend FromTranscript(InteractiveAgentKind kind, string? message)
+    ScriptedBackend FromTranscript(InteractiveAgentKind kind, string? message, string? codexErrorInfo = null)
     {
         var root = _state.File("native-" + Guid.NewGuid().ToString("N"));
         var cwd = Directory.CreateDirectory(Path.Combine(root, "work")).FullName;
@@ -252,7 +255,7 @@ public sealed class FailureTextTests : IDisposable
         File.WriteAllLines(Path.Combine(directory.FullName, kind == InteractiveAgentKind.Claude ? "session.jsonl" : "rollout-test.jsonl"),
             kind == InteractiveAgentKind.Claude
             ? [
-                """{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":"atf-corr:x"}}""",
+                """{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":""" + Json(AtfPrompt.Task("atf-corr:x")) + "}}",
                 """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","isApiErrorMessage":true,"error":"server_error","message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"""
                     + Json(message!) + "}]}}",
             ]
@@ -260,7 +263,8 @@ public sealed class FailureTextTests : IDisposable
                 """{"type":"session_meta","payload":{"id":"codex-native","source":"cli"}}""",
                 """{"type":"event_msg","payload":{"type":"task_started"}}""",
                 """{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"atf-corr:x"}]}}""",
-                """{"type":"event_msg","payload":{"type":"task_complete","error":{""" + (message is null ? "" : "\"message\":" + Json(message)) + "}}}",
+                """{"type":"event_msg","payload":{"type":"task_complete","error":{""" + (message is null ? "" : "\"message\":" + Json(message))
+                    + (codexErrorInfo is null ? "" : ",\"codex_error_info\":" + Json(codexErrorInfo)) + "}}}",
             ]);
         var launch = new InteractiveLaunch(kind, "atftest", cwd, null, null, Path.Combine(root, "bootstrap"));
         var error = reader.Read(launch, "atf-corr:x", DateTimeOffset.UtcNow)!.ApiError!;

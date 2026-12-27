@@ -47,6 +47,10 @@ public sealed class DispatchFaultTests
             var job = f.Store.GetJob(first.JobId)!;
             Assert.Equal(noEffects ? JobStatus.Failed : JobStatus.NeedsReconciliation, job.Status);
             Assert.Equal(noEffects ? "backend_not_started" : "launch_failed", job.ReasonCode);
+            var listed = f.List().Execute(new ListJobsRequest()).Page!.Jobs.Single(j => j.JobId == first.JobId);
+            var view = f.Get().Execute(first.JobId).Job!;
+            Assert.Equal((job.Status, job.ReasonCode), (listed.Status, listed.ReasonCode));
+            Assert.Equal((job.Status, job.ReasonCode, job.ResultText), (view.Status, view.ReasonCode, view.Result));
             Assert.Contains(noEffects ? "agent_not_ready" : "partial launch", job.ResultText);
             if (noEffects) { Assert.Equal("agent_not_ready", job.ResultText); }
             Assert.Contains(logs, line => line.Contains(noEffects ? "agent_not_ready" : "partial launch"));

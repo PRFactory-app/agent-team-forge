@@ -35,7 +35,7 @@ public sealed class CodexExecBackendTests : IDisposable
             evidence);
         // Codex's shell_environment_policy can drop the inherited run marker; the override puts it back in tool shells.
         Assert.Equal(["exec", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check",
-            "-c", "shell_environment_policy.set.ATF_RUN_CORRELATION=\"corr-1\"", "-"], Argv());
+            "-c", "shell_environment_policy.set.ATF_RUN_CORRELATION=\"corr-1\"", "-c", "check_for_update_on_startup=false", "-"], Argv());
         Assert.Equal("do the thing", File.ReadAllText(_dir.File("stdin")));
         // `pwd` reports the physical path; on macOS /tmp is a symlink to /private/tmp.
         var cwd = File.ReadAllText(_dir.File("cwd")).Trim();
@@ -57,7 +57,7 @@ public sealed class CodexExecBackendTests : IDisposable
         Assert.Contains(new BackendEvidence.Result("corr-2", "again"), evidence);
         Assert.Equal(
             ["exec", "resume", "--json", "--dangerously-bypass-approvals-and-sandbox", "--skip-git-repo-check",
-                "-m", "gpt-x", "-c", "shell_environment_policy.set.ATF_RUN_CORRELATION=\"corr-2\"", ThreadId, "-"],
+                "-m", "gpt-x", "-c", "shell_environment_policy.set.ATF_RUN_CORRELATION=\"corr-2\"", "-c", "check_for_update_on_startup=false", ThreadId, "-"],
             Argv());
     }
 

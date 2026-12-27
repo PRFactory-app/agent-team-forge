@@ -1,3 +1,5 @@
+using AgentTeamForge.Business.Features.Agents.Backends;
+using AgentTeamForge.Business.Features.Agents.Terminals;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
@@ -67,6 +69,47 @@ public sealed class AccountAdmissionTests
         Assert.Empty(admission.Due(now));
         Assert.False(admission.ParkIfLimited("job-2", "claude", "account-a", "session-2",
             null, "The prompt asks about a usage limit", now));
+    }
+
+    [Fact]
+    public async Task Policy_block_does_not_park_or_block_the_account()
+    {
+        using var fixture = new JobFixture();
+        using var state = new TempStateDir();
+        var now = DateTimeOffset.UtcNow;
+        var admission = new AccountAdmission(new AccountWindowStore(fixture.Database));
+        InteractiveApiError Read(string info)
+        {
+            var root = Path.Combine(state.Path, info);
+            var file = Path.Combine(Directory.CreateDirectory(Path.Combine(root, "codex", "sessions")).FullName, "rollout-test.jsonl");
+            File.WriteAllLines(file,
+            [
+                """{"type":"session_meta","payload":{"id":"codex-native","source":"cli"}}""",
+                """{"type":"event_msg","payload":{"type":"user_message","message":"atf-corr:x"}}""",
+                $$$$"""{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"usage limit reached","codex_error_info":"{{{{info}}}}"}}}""",
+            ]);
+            var reader = new InteractiveTranscriptReader(name => name == "CODEX_HOME" ? Path.Combine(root, "codex") : null);
+            var launch = new InteractiveLaunch(InteractiveAgentKind.Codex, "atftest", root, null, null, Path.Combine(root, "bootstrap"));
+            return reader.Read(launch, "atf-corr:x", now.AddMinutes(-1))!.ApiError!;
+        }
+        var error = Read("cyber_policy");
+        var first = fixture.Submit("first");
+        var second = fixture.Submit("second");
+        var backend = new ScriptedBackend(r => [new BackendEvidence.AgentError(error.Code, error.Message, TurnEnded: true)]);
+        using var dispatcher = new DispatchJob(fixture.Store, backend, fixture.Limits, DurabilityCheckpoints.None, fixture.Admission, _ => { });
+        dispatcher.AgentErrorObserved = (_, code, message) => admission.BlockIfLimited("codex", "default", code, message, now);
+
+        await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+
+        Assert.False(admission.ParkIfLimited(first.JobId, "codex", "default", "session-1", error.Code, error.Message, now, null));
+        Assert.Null(new AccountWindowStore(fixture.Database).GetPark(first.JobId));
+        Assert.True(admission.CanStart("codex", "default", now));
+        Assert.Equal(JobStatus.Failed, fixture.Store.GetJob(first.JobId)!.Status);
+        Assert.Single(fixture.Store.GetRuns(first.JobId));
+        Assert.Equal(second.JobId, fixture.Store.BeginNextAttempt()!.Job.JobId);
+        // The control: the same message with another cause is a limit.
+        var control = Read("server_overloaded");
+        Assert.True(admission.BlockIfLimited("codex", "other", control.Code, control.Message, now));
     }
 
     [Fact]

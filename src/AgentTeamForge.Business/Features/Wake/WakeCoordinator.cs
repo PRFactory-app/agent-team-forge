@@ -1,3 +1,4 @@
+using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Features.Wake;
 using AgentTeamForge.DAL.Sqlite;
 
@@ -171,7 +172,11 @@ public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<
                 ? "[AgentTeamForge wake] An interactive agent is idle without a native completion. Call mcp__agentteamforge__list_jobs and mcp__agentteamforge__get_job."
                 : snapshot.External
                 ? $"[AgentTeamForge wake] {snapshot.Unread} external message(s) await reading (inbox revision {snapshot.LatestSeq}). Call mcp__agentteamforge__external_read or mcp__agentteamforge__read_messages."
-                : $"[AgentTeamForge wake] {snapshot.Unread} job(s) finished or need attention. Call mcp__agentteamforge__list_jobs with unread=true, then get_job.";
+                : $"[AgentTeamForge wake] {snapshot.Unread} job(s) finished or need attention. "
+                    // A fixed reason code and a number: still no result content.
+                    + (snapshot.PolicyBlocked > 0
+                        ? $"{snapshot.PolicyBlocked} job(s) stopped with {JobReasons.ProviderPolicyBlock}: select a different backend, do not retry. " : "")
+                    + "Call mcp__agentteamforge__list_jobs with unread=true, then get_job.";
             string reason;
             try { reason = await poster.PostWithReasonAsync(target, notice, cancellationToken); }
             catch (Exception ex) when (ex is not OperationCanceledException)

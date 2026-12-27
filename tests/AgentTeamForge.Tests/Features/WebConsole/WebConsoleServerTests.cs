@@ -71,6 +71,41 @@ public sealed class WebConsoleServerTests : IAsyncLifetime
         Api(HttpMethod.Post, $"/api/leads/{leadId}/join-ticket", token, origin ?? Origin,
             JsonSerializer.Serialize(body, WebConsoleJson.Default.WebJoinTicketBody));
 
+    [Theory]
+    [InlineData("needs_reconciliation", "interactive_delivery_not_confirmed", "ATF found no record of the task in the agent's session log (56623104 bytes, 54.0 MiB). ATF does not send the task again.")]
+    [InlineData("failed", "backend_not_started", "agent_not_ready")]
+    [InlineData("failed", "provider_policy_block", "Codex: blocked")]
+    public async Task Job_list_and_detail_carry_the_reason_code_and_the_result(string status, string code, string result)
+    {
+        using var fixture = new JobFixture();
+        var job = fixture.Submit("console");
+        var claim = fixture.Store.BeginNextAttempt()!;
+        Assert.True(fixture.Store.EndUnsuccessfully(new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation), status, code, result));
+        var accept = fixture.Accept();
+        var endpoint = new JobsEndpoint(accept, fixture.Get(), new FollowUpJob(fixture.Store, JobFixture.Operator, accept),
+            fixture.List(), new StopJob(fixture.Store, JobFixture.Operator, _ => { }), DurabilityCheckpoints.None, () => { });
+        Daemon = request => Task.FromResult(endpoint.Handle(request));
+
+        using var list = await _http.SendAsync(Api(HttpMethod.Get, "/api/jobs"), TestContext.Current.CancellationToken);
+        using var detail = await _http.SendAsync(Api(HttpMethod.Get, "/api/jobs/" + job.JobId), TestContext.Current.CancellationToken);
+        var listJson = await list.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        using var detailJson = JsonDocument.Parse(await detail.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+        using var listed = JsonDocument.Parse(listJson);
+
+        static IEnumerable<JsonElement> Objects(JsonElement element) => element.ValueKind switch
+        {
+            JsonValueKind.Object => element.EnumerateObject().SelectMany(p => Objects(p.Value)).Prepend(element),
+            JsonValueKind.Array => element.EnumerateArray().SelectMany(Objects),
+            _ => [],
+        };
+        JsonElement View(JsonElement root) => Objects(root).Single(o => o.TryGetProperty("job_id", out var id) && id.GetString() == job.JobId);
+        foreach (var view in new[] { View(listed.RootElement), View(detailJson.RootElement) })
+        {
+            Assert.Equal((status, code), (view.GetProperty("status").GetString(), view.GetProperty("reason_code").GetString()));
+        }
+        Assert.Equal(result, View(detailJson.RootElement).GetProperty("result").GetString());
+    }
+
     [Fact]
     public async Task Release_of_nonnative_reconciled_job_never_closes_the_agent()
     {

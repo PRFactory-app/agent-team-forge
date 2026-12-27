@@ -56,7 +56,7 @@ public sealed class HerdrInteractiveBackendTests
                     """{"type":"session_meta","payload":{"id":"native-1","source":"cli"}}""",
                     $$$"""{"timestamp":"{{{timestamp}}}","type":"event_msg","payload":{"type":"user_message","message":"{{{marker}}}"}}"""
                 ],
-                InteractiveAgentKind.Claude => [$$$"""{"timestamp":"{{{timestamp}}}","type":"user","sessionId":"native-1","message":{"role":"user","content":"{{{marker}}}"}}"""],
+                InteractiveAgentKind.Claude => [$$$"""{"timestamp":"{{{timestamp}}}","type":"user","sessionId":"native-1","message":{"role":"user","content":"{{{AtfPrompt.Json(marker)}}}"}}"""],
                 _ =>
                 [
                     """{"type":"session","id":"native-1"}""",
@@ -1140,7 +1140,7 @@ public sealed class HerdrInteractiveBackendTests
         await using (var run = failedPrompt.Start(new BackendRequest("job", "corr", "text", "") { WorkingDirectory = Path.GetTempPath() }))
         {
             await run.DeliverAsync(CancellationToken.None);
-            Assert.Equal([new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed")], await Collect(run, cancellationToken));
+            Assert.Equal([new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", IInteractiveTranscriptReader.NoSessionLog)], await Collect(run, cancellationToken));
         }
 
         var failedStatus = new HerdrInteractiveBackend(new FakeControl { FailStatus = true }, new FakeReader(null), InteractiveAgentKind.Codex, Path.GetTempPath());
@@ -1267,7 +1267,8 @@ public sealed class HerdrInteractiveBackendTests
         Assert.Equal(1, control.Prompts);
         Assert.DoesNotContain(evidence, e => e is BackendEvidence.Result);
         Assert.Equal(interim, evidence.Any(e => e is BackendEvidence.Ack));
-        Assert.Equal(new BackendEvidence.ProtocolError(interim ? "interactive_completion_unobserved" : "interactive_delivery_not_confirmed"), evidence[^1]);
+        Assert.Equal(interim ? new BackendEvidence.ProtocolError("interactive_completion_unobserved")
+            : new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", IInteractiveTranscriptReader.NoSessionLog), evidence[^1]);
         Assert.False(control.Stopped); // Uncertain tabs are kept, with or without a native session ID.
     }
 
@@ -1461,6 +1462,168 @@ public sealed class HerdrInteractiveBackendTests
         using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
         await dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
         Assert.Equal(document[^kept..], f.Store.GetJob(job.JobId)!.ResultText);
+    }
+
+    /// <summary>A completed job with a Claude session whose log is large, and its deferred follow-up.</summary>
+    static async Task<JobView> FollowUpOnALargeLog(JobFixture f, ClaudeSessionLog log)
+    {
+        log.Append(ClaudeSessionLog.User("older task"), ClaudeSessionLog.Assistant("older answer"));
+        log.Fill();
+        var first = new ScriptedBackend(r => [new BackendEvidence.Session(r.Correlation, ClaudeSessionLog.Session), new BackendEvidence.Result(r.Correlation, "ok")]);
+        var parent = f.Submit("large-parent");
+        using var dispatcher = new DispatchJob(f.Store, first, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        await dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+        return new FollowUpJob(f.Store, JobFixture.Operator, f.Accept()).Execute(new FollowUpRequest(parent.JobId, "go on", "large-child")).Job!;
+    }
+
+    [Fact]
+    public async Task Follow_up_in_a_large_claude_log_goes_from_running_to_completed()
+    {
+        using var f = new JobFixture();
+        using var log = new ClaudeSessionLog();
+        var child = await FollowUpOnALargeLog(f, log);
+        var control = new FakeControl { Status = InteractiveAgentStatus.Working };
+        var backend = new HerdrInteractiveBackend(control, log.Reader, InteractiveAgentKind.Claude, Path.GetTempPath());
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        var run = dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+        await Bounded.Until(() => control.Prompted, "prompt submitted");
+        log.Append(ClaudeSessionLog.User(control.Prompt));
+        await Bounded.Until(() => f.Store.GetRuns(child.JobId)[0].Acked || run.IsCompleted, "delivery acknowledged");
+        Assert.Equal(JobStatus.Running, f.Store.GetJob(child.JobId)!.Status);
+        log.Append(ClaudeSessionLog.Assistant("new answer"), """{"type":"system","subtype":"turn_duration","sessionId":"claude-native"}""");
+        await run.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+
+        Assert.Equal((JobStatus.Completed, "new answer"), (f.Store.GetJob(child.JobId)!.Status, f.Store.GetJob(child.JobId)!.ResultText));
+        Assert.DoesNotContain(f.Store.GetEvents(child.JobId), e => e.Kind == JobStatus.NeedsReconciliation);
+        Assert.Equal(1, control.Prompts);
+    }
+
+    [Theory]
+    [InlineData("server_error", "Provider overloaded", "agent_api_error")]
+    [InlineData("authentication_failed", "Not logged in", "agent_login_required")]
+    [InlineData("rate_limit", "You've hit your session limit", "agent_rate_limited")]
+    public async Task Turn_error_in_a_large_log_gives_the_same_status_and_code_as_in_a_small_log(string error, string message, string code)
+    {
+        var small = await Outcome(large: false);
+        var large = await Outcome(large: true);
+
+        Assert.Equal(code, small.Code);
+        Assert.Equal(small, large);
+
+        async Task<(string Status, string? Code, string? Details)> Outcome(bool large)
+        {
+            using var f = new JobFixture();
+            using var log = new ClaudeSessionLog();
+            log.Append(ClaudeSessionLog.User("older task"), ClaudeSessionLog.Assistant("older answer"));
+            if (large) { log.Fill(); }
+            var job = f.Submit("turn-error");
+            var control = new FakeControl { Status = InteractiveAgentStatus.Working };
+            var backend = new HerdrInteractiveBackend(control, log.Reader, InteractiveAgentKind.Claude, Path.GetTempPath(),
+                startupTimeout: TimeSpan.FromSeconds(3));
+            using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+            var run = dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, stop.Token);
+            await Bounded.Until(() => control.Prompted, "prompt submitted");
+            log.Append(ClaudeSessionLog.User(control.Prompt),
+                $$$"""{"type":"assistant","isSidechain":false,"sessionId":"claude-native","timestamp":"2026-09-27T18:04:31Z","isApiErrorMessage":true,"error":"{{{error}}}","message":{"role":"assistant","content":[{"type":"text","text":{{{ClaudeSessionLog.Text(message)}}}}]}}""",
+                """{"type":"system","subtype":"turn_duration","sessionId":"claude-native"}""");
+            await Bounded.Until(() => f.Store.GetJob(job.JobId)!.ReasonCode is not null, "reason code");
+            var record = f.Store.GetJob(job.JobId)!;
+            await stop.CancelAsync();
+            try { await run; }
+            catch (OperationCanceledException) { }
+            return (record.Status, record.ReasonCode, record.ResultText);
+        }
+    }
+
+    [Fact]
+    public async Task Missing_task_in_a_large_log_reports_the_log_size_and_is_not_sent_again()
+    {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        var comma = (System.Globalization.CultureInfo)System.Globalization.CultureInfo.InvariantCulture.Clone();
+        comma.NumberFormat.NumberDecimalSeparator = ",";
+        System.Globalization.CultureInfo.CurrentCulture = comma;
+        try
+        {
+            using var f = new JobFixture();
+            using var log = new ClaudeSessionLog();
+            var child = await FollowUpOnALargeLog(f, log);
+            var control = new FakeControl { Status = InteractiveAgentStatus.Working };
+            var backend = new HerdrInteractiveBackend(control, log.Reader, InteractiveAgentKind.Claude, Path.GetTempPath(),
+                startupTimeout: TimeSpan.FromMilliseconds(500));
+            using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+            await dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+
+            var view = f.Get().Execute(child.JobId).Job!;
+            var bytes = new FileInfo(log.Path).Length;
+            var mib = (bytes / 1048576.0).ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal((JobStatus.NeedsReconciliation, "interactive_delivery_not_confirmed"), (view.Status, view.ReasonCode));
+            Assert.Equal($"ATF found no record of the task in the agent's session log ({bytes} bytes, {mib} MiB). ATF does not send the task again.", view.Result);
+            Assert.Equal(1, control.Prompts);
+            Assert.Single(f.Store.GetRuns(child.JobId));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+    }
+
+    [Fact]
+    public async Task Codex_cyber_policy_stop_fails_the_job_with_provider_policy_block()
+    {
+        using var f = new JobFixture();
+        using var state = new TempStateDir();
+        var file = Path.Combine(state.Path, "native.jsonl");
+        var backend = new HerdrInteractiveBackend(new FakeControl { Status = InteractiveAgentStatus.Working },
+            new FixtureTranscriptReader(file), InteractiveAgentKind.Codex, state.Path);
+        var job = f.Submit("policy");
+        var claim = f.Store.BeginNextAttempt()!;
+        File.WriteAllLines(file,
+        [
+            """{"type":"session_meta","payload":{"id":"native-1","source":"cli"}}""",
+            $$$"""{"type":"event_msg","payload":{"type":"user_message","message":"atf-corr:{{{claim.Correlation}}}"}}""",
+            """{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"This request was blocked by the usage policy.","codex_error_info":"cyber_policy"}}}"""
+        ]);
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        await dispatcher.RunAttemptAsync(claim, TestContext.Current.CancellationToken);
+
+        var listed = Assert.Single(f.List().Execute(new ListJobsRequest()).Page!.Jobs);
+        var view = f.Get().Execute(job.JobId).Job!;
+        Assert.Equal((JobStatus.Failed, "provider_policy_block"), (listed.Status, listed.ReasonCode));
+        Assert.Equal((JobStatus.Failed, "provider_policy_block"), (view.Status, view.ReasonCode));
+        Assert.Equal("Codex: This request was blocked by the usage policy.", view.Result);
+    }
+
+    /// <summary>Opt-in live run: the operator supplies a scratch CODEX_HOME with a login in ATF_REAL_CODEX_HOME.</summary>
+    [Fact]
+    public async Task RealHerdr_CodexWithAnAvailableUpdateReceivesTheTask()
+    {
+        Assert.SkipUnless(Environment.GetEnvironmentVariable("ATF_REAL_HERDR") == "1", "set ATF_REAL_HERDR=1 for a live interactive Codex run");
+        var home = Environment.GetEnvironmentVariable("ATF_REAL_CODEX_HOME");
+        Assert.SkipUnless(home is { Length: > 0 }, "set ATF_REAL_CODEX_HOME to a scratch CODEX_HOME with a login");
+        var config = Path.Combine(home!, "config.toml");
+        File.WriteAllText(Path.Combine(home!, "version.json"), """{"latest_version":"99.0.0","last_checked_at":"2099-01-01T00:00:00Z"}""");
+        var before = File.Exists(config) ? File.ReadAllText(config) : "";
+        Assert.DoesNotContain("check_for_update_on_startup", before);
+        using var root = new TempStateDir();
+        var seed = Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
+            .ToDictionary(e => (string)e.Key, e => (string?)e.Value, StringComparer.Ordinal);
+        seed["CODEX_HOME"] = home;
+        var terminal = new HerdrTerminal(new HerdrTerminalOptions { Environment = seed, SessionPrefix = "atf-test-" });
+        var trace = new TracingControl(new HerdrAgentControl(terminal));
+        using var backend = new HerdrInteractiveBackend(trace, new InteractiveTranscriptReader(terminal.Env), InteractiveAgentKind.Codex, root.Path);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        var run = backend.Start(new BackendRequest("real-update", Guid.NewGuid().ToString("N"), "Reply exactly ATF_OK.", "") { WorkingDirectory = root.Path });
+        try
+        {
+            await run.DeliverAsync(deadline.Token);
+            var evidence = await Collect(run, deadline.Token);
+            Assert.Contains("ATF_OK", Assert.Single(evidence.OfType<BackendEvidence.Result>()).Output, StringComparison.Ordinal);
+            Assert.Equal(1, trace.Prompts);
+        }
+        finally
+        {
+            run.TerminateOwnedChild();
+            await run.DisposeAsync();
+        }
+        Assert.Equal(before, File.Exists(config) ? File.ReadAllText(config) : "");
     }
 
     sealed class FakeControl : IHerdrAgentControl

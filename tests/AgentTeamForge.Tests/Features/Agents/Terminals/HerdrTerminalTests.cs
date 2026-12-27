@@ -72,7 +72,7 @@ public class HerdrTerminalTests
         File.AppendAllLines(transcript, codex
             ? [$$$$"""{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"atf-corr:{{{{claim.Correlation}}}}"}],"internal_chat_message_metadata_passthrough":{"turn_id":"target"}}}""",
                 """{"type":"event_msg","payload":{"type":"task_started","turn_id":"target"}}"""]
-            : [$$$"""{"type":"user","sessionId":"claude-native","message":{"role":"user","content":"atf-corr:{{{claim.Correlation}}}"}}"""]);
+            : [$$$"""{"type":"user","sessionId":"claude-native","message":{"role":"user","content":"{{{AtfPrompt.Json("atf-corr:" + claim.Correlation)}}}"}}"""]);
         Assert.True(f.Store.RequestNativeInterrupt(child.JobId, false));
         var intent = f.Store.PendingNativeInterrupt(child.JobId)!;
         if (phase is "dispatching" or "sent")
@@ -288,7 +288,7 @@ public class HerdrTerminalTests
         File.WriteAllLines(transcript, codex
         ? ["""{"type":"session_meta","payload":{"id":"codex-native","source":"cli"}}"""] :
         [
-            """{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":"work atf-corr:""" + parentClaim.Correlation + "\"}}",
+            """{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":""" + "\"" + AtfPrompt.Json("atf-corr:" + parentClaim.Correlation) + "\"}}",
             .. parentTurn.Split('\n'),
         ]);
         return (backend, catalog, accept, f.Store.GetJob(parent.JobId)!, transcript);
@@ -359,7 +359,7 @@ public class HerdrTerminalTests
 
             File.AppendAllLines(transcript,
             [
-                """{"type":"user","isMeta":true,"isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":"Another Claude session sent a message:\nnext atf-corr:""" + claim.Correlation + "\"}}",
+                """{"type":"user","isMeta":true,"isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":"Another Claude session sent a message:\n""" + AtfPrompt.Json("atf-corr:" + claim.Correlation, "next") + "\"}}",
                 pendingStop
                     ? $$$"""{"type":"user","sessionId":"claude-native","timestamp":"{{{DateTimeOffset.UtcNow.ToString("O")}}}","message":{"role":"user","content":"[Request interrupted by user]"}}"""
                     : """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"answered"}]}}""",
@@ -393,7 +393,7 @@ public class HerdrTerminalTests
         // The native turn finished while the daemon was down.
         File.AppendAllLines(transcript,
         [
-            """{"type":"user","isMeta":true,"isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":"Another Claude session sent a message:\nnext atf-corr:""" + claim.Correlation + "\"}}",
+            """{"type":"user","isMeta":true,"isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":"Another Claude session sent a message:\n""" + AtfPrompt.Json("atf-corr:" + claim.Correlation, "next") + "\"}}",
             """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"answered"}]}}""",
         ]);
         RecoverRecords(f, state);
@@ -2437,7 +2437,7 @@ public class HerdrTerminalTests
             // Herdr's own wait timeout/stall may hide a delivered prompt: keep observing, then uncertain.
             // A CLI deadline is not proof either way: delivery is unconfirmed, never resent.
             Assert.DoesNotContain(evidence, e => e is BackendEvidence.Ack);
-            Assert.Equal(new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed"), evidence[^1]);
+            Assert.Equal(new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", IInteractiveTranscriptReader.NoSessionLog), evidence[^1]);
         }
         finally { Directory.Delete(state, recursive: true); }
     }

@@ -545,6 +545,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             var blocked = false;
             var backgroundWait = false;
             var backgroundExpiry = new InteractiveBackgroundWait(backgroundWaitLimit);
+            InteractiveTranscript? output = null;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -568,7 +569,8 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                     continue;
                 }
                 if (status != InteractiveAgentStatus.Gone) { goneSamples = 0; }
-                var output = transcripts.Read(launch, "atf-corr:" + request.Correlation, started);
+                output = null; // Release the last snapshot before the reader changes its state.
+                output = transcripts.Read(launch, "atf-corr:" + request.Correlation, started);
                 if (output?.BindingError is { } bindingError)
                 {
                     yield return new BackendEvidence.ProtocolError(bindingError);
@@ -582,11 +584,11 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                 }
                 if (output is not null && request.Output is { } log)
                 {
-                    for (var i = _loggedMessages; i < output.Progress.Count; i++)
+                    for (var i = Math.Max(_loggedMessages, output.DroppedMessages); i < output.ProgressCount; i++)
                     {
                         log("transcript", Encoding.UTF8.GetBytes(output.ProgressLine(i) + "\n"));
                     }
-                    _loggedMessages = output.Progress.Count;
+                    _loggedMessages = output.ProgressCount;
                 }
                 if (output?.SessionId is { } nativeId && nativeId != session)
                 {
@@ -612,10 +614,10 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                     }
                     else
                     {
-                        if (_observedApiError != apiError || _apiErrorProgressCount != output.Progress.Count)
+                        if (_observedApiError != apiError || _apiErrorProgressCount != output.ProgressCount)
                         {
                             _observedApiError = apiError;
-                            _apiErrorProgressCount = output.Progress.Count;
+                            _apiErrorProgressCount = output.ProgressCount;
                             _apiErrorSince = DateTimeOffset.UtcNow;
                         }
                         if (output.Completed || apiError.TurnEnded || DateTimeOffset.UtcNow - _apiErrorSince >= apiError.QuietWindow)
@@ -666,7 +668,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                     }
                     else if (DateTimeOffset.UtcNow >= confirmationDeadline)
                     {
-                        yield return new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed");
+                        yield return new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", transcripts.MissingDelivery(launch));
                         yield break;
                     }
                     await Task.Delay(250, cancellationToken);
@@ -700,8 +702,8 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                     yield return new BackendEvidence.ProtocolError("interactive_agent_exited");
                     yield break;
                 }
-                var progressed = output is not null && output.Progress.Count != seenMessages;
-                seenMessages = output?.Progress.Count ?? 0;
+                var progressed = output is not null && output.ProgressCount != seenMessages;
+                seenMessages = output?.ProgressCount ?? 0;
                 if (status is not (InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done) || progressed
                     || output is { PendingBackgroundTasks: true } || output?.ApiError?.Code == "agent_rate_limited")
                 {
@@ -848,6 +850,11 @@ internal interface IInteractiveTranscriptReader
     InteractiveTranscript? Read(InteractiveLaunch launch, string correlationMarker, DateTimeOffset started);
     string? FindPiSessionDirectory(string root, string sessionId);
 
+    const string NoSessionLog = "ATF found no record of the task and no session log for this agent. ATF does not send the task again.";
+
+    /// <summary>What ATF can say about a task whose delivery its log did not confirm.</summary>
+    string MissingDelivery(InteractiveLaunch launch) => NoSessionLog;
+
     /// <summary>The main transcript whose header names exactly this native session, in the launch's config root.</summary>
     NativeTranscriptBinding? Locate(InteractiveLaunch launch, string sessionId) => null;
 
@@ -878,9 +885,14 @@ internal sealed record InteractiveTranscript(string SessionId, string? Message, 
 
     public IReadOnlyList<string> Progress => Messages ?? [];
 
-    /// <summary>The log line for message i: JSON carrying the native timestamp when the record has one, else plain text.</summary>
+    /// <summary>The older messages that the reader no longer keeps; <see cref="Progress"/> starts after them.</summary>
+    public int DroppedMessages { get; init; }
+    public int ProgressCount => DroppedMessages + Progress.Count;
+
+    /// <summary>The log line for message i, counted from the first of the turn: JSON carrying the native timestamp when the record has one, else plain text.</summary>
     public string ProgressLine(int i)
     {
+        i -= DroppedMessages;
         if (Times is not { } times || i >= times.Count || times[i] is not { Length: > 0 } ts) { return Progress[i]; }
         using var stream = new MemoryStream();
         using (var writer = new System.Text.Json.Utf8JsonWriter(stream))
