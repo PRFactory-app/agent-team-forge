@@ -31,7 +31,7 @@ internal sealed class ClaudeApiErrorTranscript : IDisposable
         var at = timestamp is null ? "" : "\"timestamp\":\"" + timestamp + "\",";
         File.WriteAllLines(_file,
         [
-            $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":"atf-corr:{{{correlation}}}"}}""",
+            $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":"{{{AtfPrompt.Json("atf-corr:" + correlation)}}}"}}""",
             $$$"""{"type":"assistant","isSidechain":false,"sessionId":"claude-native","isApiErrorMessage":true,{{{at}}}"error":"{{{error}}}","message":{"role":"assistant","model":"<synthetic>",{{{stop}}}"content":[{"type":"text","text":"{{{message}}}"}]}}""",
             .. turnEnded ? ["""{"type":"system","subtype":"turn_duration","durationMs":1000,"isMeta":false,"sessionId":"claude-native"}"""] : Array.Empty<string>(),
         ]);

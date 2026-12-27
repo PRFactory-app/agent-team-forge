@@ -10,6 +10,13 @@ public static class JobStatus
     public const string NeedsReconciliation = "needs_reconciliation";
 }
 
+/// <summary>Reason codes that both the SQL and the Business layer name.</summary>
+public static class JobReasons
+{
+    /// <summary>The model provider refused the turn; another backend is needed, a retry is not useful.</summary>
+    public const string ProviderPolicyBlock = "provider_policy_block";
+}
+
 public sealed record NewJob(
     string Principal,
     string Team,

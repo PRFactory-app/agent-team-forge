@@ -15,6 +15,38 @@ public sealed class NativeClaudeDeliveryTests
         new(fixture.Store, JobFixture.Operator, fixture.Limits, fixture.TestProfile, fixture.Admission, catalog.Names);
 
     [Fact]
+    public async Task Native_follow_up_in_a_large_log_settles_as_completed()
+    {
+        using var fixture = new JobFixture();
+        using var log = new ClaudeSessionLog();
+        var catalog = Catalog(new ScriptedBackend(request =>
+        [
+            new BackendEvidence.Session(request.Correlation, ClaudeSessionLog.Session),
+            new BackendEvidence.Result(request.Correlation, "ready")
+        ]));
+        var parent = Accept(fixture, catalog).Execute(new SubmitJobRequest("parent", "work", null, false)
+        { Backend = BackendCatalog.Claude, TargetAgent = "largeagent" }).Job!;
+        using var dispatcher = new DispatchJob(fixture.Store, catalog, fixture.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+        var follow = new FollowUpJob(fixture.Store, JobFixture.Operator, Accept(fixture, catalog));
+        var child = follow.Execute(new FollowUpRequest(parent.JobId, "next", "next")).Job!;
+        var claim = fixture.Store.BeginNativeClaudeAttempt(parent.JobId, log.ConfigRoot, _ => true)!;
+        fixture.Store.RecordNativeClaudePost(child.JobId, claim.Correlation);
+        log.Append(ClaudeSessionLog.User("older task"), ClaudeSessionLog.Assistant("older answer"));
+        log.Fill();
+        log.Append(ClaudeSessionLog.User(AtfPrompt.Task("atf-corr:" + claim.Correlation, "next")),
+            ClaudeSessionLog.Assistant("its own answer"), """{"type":"system","subtype":"turn_duration","sessionId":"claude-native"}""");
+
+        dispatcher.ReconcileNativeClaude();
+
+        var record = fixture.Store.GetJob(child.JobId)!;
+        Assert.Equal((JobStatus.Completed, "its own answer"), (record.Status, record.ResultText));
+        Assert.DoesNotContain(fixture.Store.GetEvents(child.JobId), e => e.Kind == JobStatus.NeedsReconciliation);
+        var next = follow.Execute(new FollowUpRequest(parent.JobId, "after", "after")).Job!;
+        Assert.Equal(next.JobId, fixture.Store.BeginNativeClaudeAttempt(parent.JobId, log.ConfigRoot, _ => true)!.Job.JobId);
+    }
+
+    [Fact]
     public async Task Idle_child_claims_once_and_a_receipt_releases_the_fence()
     {
         using var fixture = new JobFixture();
@@ -102,7 +134,7 @@ public sealed class NativeClaudeDeliveryTests
         var dir = Directory.CreateDirectory(Path.Combine(claudeHome, "projects", "scratch"));
         File.WriteAllLines(Path.Combine(dir.FullName, "claude-bg.jsonl"),
         [
-            $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-bg","message":{"role":"user","content":"next atf-corr:{{{claim.Correlation}}}"}}""",
+            $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-bg","message":{"role":"user","content":"{{{AtfPrompt.Json("atf-corr:" + claim.Correlation, "next")}}}"}}""",
             """{"type":"assistant","isSidechain":false,"sessionId":"claude-bg","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"run_in_background":true}}]}}""",
             $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-bg","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-1","content":"Running in background"}]},"toolUseResult":{"backgroundTaskId":"{{{task}}}"}}""",
             """{"type":"assistant","isSidechain":false,"sessionId":"claude-bg","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"waiting"}]}}""",
@@ -174,7 +206,7 @@ public sealed class NativeClaudeDeliveryTests
         var dir = Directory.CreateDirectory(Path.Combine(state.Path, "projects", "scratch"));
         File.WriteAllLines(Path.Combine(dir.FullName, "claude-long.jsonl"),
         [
-            $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-long","message":{"role":"user","content":"next atf-corr:{{{claim.Correlation}}}"}}""",
+            $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-long","message":{"role":"user","content":"{{{AtfPrompt.Json("atf-corr:" + claim.Correlation, "next")}}}"}}""",
             $$$"""{"type":"assistant","isSidechain":false,"sessionId":"claude-long","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"{{{document}}}"}]}}""",
         ]);
         dispatcher.ReconcileNativeClaude();

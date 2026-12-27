@@ -249,10 +249,12 @@ public sealed class WtInteractiveBackend : IJobBackend, IInteractiveSessionStop,
                 yield break;
             }
 
+            InteractiveTranscript? output = null;
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var output = transcripts.Read(launch, "atf-corr:" + request.Correlation, started);
+                output = null; // Release the last snapshot before the reader changes its state.
+                output = transcripts.Read(launch, "atf-corr:" + request.Correlation, started);
                 if (output is not null && !acknowledged)
                 {
                     acknowledged = true;
@@ -260,11 +262,11 @@ public sealed class WtInteractiveBackend : IJobBackend, IInteractiveSessionStop,
                 }
                 if (output is not null && request.Output is { } log)
                 {
-                    for (var i = _loggedMessages; i < output.Progress.Count; i++)
+                    for (var i = Math.Max(_loggedMessages, output.DroppedMessages); i < output.ProgressCount; i++)
                     {
                         log("transcript", Encoding.UTF8.GetBytes(output.ProgressLine(i) + "\n"));
                     }
-                    _loggedMessages = output.Progress.Count;
+                    _loggedMessages = output.ProgressCount;
                 }
                 if (output?.SessionId is { } nativeId && nativeId != session)
                 {
@@ -290,10 +292,10 @@ public sealed class WtInteractiveBackend : IJobBackend, IInteractiveSessionStop,
                     }
                     else
                     {
-                        if (_observedApiError != apiError || _apiErrorProgressCount != output.Progress.Count)
+                        if (_observedApiError != apiError || _apiErrorProgressCount != output.ProgressCount)
                         {
                             _observedApiError = apiError;
-                            _apiErrorProgressCount = output.Progress.Count;
+                            _apiErrorProgressCount = output.ProgressCount;
                             _apiErrorSince = DateTimeOffset.UtcNow;
                         }
                         if (output.Completed || apiError.TurnEnded || DateTimeOffset.UtcNow - _apiErrorSince >= apiError.QuietWindow)
@@ -362,7 +364,7 @@ public sealed class WtInteractiveBackend : IJobBackend, IInteractiveSessionStop,
                     }
                     else if (DateTimeOffset.UtcNow >= confirmationDeadline)
                     {
-                        yield return new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed");
+                        yield return new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", transcripts.MissingDelivery(launch));
                         yield break;
                     }
                     await Task.Delay(250, cancellationToken);

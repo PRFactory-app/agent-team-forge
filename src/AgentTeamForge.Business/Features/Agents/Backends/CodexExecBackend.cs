@@ -57,6 +57,9 @@ public sealed class CodexExecBackend(string executable = "codex") : IJobBackend
         return new CodexRun(process, request.Correlation, Encoding.UTF8.GetBytes(request.Instruction), request.Output, request.ResumeSessionId is not null);
     }
 
+    /// <summary>The update dialog of a new Codex version would stop an unattended start.</summary>
+    internal const string NoUpdateCheck = "check_for_update_on_startup=false";
+
     internal static List<string> BuildArguments(BackendRequest request)
     {
         // `exec resume` has no -C; the working directory is the process cwd for both forms.
@@ -80,7 +83,7 @@ public sealed class CodexExecBackend(string executable = "codex") : IJobBackend
             }
         }
 
-        args.AddRange(["-c", OrphanedBackendProcess.CodexShellMarker(request.Correlation)]);
+        args.AddRange(["-c", OrphanedBackendProcess.CodexShellMarker(request.Correlation), "-c", NoUpdateCheck]);
         if (request.ResumeSessionId is { } id)
         {
             args.Add(id);
