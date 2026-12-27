@@ -138,7 +138,7 @@ internal sealed class NativeInterruptFixture : IDisposable
             ? [$$$"""{"type":"session_meta","payload":{"id":"{{{Session}}}","source":"cli"}}""",
                 $$$"""{"type":"response_item","timestamp":"{{{timestamp}}}","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"atf-corr:{{{Correlation}}}"}],"internal_chat_message_metadata_passthrough":{"turn_id":"target-turn"} } }""",
                 started ? """{"type":"event_msg","payload":{"type":"task_started","turn_id":"target-turn"}}""" : "{}"]
-            : [$$$"""{"type":"user","isSidechain":false,"sessionId":"{{{Session}}}","timestamp":"{{{timestamp}}}","message":{"role":"user","content":"atf-corr:{{{Correlation}}}"}}"""]);
+            : [$$$"""{"type":"user","isSidechain":false,"sessionId":"{{{Session}}}","timestamp":"{{{timestamp}}}","message":{"role":"user","content":"{{{AtfPrompt.Json("atf-corr:" + Correlation)}}}"}}"""]);
     }
 
     public void Confirm(string? timestamp = null, string turn = "target-turn") => File.AppendAllLines(Transcript,
@@ -194,7 +194,7 @@ internal sealed class NativeInterruptFixture : IDisposable
                     ? [$$$"""{"type":"session_meta","payload":{"id":"{{{session}}}","source":"cli"}}""",
                         $$$"""{"type":"event_msg","payload":{"type":"user_message","message":"{{{correlationMarker}}}"}}""",
                         """{"type":"event_msg","payload":{"type":"task_complete","error":{"message":"Selected model is at capacity","codex_error_info":"server_overloaded"}}}"""]
-                    : [$$$"""{"type":"user","isSidechain":false,"sessionId":"{{{session}}}","message":{"role":"user","content":"{{{correlationMarker}}}"}}""",
+                    : [$$$"""{"type":"user","isSidechain":false,"sessionId":"{{{session}}}","message":{"role":"user","content":"{{{AtfPrompt.Json(correlationMarker)}}}"}}""",
                         $$$"""{"type":"assistant","sessionId":"{{{session}}}","isApiErrorMessage":true,"message":{"role":"assistant","stop_reason":"stop_sequence","content":[{"type":"text","text":"API Error: Connection lost mid-response. The response above may be incomplete."}]}}""",
                         $$$"""{"type":"system","sessionId":"{{{session}}}","subtype":"turn_duration","durationMs":1000}"""]);
             }

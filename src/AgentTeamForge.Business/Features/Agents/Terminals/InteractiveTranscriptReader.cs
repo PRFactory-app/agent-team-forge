@@ -1,7 +1,10 @@
 using AgentTeamForge.Business.Features.Jobs;
 using System.Collections.Concurrent;
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Files;
 using AgentTeamForge.Business.Features.Agents.Backends;
 
@@ -13,13 +16,12 @@ namespace AgentTeamForge.Business.Features.Agents.Terminals;
 /// the turn ends at the next native user/turn boundary, so later human input never alters it.
 /// </summary>
 /// <param name="environment">The environment the agent was launched with (config roots).</param>
-internal sealed class InteractiveTranscriptReader(Func<string, string?> environment) : IInteractiveTranscriptReader
+internal sealed partial class InteractiveTranscriptReader(Func<string, string?> environment) : IInteractiveTranscriptReader
 {
     public InteractiveTranscriptReader() : this(Environment.GetEnvironmentVariable) { }
 
     readonly string _codexHome = CodexPaths.Home(environment, Environment.CurrentDirectory);
 
-    const int MaxTranscriptBytes = 32 * 1024 * 1024;
     const int MaxResultChars = 1024 * 1024; // As the headless backends; DispatchJob keeps less for ordinary jobs.
     const int MaxErrorChars = 32 * 1024;
 
@@ -58,21 +60,35 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
         if (LocateSession(home, sessionId, InteractiveAgentKind.Claude, usage: false) is not { } path) { return null; }
         try
         {
-            if (new FileInfo(path).Length > MaxTranscriptBytes) { return null; }
-            var enqueued = false;
-            foreach (var line in LiveFiles.ReadLines(path))
+            var log = TranscriptLog.For(path);
+            lock (log.Gate)
             {
-                using var json = JsonDocument.Parse(line);
-                var root = json.RootElement;
-                if (Str(root, "type") != "queue-operation" || Str(root, "sessionId") != sessionId) { continue; }
-                if (Str(root, "operation") == "enqueue"
-                    && Str(root, "content")?.Contains("atf-corr:" + correlation, StringComparison.Ordinal) == true) { enqueued = true; }
-                else if (enqueued && Str(root, "operation") == "dequeue") { return "native_delivery_dequeued"; }
+                var queue = log.Queue(path, correlation);
+                if (!queue.Dequeued)
+                {
+                    queue.Cursor.Read(path, line =>
+                    {
+                        if (line.Span.IndexOf("queue-operation"u8) < 0) { return true; }
+                        try
+                        {
+                            using var json = TranscriptJson.Parse(line, out _);
+                            if (json is null) { return true; }
+                            var root = json.RootElement;
+                            if (Str(root, "type") != "queue-operation" || Str(root, "sessionId") != sessionId) { return true; }
+                            if (Str(root, "operation") == "enqueue"
+                                && Str(root, "content")?.Contains("atf-corr:" + correlation, StringComparison.Ordinal) == true) { queue.Enqueued = true; }
+                            else if (queue.Enqueued && Str(root, "operation") == "dequeue") { queue.Dequeued = true; }
+                        }
+                        catch (Exception e) when (e is JsonException or InvalidOperationException) { }
+                        return !queue.Dequeued;
+                    });
+                }
+                return queue.Dequeued ? "native_delivery_dequeued" : queue.Enqueued ? "native_delivery_enqueued" : null;
             }
-            return enqueued ? "native_delivery_enqueued" : null;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { return null; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
     }
+
     public IReadOnlySet<string>? LiveSessions(InteractiveLaunch launch, int shellPid) =>
         LiveNativeSessions.Read(launch.Kind, shellPid,
             launch.Kind == InteractiveAgentKind.Claude ? ClaudeConfigRoot.Resolve(environment, Path.GetFullPath(launch.WorkingDirectory)) : null);
@@ -82,16 +98,38 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
         if (launch.NativeTranscript is not { } bound) { return null; }
         try
         {
-            if (new FileInfo(bound.Path).Length > MaxTranscriptBytes || HeaderId(bound.Path, launch.Kind) != bound.SessionId) { return null; }
-            // One read: the newest ATF turn is the one whose marker appears last; Parse then shows what followed it.
-            var lines = LiveFiles.ReadLines(bound.Path).ToList();
-            for (var i = lines.Count - 1; i >= 0; i--)
+            if (HeaderId(bound.Path, launch.Kind) != bound.SessionId) { return null; }
+            // The newest ATF turn is the one whose marker appears last; its read then shows what followed it.
+            string? latest = null;
+            lock (TranscriptLog.For(bound.Path).Gate)
             {
-                if (LastMarker(lines[i], correlations) is { } marker) { return Parse(bound.Path, launch.Kind, marker, lines); }
+                new JsonLineCursor().Read(bound.Path, line =>
+                {
+                    if (line.Span.IndexOf("atf-corr:"u8) >= 0) { latest = LastMarker(Encoding.UTF8.GetString(line.Span), correlations) ?? latest; }
+                    return true;
+                });
             }
-            return null;
+            return latest is null ? null : Parse(bound.Path, launch.Kind, latest);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    public string MissingDelivery(InteractiveLaunch launch)
+    {
+        try
+        {
+            var path = launch.NativeTranscript?.Path ?? (launch.ResumeSessionId is { } id
+                ? Locate(launch, id)?.Path ?? (launch.Kind == InteractiveAgentKind.Pi ? Files(launch).FirstOrDefault(p => HeaderId(p, launch.Kind) == id) : null)
+                : null);
+            if (path is not null)
+            {
+                var bytes = new FileInfo(path).Length;
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"ATF found no record of the task in the agent's session log ({bytes} bytes, {bytes / 1048576.0:F1} MiB). ATF does not send the task again.");
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return IInteractiveTranscriptReader.NoSessionLog;
     }
 
     static string? LastMarker(string line, IReadOnlyCollection<string> correlations)
@@ -161,34 +199,50 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
         {
             // Codex/Pi carry ancestry in their header; Claude records it on every chain record
             // (system/attachment/message), which can follow a long preamble of metadata lines.
-            var lines = LiveFiles.ReadLines(path);
-            if (usage) { lines = lines.Take(kind == InteractiveAgentKind.Claude ? 50 : 10); }
-            foreach (var line in kind == InteractiveAgentKind.Claude ? lines : lines.Take(10))
+            var limit = kind != InteractiveAgentKind.Claude ? 10 : usage ? 50 : int.MaxValue;
+            var seen = 0;
+            bool? parent = null;
+            ReadHead(path, root =>
             {
-                using var json = JsonDocument.Parse(line);
-                var root = json.RootElement;
                 if (kind == InteractiveAgentKind.Codex && Str(root, "type") == "session_meta"
                     && root.TryGetProperty("payload", out var meta))
                 {
-                    if (Str(meta, "source") is { } sourceKind && (usage || sourceKind == "cli")) { return true; }
-                    if (meta.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object
-                        && source.TryGetProperty("subagent", out _)) { return false; }
-                    return null;
+                    if (Str(meta, "source") is { } sourceKind && (usage || sourceKind == "cli")) { parent = true; }
+                    else if (meta.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object
+                        && source.TryGetProperty("subagent", out _)) { parent = false; }
+                    return false;
                 }
                 if (kind == InteractiveAgentKind.Claude && root.TryGetProperty("isSidechain", out var sidechain)
                     && sidechain.ValueKind is JsonValueKind.True or JsonValueKind.False)
                 {
-                    return !sidechain.GetBoolean();
+                    parent = !sidechain.GetBoolean();
+                    return false;
                 }
                 if (kind == InteractiveAgentKind.Pi && Str(root, "type") == "session")
                 {
-                    return Str(root, "parentSession") is null;
+                    parent = Str(root, "parentSession") is null;
+                    return false;
                 }
-            }
+                return ++seen < limit;
+            });
+            return parent;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { WarnUnreadable(path, e); }
-        catch (JsonException) { }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { }
         return null;
+    }
+
+    /// <summary>Gives the first records of a log to <paramref name="record"/> until it returns false.</summary>
+    static void ReadHead(string path, Func<JsonElement, bool> record)
+    {
+        lock (TranscriptLog.For(path).Gate)
+        {
+            new JsonLineCursor().Read(path, line =>
+            {
+                using var json = TranscriptJson.Parse(line, out _);
+                return json is null || record(json.RootElement);
+            });
+        }
     }
 
     public string? FindPiSessionDirectory(string root, string sessionId)
@@ -267,26 +321,31 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
     {
         try
         {
-            foreach (var line in LiveFiles.ReadLines(path).Take(10))
+            string? header = null;
+            var seen = 0;
+            ReadHead(path, root =>
             {
-                using var json = JsonDocument.Parse(line);
-                var root = json.RootElement;
                 if (kind == InteractiveAgentKind.Pi && Str(root, "type") == "session")
                 {
-                    return Str(root, "id");
+                    header = Str(root, "id");
+                    return false;
                 }
                 if (kind == InteractiveAgentKind.Codex && Str(root, "type") == "session_meta" && root.TryGetProperty("payload", out var payload))
                 {
-                    return Str(payload, "id");
+                    header = Str(payload, "id");
+                    return false;
                 }
                 if (kind == InteractiveAgentKind.Claude && Str(root, "sessionId") is { } id)
                 {
-                    return id;
+                    header = id;
+                    return false;
                 }
-            }
+                return ++seen < 10;
+            });
+            return header;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { WarnUnreadable(path, e); }
-        catch (JsonException) { }
+        catch (Exception e) when (e is JsonException or InvalidOperationException) { }
         return null;
     }
 
@@ -304,238 +363,58 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
         Console.Error.WriteLine($"[atf-daemon] transcript unreadable: {path}: {e.GetType().Name}: {e.Message}");
     }
 
-    static InteractiveTranscript? Parse(string path, InteractiveAgentKind kind, string marker, IReadOnlyList<string>? lines = null)
+    static InteractiveTranscript? Parse(string path, InteractiveAgentKind kind, string marker)
     {
         try
         {
-            if (new FileInfo(path).Length > MaxTranscriptBytes)
-            {
-                return null;
-            }
-            var id = HeaderId(path, kind);
-            if (id is null)
-            {
-                return null;
-            }
-            DateTimeOffset? lastActivity = null;
-            string? nativeTurn = null;
-            var markerSeen = false;
-            var completed = false;
-            var ended = false;
-            var incomplete = false;
-            var interrupted = false;
-            var unqualifiedAbort = false;
-            DateTimeOffset? interruptedAt = null;
-            var taskStarted = false;
-            string? latestStartedTurn = null;
-            var followingInput = false;
-            var messageIds = new HashSet<string>();
-            var recordIds = new HashSet<string>();
-            var nativeEndMatched = false;
-            string? nativeEndMessage = null;
-            InteractiveApiError? nativeEndError = null;
-            string? assistantLast = null;
-            string? last = null;
-            InteractiveApiError? apiError = null;
-            DateTimeOffset? rateLimitReset = null;
-            var progress = new List<string>();
-            var times = new List<string?>();
-            var backgroundTools = new HashSet<string>();
-            var backgroundTasks = new HashSet<string>();
-            var knownTasks = new HashSet<string>();
-            var endedOnBackground = false;
-            foreach (var line in lines ?? LiveFiles.ReadLines(path))
-            {
-                JsonDocument json;
-                try { json = JsonDocument.Parse(line); }
-                catch (JsonException)
-                {
-                    // Unreadable (e.g. partially flushed): it could be the next turn's boundary,
-                    // so nothing after it is attributed to this turn.
-                    if (markerSeen)
-                    {
-                        incomplete = true;
-                        break;
-                    }
-                    continue;
-                }
-                using (json)
-                {
-                    var root = json.RootElement;
-                    if (kind == InteractiveAgentKind.Claude && Str(root, "sessionId") is { } recordSession && recordSession != id) { continue; }
-                    var userText = UserText(root, kind) ?? (kind == InteractiveAgentKind.Claude ? ClaudeInboxText(root) : null);
-                    if (interrupted)
-                    {
-                        if (kind == InteractiveAgentKind.Claude && Str(root, "type") == "queue-operation" && Str(root, "operation") == "dequeue")
-                        { followingInput = true; break; }
-                        if (userText is not null && !(kind == InteractiveAgentKind.Claude
-                            && TaskNotification(userText, backgroundTasks, knownTasks, out _))) { followingInput = true; break; }
-                        if (kind == InteractiveAgentKind.Codex && EventType(root) == "task_started"
-                            && root.TryGetProperty("payload", out var afterStart) && Str(afterStart, "turn_id") != nativeTurn)
-                        { followingInput = true; break; }
-                        continue;
-                    }
-                    if (!markerSeen)
-                    {
-                        if (kind == InteractiveAgentKind.Codex && EventType(root) == "task_started"
-                            && root.TryGetProperty("payload", out var beforeStart)) { latestStartedTurn = Str(beforeStart, "turn_id"); }
-                        // Bind only on a native user record; echoes and metadata never bind.
-                        markerSeen = userText?.Contains(marker, StringComparison.Ordinal) == true;
-                        if (markerSeen && root.TryGetProperty("payload", out var input)
-                            && input.TryGetProperty("internal_chat_message_metadata_passthrough", out var metadata))
-                        {
-                            nativeTurn = Str(metadata, "turn_id");
-                            taskStarted = nativeTurn is not null && nativeTurn == latestStartedTurn;
-                        }
-                        if (markerSeen && DateTimeOffset.TryParse(Str(root, "timestamp"), out var inputAt)) { lastActivity = inputAt; }
-                        if (markerSeen && Str(root, "uuid") is { } inputUuid) { recordIds.Add(inputUuid); }
-                        continue;
-                    }
-                    if (DateTimeOffset.TryParse(Str(root, "timestamp"), out var activityAt)) { lastActivity = activityAt; }
-                    if (kind == InteractiveAgentKind.Claude && Str(root, "type") == "user"
-                        && root.TryGetProperty("message", out var notificationMessage)
-                        && notificationMessage.TryGetProperty("content", out var notificationContent)
-                        && notificationContent.ValueKind == JsonValueKind.String
-                        && TaskNotification(notificationContent.GetString()!, backgroundTasks, knownTasks, out var wasPending))
-                    {
-                        // The notification starts a continuation, not a human turn. Its
-                        // own final assistant record must arrive before completion.
-                        if (wasPending) { completed = false; endedOnBackground = false; }
-                        if (wasPending) { apiError = null; }
-                        continue;
-                    }
-                    // Claude folds a notification that arrives mid-turn into the running turn as a
-                    // queued_command attachment instead of a user record.
-                    if (kind == InteractiveAgentKind.Claude && QueuedCommand(root) is { } queued
-                        && TaskNotification(queued, backgroundTasks, knownTasks, out var drainedPending))
-                    {
-                        if (drainedPending) { completed = false; apiError = null; endedOnBackground = false; }
-                        continue;
-                    }
-                    if (userText is not null)
-                    {
-                        // Codex records the same input as both response_item and event_msg.
-                        if (kind == InteractiveAgentKind.Codex && userText.Contains(marker, StringComparison.Ordinal))
-                        {
-                            continue;
-                        }
-                        if (kind == InteractiveAgentKind.Claude && ClaudeInterruptSentinel(root)
-                            && (Str(root, "interruptedMessageId") is not { } interruptedId || messageIds.Contains(interruptedId))
-                            && (Str(root, "parentUuid") is not { } parentUuid || recordIds.Contains(parentUuid)))
-                        {
-                            interrupted = true;
-                            if (DateTimeOffset.TryParse(Str(root, "timestamp"), out var at)) { interruptedAt = at; }
-                            continue;
-                        }
-                        ended = true;
-                        break; // Next native user input: a new turn.
-                    }
-                    if (kind == InteractiveAgentKind.Codex && EventType(root) == "task_started"
-                        && root.TryGetProperty("payload", out var taskStart) && Str(taskStart, "turn_id") is { } taskId)
-                    {
-                        nativeTurn ??= taskId;
-                        taskStarted = taskId == nativeTurn;
-                    }
-                    // Some Codex versions write task_started after input without input turn metadata.
-                    // A start record alone proves a different turn only when both IDs are known.
-                    if (kind == InteractiveAgentKind.Codex && EventType(root) == "task_started"
-                        && nativeTurn is not null && root.TryGetProperty("payload", out var start)
-                        && Str(start, "turn_id") is { } startedTurn && startedTurn != nativeTurn)
-                    {
-                        ended = true;
-                        break;
-                    }
-                    if (kind == InteractiveAgentKind.Claude)
-                    {
-                        if (Str(root, "uuid") is { } uuid) { recordIds.Add(uuid); }
-                        if (Str(root, "type") == "assistant" && root.TryGetProperty("message", out var assistant)
-                            && Str(assistant, "id") is { } messageId) { messageIds.Add(messageId); }
-                        if (Str(root, "type") == "rate_limit_event"
-                            && root.TryGetProperty("rate_limit_info", out var limit)
-                            && limit.ValueKind == JsonValueKind.Object
-                            && Str(limit, "status") == "rejected"
-                            && limit.TryGetProperty("resetsAt", out var resetsAt)
-                            && resetsAt.ValueKind == JsonValueKind.Number
-                            && resetsAt.TryGetInt64(out var epoch))
-                        {
-                            try { rateLimitReset = DateTimeOffset.FromUnixTimeSeconds(epoch); }
-                            catch (ArgumentOutOfRangeException) { }
-                        }
-                        TrackBackgroundTasks(root, backgroundTools, backgroundTasks, knownTasks);
-                        if (Str(root, "type") == "assistant")
-                        {
-                            var turnEnded = CompletedTurn(root, kind);
-                            completed = turnEnded && backgroundTools.Count == 0 && backgroundTasks.Count == 0;
-                            endedOnBackground = turnEnded && !completed;
-                            apiError = ApiError(root, rateLimitReset);
-                        }
-                        else if (Str(root, "type") == "system" && Str(root, "subtype") == "turn_duration")
-                        {
-                            if (apiError is not null) { apiError = apiError with { TurnEnded = true }; }
-                            completed = backgroundTools.Count == 0 && backgroundTasks.Count == 0;
-                        }
-                    }
-                    else
-                    {
-                        var matchesTurn = nativeTurn is null || !root.TryGetProperty("payload", out var completion)
-                            || Str(completion, "turn_id") is null || Str(completion, "turn_id") == nativeTurn;
-                        completed |= matchesTurn && CompletedTurn(root, kind);
-                        if (kind == InteractiveAgentKind.Codex && EventType(root) == "task_complete"
-                            && nativeTurn is not null && root.TryGetProperty("payload", out var nativeEnd)
-                            && Str(nativeEnd, "turn_id") == nativeTurn)
-                        {
-                            nativeEndMatched = true;
-                            nativeEndMessage = Str(nativeEnd, "last_agent_message") ?? assistantLast;
-                            nativeEndError = CodexLoginError(root) ?? CodexTurnError(root);
-                        }
-                        // Preserve ordinary abort diagnostics without ending the evidence scan.
-                        // Only a qualified target abort enters the post-interruption branch.
-                        unqualifiedAbort |= matchesTurn && EventType(root) == "turn_aborted";
-                        if (EventType(root) == "turn_aborted"
-                            && root.TryGetProperty("payload", out var abort) && Str(abort, "reason") == "interrupted"
-                            && nativeTurn is not null && Str(abort, "turn_id") == nativeTurn
-                            && DateTimeOffset.TryParse(Str(root, "timestamp"), out var at))
-                        {
-                            interrupted = true;
-                            interruptedAt = at;
-                            continue;
-                        }
-                        if (completed && last is null && kind == InteractiveAgentKind.Codex
-                            && root.TryGetProperty("payload", out var final)) { last = Str(final, "last_agent_message"); }
-                        if (matchesTurn && kind == InteractiveAgentKind.Codex && (CodexLoginError(root) ?? CodexTurnError(root)) is { } turnError) { apiError = turnError; }
-                    }
-                    if (AssistantText(root, kind) is { } text)
-                    {
-                        last = text;
-                        assistantLast = text;
-                        progress.Add(text);
-                        times.Add(Str(root, "timestamp"));
-                    }
-                }
-            }
-            var pending = !ended && (backgroundTools.Count > 0 || backgroundTasks.Count > 0);
-            if (!markerSeen) { return null; }
-            return new(id, Capped(last), progress, completed, pending,
-                ApiError: backgroundTools.Count == 0 && backgroundTasks.Count == 0 ? apiError : null, Times: times, Superseded: ended, Incomplete: incomplete)
-            {
-                WaitingOnBackground = pending && endedOnBackground,
-                BackgroundTasks = backgroundTasks,
-                LastActivityAt = lastActivity,
-                Interrupted = interrupted || unqualifiedAbort,
-                InterruptedAt = interruptedAt,
-                NativeTurnId = nativeTurn,
-                NativeTaskStarted = taskStarted,
-                FollowingInput = followingInput,
-                NativeEndMatched = nativeEndMatched,
-                NativeEndMessage = Capped(nativeEndMessage),
-                NativeEndError = nativeEndError
-            };
+            return HeaderId(path, kind) is { } id ? TranscriptLog.For(path).Read(path, id, kind, marker) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             WarnUnreadable(path, e);
             return null;
         }
+    }
+
+    /// <summary>
+    /// True when the last ATF trailer of the text is this marker's, in a place where ATF or Claude puts it.
+    /// A trailer that a person or a task only quotes has other text around it.
+    /// </summary>
+    static bool OwnsTrailer(string text, string marker, bool inbox)
+    {
+        if (text.Contains("\r\n", StringComparison.Ordinal)) { text = text.Replace("\r\n", "\n"); }
+        var start = text.LastIndexOf(InteractiveStartup.TrailerStart, StringComparison.Ordinal);
+        if (start < 0) { return false; }
+        var trailer = InteractiveStartup.TrailerStart + marker + InteractiveStartup.TrailerEnd;
+        if (!text.AsSpan(start).StartsWith(trailer, StringComparison.Ordinal)) { return false; }
+        var before = text.AsSpan(0, start);
+        // The one-line prompt for a task that is too long for the command line has a space instead of an empty line.
+        if (!before.EndsWith("\n\n", StringComparison.Ordinal)
+            && !(before.StartsWith(InteractiveStartup.ShimSentence, StringComparison.Ordinal) && before[^1] == ' ' && !before.Contains('\n'))) { return false; }
+        var after = text.AsSpan(start + trailer.Length).Trim();
+        return after.IsEmpty
+            || after.SequenceEqual("</cross-session-message>")
+            || (after.StartsWith("</pasted_content", StringComparison.Ordinal) && after.IndexOf('>') == after.Length - 1)
+            || (inbox && after.StartsWith("This came from another Claude session", StringComparison.Ordinal));
+    }
+
+    /// <summary>A task that Claude took into its running turn: it records it as an attachment, not as a user record.</summary>
+    static bool IsQueuedTask(JsonElement root, string marker) =>
+        QueuedCommand(root) is { } prompt
+        && !Flag(root, "isSidechain")
+        && Str(root.GetProperty("attachment"), "commandMode") != "task-notification"
+        && !prompt.TrimStart().StartsWith("<task-notification>", StringComparison.Ordinal)
+        && OwnsTrailer(prompt, marker, inbox: false);
+
+    /// <summary>The text of the blocks of one type. A single block is not copied; long texts keep their end.</summary>
+    static string? JoinedText(JsonElement content, string type)
+    {
+        var parts = content.EnumerateArray().Where(item => Str(item, "type") == type)
+            .Select(item => Str(item, "text")).OfType<string>().ToList();
+        if (parts.Count < 2) { return parts.Count == 1 ? parts[0] : null; }
+        var first = parts.Count;
+        for (var length = 0; first > 0 && length < MaxResultChars;) { length += parts[--first].Length; }
+        return Capped(string.Concat(parts.Skip(first)));
     }
 
     static bool ClaudeInterruptSentinel(JsonElement root)
@@ -611,6 +490,16 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
             && payload.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object
             ? new("agent_api_error", Str(error, "message") is { } text && !string.IsNullOrWhiteSpace(text) ? "Codex: " + text : "",
                 TurnEnded: true) : null;
+
+    /// <summary>The final error of a Codex turn, if the record has one.</summary>
+    static InteractiveApiError? CodexEndError(JsonElement root) =>
+        CodexPolicyBlock(root) ?? CodexLoginError(root) ?? CodexTurnError(root);
+
+    /// <summary>Codex refused the turn on the provider's policy. Only the structured value says so, never the message.</summary>
+    static InteractiveApiError? CodexPolicyBlock(JsonElement root) =>
+        CodexTurnError(root) is { } error && root.GetProperty("payload").GetProperty("error").TryGetProperty("codex_error_info", out var info)
+            && info.ValueKind == JsonValueKind.String && info.ValueEquals("cyber_policy")
+            ? error with { Code = JobReasons.ProviderPolicyBlock } : null;
 
     static int? HttpStatus(JsonElement info)
     {
@@ -748,13 +637,7 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
         {
             return null;
         }
-        var wanted = kind == InteractiveAgentKind.Codex ? "output_text" : "text";
-        var parts = content.EnumerateArray()
-            .Where(item => Str(item, "type") == wanted)
-            .Select(item => Str(item, "text"))
-            .Where(text => text is not null);
-        var joined = string.Concat(parts);
-        return joined.Length > 0 ? joined : null;
+        return JoinedText(content, kind == InteractiveAgentKind.Codex ? "output_text" : "text") is { Length: > 0 } joined ? joined : null;
     }
 
     /// <summary>The text of a native user-input record, or null for any other record.</summary>
@@ -805,13 +688,12 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
         }
         // Image-only (or otherwise text-less) input is still a user turn boundary.
         var wanted = kind == InteractiveAgentKind.Codex ? "input_text" : "text";
-        var text = string.Concat(content.EnumerateArray().Where(item => Str(item, "type") == wanted).Select(item => Str(item, "text")));
+        var text = JoinedText(content, wanted) ?? "";
         // Codex injects context (e.g. a mid-turn date change) as user-role items; that is not user input.
-        if (kind == InteractiveAgentKind.Codex && (text.TrimStart().StartsWith("<environment_context>", StringComparison.Ordinal) || NotUserKinds(message)))
-        {
-            return null;
-        }
-        return text;
+        if (kind != InteractiveAgentKind.Codex) { return text; }
+        // The first block starts the input; a long input is cut at its start, so the joined text may not have it.
+        var head = content.EnumerateArray().Where(item => Str(item, "type") == wanted).Select(item => Str(item, "text")).FirstOrDefault() ?? "";
+        return head.TrimStart().StartsWith("<environment_context>", StringComparison.Ordinal) || NotUserKinds(message) ? null : text;
     }
 
     static bool NotUserKinds(JsonElement message) =>
@@ -857,7 +739,9 @@ internal sealed class InteractiveTranscriptReader(Func<string, string?> environm
 
     static string? QueuedCommand(JsonElement root) =>
         Str(root, "type") == "attachment" && root.TryGetProperty("attachment", out var attachment)
-            && Str(attachment, "type") == "queued_command" ? Str(attachment, "prompt") : null;
+            && Str(attachment, "type") == "queued_command" && attachment.TryGetProperty("prompt", out var prompt)
+            ? prompt.ValueKind == JsonValueKind.Array ? JoinedText(prompt, "text") : Str(attachment, "prompt")
+            : null;
 
     static bool Flag(JsonElement element, string name) =>
         element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.True;

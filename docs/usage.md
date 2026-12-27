@@ -415,6 +415,18 @@ A headless Codex turn that Codex reports as failed ends as `failed`, with
 Codex's message if it gave one: `codex_turn_failed` for a failed turn, or
 `codex_error` for an error without a completed turn.
 
+An interactive Codex turn that the provider refused on its usage policy
+(`codex_error_info` `cyber_policy`) fails with `provider_policy_block`; the job's
+details have Codex's message, and the wake notice counts such jobs. Select a
+different backend for the work. Do not retry: ATF does not retry such a job
+itself, and the account stays usable for other jobs. A headless Codex policy
+stop still shows `codex_turn_failed` or `codex_error`.
+
+Codex agents that ATF starts do not check for updates
+(`check_for_update_on_startup=false`), because the update dialog stops an
+unattended start. Update Codex yourself. ATF does not change your Codex
+configuration file.
+
 A headless agent whose CLI reports that it is signed out (Claude, Codex, Pi,
 Droid, Cursor or Antigravity) fails with `agent_login_required`; the job's details and
 latest activity name the command that logs it in. Interactive agents report it

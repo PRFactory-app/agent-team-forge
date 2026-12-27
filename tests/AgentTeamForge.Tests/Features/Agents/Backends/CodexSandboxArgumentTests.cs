@@ -19,6 +19,39 @@ public sealed class CodexSandboxArgumentTests : IDisposable
         return path;
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Every_codex_start_turns_the_update_check_off(bool sandboxed, bool resume)
+    {
+        const string option = "check_for_update_on_startup=false";
+        var sandbox = sandboxed ? Sandbox : null;
+        var session = resume ? "thread-1" : null;
+        var launch = new InteractiveLaunch(InteractiveAgentKind.Codex, "atftest", _dir.Path, session, null, _dir.File("bootstrap")) { Sandbox = sandbox };
+        var headless = CodexExecBackend.BuildArguments(new BackendRequest("j", "c", "task", "model=gpt-x") { Sandbox = sandbox, ResumeSessionId = session });
+        // The macOS tab uses the Windows Terminal arguments.
+        var herdr = HerdrAgentControl.AgentArguments(launch).ToList();
+        var tab = WtTabControl.AgentArguments(launch, "task", windowsCommandLine: false).ToList();
+
+        foreach (var args in new[] { headless, herdr, tab })
+        {
+            var at = Assert.Single(Enumerable.Range(0, args.Count), i => args[i] == option);
+            Assert.Equal("-c", args[at - 1]);
+        }
+        if (!resume) { return; }
+        foreach (var args in new[] { herdr, tab })
+        {
+            var at = args.IndexOf("resume");
+            Assert.InRange(args.IndexOf(option), 0, at - 1);
+            Assert.Equal("thread-1", args[at + 1]);
+        }
+        Assert.Equal(["exec", "resume"], headless.Take(2));
+        Assert.InRange(headless.IndexOf(option), 2, headless.IndexOf("thread-1") - 1);
+        Assert.Equal(["thread-1", "-"], headless.TakeLast(2));
+    }
+
     [Fact]
     public void The_per_machine_opt_in_turns_codex_network_off()
     {

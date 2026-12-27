@@ -74,7 +74,7 @@ public sealed class ReviewTurnQueueTests
             ending
         ] :
         [
-            $$$"""{"type":"user","isSidechain":false,"sessionId":"review-thread","message":{"role":"user","content":"atf-corr:{{{claim.Correlation}}}"}}""",
+            $$$"""{"type":"user","isSidechain":false,"sessionId":"review-thread","message":{"role":"user","content":"{{{AtfPrompt.Json("atf-corr:" + claim.Correlation)}}}"}}""",
             ending
         ]);
         using var dispatcher = new DispatchJob(f.Store, catalog, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });

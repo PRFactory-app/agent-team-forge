@@ -528,8 +528,8 @@ internal sealed class WtTabControl : IWtTabControl
     internal static string ShimPrompt(InteractiveAgentKind kind, string path, string prompt = "")
     {
         if (kind == InteractiveAgentKind.Pi) { return "@" + path; }
-        var marker = prompt.LastIndexOf("[AgentTeamForge correlation id: ", StringComparison.Ordinal);
-        return "Read the complete task in this UTF-8 file and follow it: " + path + (marker < 0 ? "" : " " + prompt[marker..].TrimEnd());
+        var marker = prompt.LastIndexOf(InteractiveStartup.TrailerStart, StringComparison.Ordinal);
+        return InteractiveStartup.ShimSentence + path + (marker < 0 ? "" : " " + prompt[marker..].TrimEnd());
     }
 
     internal static IReadOnlyList<string> CodexHookArguments(string launcher)

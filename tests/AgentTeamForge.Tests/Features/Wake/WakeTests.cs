@@ -104,6 +104,59 @@ public sealed class WakeTests
         Assert.True(f.Store.Complete(new(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation), "done"));
     }
 
+    [Fact]
+    public async Task Policy_blocked_jobs_are_counted_in_the_notice_without_their_message()
+    {
+        using var f = new JobFixture();
+        var wake = new WakeStore(f.Database);
+        var first = wake.Register("codex:policy", "codex", "thread-1", "", "/tmp");
+        var second = wake.Register("codex:other", "codex", "thread-2", "", "/tmp");
+        string Fail(WakeRegistration target, string key, string code, string message)
+        {
+            Assert.Equal("accepted", f.Accept().Execute(new SubmitJobRequest(key, "work", null, false)
+            { WakeKey = target.Key, WakeGeneration = target.Generation }).Outcome);
+            var claim = f.Store.BeginNextAttempt()!;
+            Assert.True(f.Store.EndUnsuccessfully(new(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation),
+                JobStatus.Failed, code, message));
+            return claim.Job.JobId;
+        }
+        var blocked = new[]
+        {
+            Fail(first, "p1", "provider_policy_block", "Codex: secret policy text"),
+            Fail(first, "p2", "provider_policy_block", "Codex: secret policy text"),
+        };
+        Finish(f, first, "normal");
+        using (var connection = f.Database.OpenConnection())
+        using (var command = connection.CreateCommand())
+        {
+            // A second event row of one job, so the join repeats the job.
+            command.CommandText = "INSERT INTO events (job_id, kind, created_at) SELECT job_id, kind, created_at FROM events WHERE job_id=$job AND kind='failed'";
+            command.Parameters.AddWithValue("$job", blocked[0]);
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        Fail(second, "other", "agent_api_error", "Codex: mentions provider_policy_block");
+        var clock = DateTimeOffset.UtcNow;
+        var poster = new FakePoster();
+        var coordinator = new WakeCoordinator(wake, poster, _ => { }, clock: () => clock, coalesce: TimeSpan.Zero, claudeGone: _ => false);
+
+        await coordinator.TickAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("[AgentTeamForge wake] 3 job(s) finished or need attention. 2 job(s) stopped with provider_policy_block: select a different backend, do not retry. Call mcp__agentteamforge__list_jobs with unread=true, then get_job.",
+            poster.Attempts.Single(a => a.Target.Key == first.Key).Notice);
+        Assert.Equal("[AgentTeamForge wake] 1 job(s) finished or need attention. Call mcp__agentteamforge__list_jobs with unread=true, then get_job.",
+            poster.Attempts.Single(a => a.Target.Key == second.Key).Notice);
+
+        foreach (var id in blocked) { wake.MarkRead(id, JobStatus.Failed, first.Key, first.Generation); }
+        Finish(f, first, "later");
+        poster.Attempts.Clear();
+        clock += TimeSpan.FromMinutes(30);
+        await coordinator.TickAsync(TestContext.Current.CancellationToken);
+        clock += TimeSpan.FromMinutes(30);
+        await coordinator.TickAsync(TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain("provider_policy_block", poster.Attempts.First(a => a.Target.Key == first.Key).Notice, StringComparison.Ordinal);
+    }
+
     sealed class FakePoster(Func<WakeRegistration, string, bool>? send = null) : IWakePoster
     {
         public readonly List<(WakeRegistration Target, string Notice)> Attempts = [];

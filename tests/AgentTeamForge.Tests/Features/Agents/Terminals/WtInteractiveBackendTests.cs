@@ -184,7 +184,7 @@ public sealed class WtInteractiveBackendTests
             evidence.Add(item);
         }
 
-        Assert.Equal([new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed")], evidence);
+        Assert.Equal([new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", IInteractiveTranscriptReader.NoSessionLog)], evidence);
     }
 
     [Fact]

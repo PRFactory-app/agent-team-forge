@@ -29,7 +29,7 @@ public sealed class SessionTokenUsageTests : IDisposable
     [Fact]
     public void Large_first_Claude_chain_record_preserves_usage_and_native_receipt()
     {
-        var user = $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-session","message":{"role":"user","content":"{{{new string('x', 270_553)}}} atf-corr:large"}}""";
+        var user = $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-session","message":{"role":"user","content":"{{{AtfPrompt.Json("atf-corr:large", new string('x', 270_553))}}}"}}""";
         Transcript("claude", "claude-session", user + "\n" + Claude("one")
             + "{\"type\":\"assistant\",\"sessionId\":\"claude-session\",\"message\":{\"role\":\"assistant\",\"stop_reason\":\"end_turn\",\"content\":[{\"type\":\"text\",\"text\":\"DONE\"}]}}\n");
         Assert.Equal(19, reader.Read("claude", "claude-session", home)!.Total);

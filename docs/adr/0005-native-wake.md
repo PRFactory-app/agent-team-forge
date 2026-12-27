@@ -15,7 +15,9 @@ extension.
 - Native wake is the standard mechanism for supported hosts, not an opt-in.
 - The result or message is committed to SQLite first. The wake is a short
   notice ("N jobs finished; call `list_jobs`/`get_job`") that carries no result
-  content and no credentials.
+  content and no credentials. It can contain one fixed reason code,
+  `provider_policy_block`, with the number of these jobs, so that the lead
+  selects a different backend.
 - A successful wake is not acknowledgment. A job counts as read only when the
   registered lead reads it through the authenticated API.
 - Notices are coalesced (two seconds), re-sent for outstanding unread work

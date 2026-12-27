@@ -15,7 +15,7 @@ public sealed class InteractiveTranscriptReaderTests
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
         File.WriteAllLines(file,
         [
-            ClaudeUser(Marker),
+            ClaudeUser(AtfPrompt.Json(Marker)),
             $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-native","timestamp":"2026-10-24T08:00:00Z","message":{"role":"user","content":[{"type":"text","text":"{{{sentinel}}}"}]}}"""
         ]);
         var receipt = reader.Read(launch, Marker, DateTimeOffset.UtcNow.AddMinutes(-1));
@@ -33,7 +33,7 @@ public sealed class InteractiveTranscriptReaderTests
     {
         using var state = new TempStateDir();
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
-        File.WriteAllLines(file, [ClaudeUser(Marker),
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)),
             $$$"""{"type":"user","sessionId":"claude-native","message":{"role":"user","content":{{{content}}} } }"""]);
         Assert.False(reader.Read(launch, Marker, DateTimeOffset.UtcNow)!.Interrupted);
     }
@@ -45,7 +45,7 @@ public sealed class InteractiveTranscriptReaderTests
     {
         using var state = new TempStateDir();
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
-        File.WriteAllLines(file, [ClaudeUser(Marker),
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)),
             """{"type":"assistant","sessionId":"claude-native","uuid":"assistant-uuid","message":{"role":"assistant","id":"native-message","content":[]}}""",
             $$$"""{"type":"user","sessionId":"claude-native","parentUuid":"assistant-uuid","interruptedMessageId":"{{{(matching ? "native-message" : "foreign-message")}}}","message":{"role":"user","content":"[Request interrupted by user]"}}"""]);
         Assert.Equal(matching, reader.Read(launch, Marker, DateTimeOffset.UtcNow)!.Interrupted);
@@ -93,47 +93,47 @@ public sealed class InteractiveTranscriptReaderTests
 
     public static TheoryData<InteractiveAgentKind, string[], string?, bool> Turns => new()
     {
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker),
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)),
             """{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"run_in_background":true}}]}}""",
             ClaudeAssistant("waiting", "end_turn")], "waiting", false },
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeBackground,
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground,
             """{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"finished"}]},"toolUseResult":{"retrieval_status":"success","task":{"task_id":"task-1","status":"completed"}}}""",
             ClaudeAssistant("DONE", "end_turn")], "DONE", true },
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeBackground, ClaudeAssistant("waiting", "end_turn")], "waiting", false },
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeBackground,
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground, ClaudeAssistant("waiting", "end_turn")], "waiting", false },
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground,
             """{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"stopped"}]},"toolUseResult":{"message":"Successfully stopped task: task-1","task_id":"task-1","task_type":"local_bash"}}""",
             ClaudeAssistant("STOPPED", "end_turn")], "STOPPED", true },
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeBackground, ClaudeAssistant("waiting", "end_turn"), ClaudeNotification()], "waiting", false },
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeBackground, ClaudeAssistant("waiting", "end_turn"), ClaudeNotification(),
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground, ClaudeAssistant("waiting", "end_turn"), ClaudeNotification()], "waiting", false },
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground, ClaudeAssistant("waiting", "end_turn"), ClaudeNotification(),
             ClaudeAssistant("DONE", "end_turn"), ClaudeUser("human asks more"), ClaudeAssistant("human reply", "end_turn")], "DONE", true },
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeBackground, ClaudeAssistant("waiting", "end_turn"), ClaudeUser("human takes over"),
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground, ClaudeAssistant("waiting", "end_turn"), ClaudeUser("human takes over"),
             ClaudeNotification(), ClaudeAssistant("human reply", "end_turn")], "waiting", false },
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeBackground, ClaudeAssistant("waiting", "end_turn"), ClaudeNotification("foreign-task"),
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground, ClaudeAssistant("waiting", "end_turn"), ClaudeNotification("foreign-task"),
             ClaudeAssistant("human reply", "end_turn")], "waiting", false },
         // Mid-turn delivery: the notification arrives as a queued_command attachment.
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeBackground, ClaudeAssistant("checking", "tool_use"), ClaudeQueuedNotification(),
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground, ClaudeAssistant("checking", "tool_use"), ClaudeQueuedNotification(),
             ClaudeToolResult, ClaudeAssistant("DONE", "end_turn")], "DONE", true },
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeBackground, ClaudeQueuedNotification("foreign-task"),
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground, ClaudeQueuedNotification("foreign-task"),
             ClaudeAssistant("waiting", "end_turn")], "waiting", false },
         // Claude 2.1.283 async Agent launch: pending until its agent-ID task notification and the final reply.
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeAsyncAgent, ClaudeAssistant("still running", "end_turn")], "still running", false },
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeAsyncAgent, ClaudeAssistant("still running", "end_turn"), ClaudeNotification("agent-1"),
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAsyncAgent, ClaudeAssistant("still running", "end_turn")], "still running", false },
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAsyncAgent, ClaudeAssistant("still running", "end_turn"), ClaudeNotification("agent-1"),
             ClaudeAssistant("PARENT", "end_turn")], "PARENT", true },
         // Interim commentary alone never completes, even if the TUI goes idle.
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeAssistant("interim", "tool_use"), ClaudeToolResult], "interim", false },
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("interim", "tool_use"), ClaudeToolResult], "interim", false },
         // A thinking-only end_turn record precedes the final text; it is not completion yet.
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeAssistant("interim", "tool_use"), ClaudeThinkingEnd], "interim", false },
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("interim", "tool_use"), ClaudeThinkingEnd], "interim", false },
         // Later human input does not alter the completed machine result.
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeAssistant("interim", "tool_use"), ClaudeToolResult,
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("interim", "tool_use"), ClaudeToolResult,
             ClaudeAssistant("final", "end_turn"), ClaudeUser("human asks more"), ClaudeAssistant("human reply", "end_turn")], "final", true },
         // An interrupted turn is not completed by a later human turn's completion.
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeAssistant("interim", "tool_use"),
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("interim", "tool_use"),
             ClaudeUser("human takes over"), ClaudeAssistant("human reply", "end_turn")], "interim", false },
         // A malformed line may be the next turn's boundary: nothing after it is attributed.
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeAssistant("interim", "tool_use"), Partial,
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("interim", "tool_use"), Partial,
             ClaudeUser("human takes over"), ClaudeAssistant("human reply", "end_turn")], "interim", false },
         // Image-only human input is a boundary too.
-        { InteractiveAgentKind.Claude, [ClaudeUser(Marker), ClaudeAssistant("interim", "tool_use"), ClaudeToolResult,
+        { InteractiveAgentKind.Claude, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("interim", "tool_use"), ClaudeToolResult,
             """{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","data":"AA=="}}]}}""",
             ClaudeAssistant("human reply", "end_turn")], "interim", false },
         { InteractiveAgentKind.Pi, [PiHeader, PiUser(Marker), PiAssistant("interim", "toolUse"),
@@ -256,7 +256,7 @@ public sealed class InteractiveTranscriptReaderTests
     {
         using var state = new TempStateDir();
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
-        List<string> lines = [ClaudeUser(Marker), ClaudeBackground, ClaudeAssistant("checking", ended ? "end_turn" : "tool_use")];
+        List<string> lines = [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeBackground, ClaudeAssistant("checking", ended ? "end_turn" : "tool_use")];
         File.WriteAllLines(file, lines);
         Assert.Equal(ended, reader.Read(launch, Marker, DateTimeOffset.UtcNow)!.WaitingOnBackground);
 
@@ -276,7 +276,7 @@ public sealed class InteractiveTranscriptReaderTests
         const string blob = """{"type":"api-request-blob","sessionId":"claude-native","hash":"0b9f","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"run_in_background":true}}]}}""";
         using var state = new TempStateDir();
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
-        File.WriteAllLines(file, [ClaudeUser(Marker),
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)),
             """{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"run_in_background":true}}]}}""",
             ClaudeBackground, blob, ClaudeNotification(), blob, ClaudeAssistant("DONE", "end_turn")]);
         var transcript = reader.Read(launch, Marker, DateTimeOffset.UtcNow)!;
@@ -291,7 +291,7 @@ public sealed class InteractiveTranscriptReaderTests
         const string blob = """{"type":"api-request-blob","sessionId":"claude-native","hash":"0b9f","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"run_in_background":true}}]}}""";
         using var state = new TempStateDir();
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
-        File.WriteAllLines(file, [ClaudeUser(Marker),
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)),
             """{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tool-1","name":"Bash","input":{"run_in_background":true}}]}}""",
             ClaudeBackground, blob, ClaudeAssistant("waiting", "end_turn")]);
         var transcript = reader.Read(launch, Marker, DateTimeOffset.UtcNow)!;
@@ -305,7 +305,7 @@ public sealed class InteractiveTranscriptReaderTests
     {
         using var state = new TempStateDir();
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
-        File.WriteAllLines(file, [ClaudeUser(Marker), ClaudeApiError]);
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeApiError]);
         var error = reader.Read(launch, Marker, DateTimeOffset.UtcNow);
         Assert.Equal("agent_login_required", error?.ApiError?.Code);
         Assert.Contains("/login", error?.ApiError?.Message);
@@ -360,7 +360,7 @@ public sealed class InteractiveTranscriptReaderTests
         using var state = new TempStateDir();
         var (reader, launch, file) = Setup(state.Path, kind);
         File.WriteAllLines(file, kind == InteractiveAgentKind.Claude
-            ? [ClaudeUser(Marker), """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","isApiErrorMessage":true,"message":{"role":"assistant","content":[]}}"""]
+            ? [ClaudeUser(AtfPrompt.Json(Marker)), """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","isApiErrorMessage":true,"message":{"role":"assistant","content":[]}}"""]
             : [CodexMeta, CodexStarted, CodexUser(Marker), """{"type":"event_msg","payload":{"type":"task_complete","error":{}}}"""]);
 
         var error = reader.Read(launch, Marker, DateTimeOffset.UtcNow)?.ApiError;
@@ -381,7 +381,7 @@ public sealed class InteractiveTranscriptReaderTests
         // The cut of the raw text is between the two halves of the password.
         var after = new string('y', limit - end.Length - (url.Length - url.IndexOf("bbbb", StringComparison.Ordinal)) - 1);
         var text = new string('x', 100) + " " + url + " " + after + end;
-        File.WriteAllLines(file, [ClaudeUser(Marker),
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)),
             "{\"type\":\"assistant\",\"isSidechain\":false,\"sessionId\":\"claude-native\",\"isApiErrorMessage\":true,\"error\":\"server_error\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\""
                 + text + "\"}]}}"]);
 
@@ -410,7 +410,7 @@ public sealed class InteractiveTranscriptReaderTests
         using var state = new TempStateDir();
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
         // Real shape: Claude may continue on its own seconds after this record.
-        File.WriteAllLines(file, [ClaudeUser(Marker), ClaudeConnectionLost]);
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeConnectionLost]);
         var open = reader.Read(launch, Marker, DateTimeOffset.UtcNow)?.ApiError;
         Assert.Equal("agent_api_error", open?.Code);
         Assert.False(open?.TurnEnded);
@@ -430,8 +430,8 @@ public sealed class InteractiveTranscriptReaderTests
         File.WriteAllLines(Path.Combine(dir.FullName, "claude-native.jsonl"),
         [
             ClaudeUser("initial"), ClaudeAssistant("ready", "end_turn"),
-            ClaudeInbox("follow-up atf-corr:turn-1"), ClaudeAssistant("delivered", "end_turn"),
-            ClaudeInbox("later atf-corr:turn-2"), ClaudeAssistant("later", "end_turn")
+            ClaudeInbox(AtfPrompt.Json("atf-corr:turn-1", "follow-up")), ClaudeAssistant("delivered", "end_turn"),
+            ClaudeInbox(AtfPrompt.Json("atf-corr:turn-2", "later")), ClaudeAssistant("later", "end_turn")
         ]);
         var receipt = InteractiveTranscriptReader.ReadClaudeSession(Path.Combine(state.Path, "claude"), "claude-native", "turn-1");
         Assert.Equal("delivered", receipt?.Message);
@@ -444,7 +444,7 @@ public sealed class InteractiveTranscriptReaderTests
         using var state = new TempStateDir();
         var dir = Directory.CreateDirectory(Path.Combine(state.Path, "claude", "projects", "scratch"));
         var document = "# Research " + new string('x', 200_000);
-        File.WriteAllLines(Path.Combine(dir.FullName, "claude-native.jsonl"), [ClaudeUser("work " + Marker), ClaudeAssistant(document, "end_turn")]);
+        File.WriteAllLines(Path.Combine(dir.FullName, "claude-native.jsonl"), [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant(document, "end_turn")]);
         var turn = InteractiveTranscriptReader.ReadClaudeSession(Path.Combine(state.Path, "claude"), "claude-native", "turn-1");
         Assert.Equal(document, turn?.Message);
     }
@@ -455,10 +455,16 @@ public sealed class InteractiveTranscriptReaderTests
         using var state = new TempStateDir();
         var dir = Directory.CreateDirectory(Path.Combine(state.Path, "claude", "projects", "scratch"));
         File.WriteAllLines(Path.Combine(dir.FullName, "claude-native.jsonl"),
-            [ClaudeUser("work " + Marker), ClaudeAssistant("done", "end_turn"), Partial, ClaudeUser("later human turn")]);
+            [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("done", "end_turn"), Partial, ClaudeUser("later human turn")]);
         var turn = InteractiveTranscriptReader.ReadClaudeSession(Path.Combine(state.Path, "claude"), "claude-native", "turn-1");
         // Historical attribution is unchanged; only "nothing came after it" is unproven.
         Assert.Equal(("done", true, true, false), (turn?.Message, turn?.Completed, turn?.Incomplete, turn?.Superseded));
+
+        // Valid JSON with text that .NET cannot decode (a lone surrogate) is unreadable too.
+        File.WriteAllLines(Path.Combine(dir.FullName, "claude-native.jsonl"),
+            [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("done", "end_turn"), ClaudeUser(@"\ud800")]);
+        var bad = InteractiveTranscriptReader.ReadClaudeSession(Path.Combine(state.Path, "claude"), "claude-native", "turn-1");
+        Assert.Equal(("done", true, true, false), (bad?.Message, bad?.Completed, bad?.Incomplete, bad?.Superseded));
     }
 
     [Fact]
@@ -466,7 +472,7 @@ public sealed class InteractiveTranscriptReaderTests
     {
         using var state = new TempStateDir();
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
-        File.WriteAllLines(file, [ClaudeUser(Marker), ClaudeUsageLimit, ClaudeTurnDuration]);
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeUsageLimit, ClaudeTurnDuration]);
 
         var error = reader.Read(launch, Marker, DateTimeOffset.UtcNow)?.ApiError;
 
@@ -487,12 +493,235 @@ public sealed class InteractiveTranscriptReaderTests
         var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
         var limit = ClaudeUsageLimit.Replace("2026-09-27T18:04:31Z", observed)
             .Replace("You've hit your monthly spend limit · your session limit resets 8:20pm (Europe/Berlin)", text);
-        File.WriteAllLines(file, [ClaudeUser(Marker), limit, ClaudeTurnDuration]);
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)), limit, ClaudeTurnDuration]);
 
         var error = reader.Read(launch, Marker, DateTimeOffset.UtcNow)?.ApiError;
 
         Assert.Equal("agent_rate_limited", error?.Code);
         Assert.Contains("resets at " + expectedUtc, error?.Message);
+    }
+
+    static DateTimeOffset Since => DateTimeOffset.UtcNow.AddMinutes(-1);
+    static string Text(string value) => ClaudeSessionLog.Text(value);
+
+    static string ClaudeQueued(string prompt, bool list = false, string mode = "prompt", bool sidechain = false) =>
+        $$$"""{"type":"attachment","isSidechain":{{{(sidechain ? "true" : "false")}}},"sessionId":"claude-native","attachment":{"type":"queued_command","commandMode":"{{{mode}}}","prompt":{{{(list ? "[{\"type\":\"text\",\"text\":" + Text(prompt) + "}]" : Text(prompt))}}}}}""";
+
+    static readonly string ClaudeManyTokens =
+        """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"many tokens"},{"type":"tool_use","id":"tool-many","name":"Write","input":{"values":["""
+        + string.Join(',', Enumerable.Repeat('0', 1_800_000)) + "]}}]}}";
+
+    static string ClaudeEnqueue(string prompt) =>
+        $$$"""{"type":"queue-operation","operation":"enqueue","sessionId":"claude-native","content":{{{Text(prompt)}}}}""";
+
+    [Theory]
+    [InlineData(InteractiveAgentKind.Claude)]
+    [InlineData(InteractiveAgentKind.Codex)]
+    [InlineData(InteractiveAgentKind.Pi)]
+    public void Turn_that_writes_more_than_32_MiB_after_the_task_still_reports_its_end(InteractiveAgentKind kind)
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, kind);
+        File.WriteAllLines(file, kind switch
+        {
+            InteractiveAgentKind.Claude => [ClaudeUser(AtfPrompt.Json(Marker))],
+            InteractiveAgentKind.Codex => [CodexMeta, CodexStarted, CodexUser(Marker)],
+            _ => new[] { PiHeader, PiUser(Marker) },
+        });
+        var first = reader.Read(launch, Marker, Since);
+        Assert.NotNull(first);
+        Assert.False(first.Completed);
+
+        foreach (var bytes in new[] { 1L << 20, LargeTranscript.Large, 1L << 20 })
+        {
+            LargeTranscript.Append(file, kind, bytes);
+            var open = reader.Read(launch, Marker, Since);
+            Assert.NotNull(open);
+            Assert.False(open.Completed);
+        }
+        File.AppendAllLines(file, kind switch
+        {
+            InteractiveAgentKind.Claude => [ClaudeAssistant("final", "end_turn")],
+            InteractiveAgentKind.Codex => [CodexAssistant("final"), CodexComplete],
+            _ => new[] { PiAssistant("final", "stop") },
+        });
+
+        var done = reader.Read(launch, Marker, Since);
+        Assert.True(done?.Completed);
+        Assert.Equal("final", done?.Message);
+    }
+
+    [Fact]
+    public void A_log_of_100_MiB_stays_in_the_memory_limit_for_all_its_jobs()
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
+        const int turns = 17;
+        const int chars = 1024 * 1024;
+        static string Result(int turn) => "result-" + turn + " " + new string('r', chars - 32);
+        for (var turn = 0; turn < turns; turn++)
+        {
+            List<string> lines = [ClaudeUser(AtfPrompt.Json("atf-corr:turn-" + turn))];
+            if (turn == turns - 1) { lines.Add(ClaudeQueued(AtfPrompt.Task("atf-corr:joined"))); }
+            lines.Add(ClaudeAssistant(new string('p', chars), "tool_use"));
+            if (turn == 8) { lines.Add(LargeTranscript.Filler(InteractiveAgentKind.Claude, 40 * chars)); }
+            // A record below the size limit with 1.8 million tokens: a parser needs more than 20 MiB for them.
+            if (turn == 3) { lines.Add(ClaudeManyTokens); }
+            lines.Add(ClaudeAssistant(Result(turn), "end_turn"));
+            File.AppendAllLines(file, lines);
+            LargeTranscript.Append(file, InteractiveAgentKind.Claude, 4L * chars);
+        }
+        Assert.True(new FileInfo(file).Length > 100L * chars);
+
+        void Expect(string marker, int turn)
+        {
+            var read = reader.Read(launch, marker, Since);
+            Assert.True(read?.Completed, marker);
+            Assert.Equal(Result(turn), read!.Message);
+        }
+        using var pooled = new PooledBytes();
+        for (var turn = 0; turn < turns; turn++) { Expect("atf-corr:turn-" + turn, turn); }
+        // The pruned record keeps what the reader needs.
+        Assert.Contains("many tokens", reader.Read(launch, "atf-corr:turn-3", Since)!.Progress);
+        Expect("atf-corr:joined", turns - 1);
+        Expect("atf-corr:turn-16", turns - 1);
+        Expect("atf-corr:joined", turns - 1);
+        Expect("atf-corr:turn-0", 0);
+
+        var log = TranscriptLog.For(file);
+        Assert.InRange(log.HighWaterBytes, 1, 32 * chars);
+        // Measured by the runtime, not by the reader: the token tables of the parser stay small.
+        Assert.InRange(pooled.Peak, 1, 6 * chars);
+        var kept = log.KeptStrings().Distinct(ReferenceEqualityComparer.Instance).Cast<string>().Sum(s => s.Length + 64);
+        Assert.Equal(kept, log.KeptChars);
+        Assert.InRange(kept, 1, 3 * chars);
+    }
+
+    [Fact]
+    public void Shorter_or_rewritten_log_is_read_again_from_the_start()
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
+        void Write(params string[] lines) => File.WriteAllLines(file, lines);
+        InteractiveTranscript Turn() => reader.Read(launch, Marker, Since)!;
+        Write(ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("the first and longest result", "end_turn"));
+        Assert.Equal("the first and longest result", Turn().Message);
+
+        Write(ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("short", "end_turn"));
+        Assert.Equal(["short"], Turn().Progress);
+        Assert.Equal("short", Turn().Message);
+
+        Write(ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("other", "end_turn"), ClaudeAssistant("and a longer one", "end_turn"));
+        Assert.Equal(["other", "and a longer one"], Turn().Progress);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void Queued_command_confirms_the_task_and_ends_with_the_running_turn(bool list, bool background)
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
+        const string joined = "atf-corr:turn-2";
+        InteractiveTranscript? A() => reader.Read(launch, Marker, Since);
+        InteractiveTranscript? B() => reader.Read(launch, joined, Since);
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("working", "tool_use")]);
+        if (background) { File.AppendAllLines(file, [ClaudeBackground]); }
+        File.AppendAllLines(file, [ClaudeEnqueue(AtfPrompt.Task(joined))]);
+        Assert.Null(B());
+
+        File.AppendAllLines(file, [ClaudeQueued(AtfPrompt.Task(joined) + "\n</pasted_content id=\"1\">", list)]);
+        Assert.False(B()?.Completed);
+        Assert.False(A()!.Superseded);
+        if (background)
+        {
+            File.AppendAllLines(file, [ClaudeAssistant("waiting", "end_turn")]);
+            Assert.False(A()!.Completed);
+            Assert.False(B()!.Completed);
+            File.AppendAllLines(file, [ClaudeNotification()]);
+        }
+        File.AppendAllLines(file, [ClaudeAssistant("final", "end_turn"), ClaudeTurnDuration]);
+
+        Assert.Equal((true, "final"), (A()!.Completed, A()!.Message));
+        Assert.Equal((true, "final"), (B()!.Completed, B()!.Message));
+    }
+
+    public static TheoryData<string, string, string[], string[]> Trailers()
+    {
+        const string one = "atf-corr:turn-1";
+        const string two = "atf-corr:turn-2";
+        var data = new TheoryData<string, string, string[], string[]>();
+        foreach (var shape in new[] { "user", "inbox", "queued" })
+        {
+            data.Add(shape, "Look at this:\n\n" + AtfPrompt.Trailer(one) + "\n\nWhat does it mean?", [], [one]);
+            data.Add(shape, "The log shows " + AtfPrompt.Trailer(one), [], [one]);
+            data.Add(shape, "First:\n\n" + AtfPrompt.Trailer(one) + "\n\n" + AtfPrompt.Task(two), [two], [one]);
+            string[] after = shape == "inbox"
+                ? ["", "\n\nThis came from another Claude session, not from your user."]
+                : ["", "\n</pasted_content id=\"a\">\n", "\n</pasted_content id=\"a\">", "\n</cross-session-message>"];
+            foreach (var suffix in after) { data.Add(shape, AtfPrompt.Task(one) + suffix, [one], []); }
+        }
+        data.Add("user", AtfPrompt.Task(one).Replace("\n", "\r\n"), [one], []);
+        data.Add("user", WtTabControl.ShimPrompt(InteractiveAgentKind.Claude, "/tmp/task.prompt.txt", AtfPrompt.Task(one)), [one], []);
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Trailers))]
+    public void Claude_task_is_confirmed_only_by_its_own_trailer(string shape, string text, string[] confirmed, string[] refused)
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
+        string[] record = shape switch
+        {
+            "user" => [ClaudeSessionLog.User(text)],
+            "inbox" => [$$$"""{"type":"user","isMeta":true,"isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":{{{Text("Another Claude session sent a message:\n" + text)}}}}}"""],
+            _ => [ClaudeUser("hello"), ClaudeQueued(text)],
+        };
+        File.WriteAllLines(file, [.. record, ClaudeAssistant("done", "end_turn")]);
+
+        foreach (var marker in confirmed) { Assert.True(reader.Read(launch, marker, Since)?.Completed, marker); }
+        foreach (var marker in refused) { Assert.Null(reader.Read(launch, marker, Since)); }
+    }
+
+    [Theory]
+    [InlineData("\"cyber_policy\"", "Request refused by the usage policy", "provider_policy_block")]
+    [InlineData("\"cyber_policy\"", "unexpected status 401 Unauthorized", "provider_policy_block")]
+    [InlineData("\"cyber_policy\"", null, "provider_policy_block")]
+    [InlineData("\"server_overloaded\"", "Selected model is at capacity", "agent_api_error")]
+    [InlineData(null, "cyber_policy: blocked by policy", "agent_api_error")]
+    [InlineData("{\"cyber_policy\":{}}", "Blocked by policy", "agent_api_error")]
+    [InlineData("\"Cyber_Policy\"", "Blocked by policy", "agent_api_error")]
+    [InlineData(null, "unexpected status 401 Unauthorized", "agent_login_required")]
+    public void Only_the_cyber_policy_error_info_is_a_provider_policy_block(string? info, string? message, string expected)
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Codex);
+        var fields = string.Join(',', new[]
+        {
+            message is null ? null : "\"message\":" + Text(message),
+            info is null ? null : "\"codex_error_info\":" + info,
+        }.OfType<string>());
+        File.WriteAllLines(file, [CodexMeta, CodexStarted, CodexUser(Marker),
+            """{"type":"event_msg","payload":{"type":"task_complete","error":{""" + fields + "}}}"]);
+
+        var error = reader.Read(launch, Marker, Since)?.ApiError;
+
+        Assert.Equal(expected, error?.Code);
+        if (message is null) { Assert.Equal("", error?.Message); }
+    }
+
+    [Fact]
+    public void A_policy_error_event_without_the_end_of_the_turn_is_no_error_yet()
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Codex);
+        File.WriteAllLines(file, [CodexMeta, CodexStarted, CodexUser(Marker),
+            """{"type":"event_msg","payload":{"type":"error","message":"Blocked by policy","codex_error_info":"cyber_policy"}}"""]);
+
+        Assert.Null(reader.Read(launch, Marker, Since)!.ApiError);
     }
 
     public static TheoryData<InteractiveAgentKind, string[]> Unbound => new()
@@ -503,6 +732,13 @@ public sealed class InteractiveTranscriptReaderTests
         { InteractiveAgentKind.Codex, [CodexMeta, CodexStarted, """{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"atf-corr:tu""",
             CodexAssistant("stale"), CodexComplete] },
         { InteractiveAgentKind.Pi, [PiHeader, PiUser("old"), PiAssistant("echo atf-corr:turn-1", "stop")] },
+        // Each record has the real trailer, so only its shape refuses it.
+        { InteractiveAgentKind.Claude, [ClaudeUser("old"), ClaudeEnqueue(AtfPrompt.Task(Marker)), ClaudeAssistant("stale", "end_turn")] },
+        { InteractiveAgentKind.Claude, [ClaudeUser("old"), ClaudeQueued(AtfPrompt.Task(Marker), mode: "task-notification"), ClaudeAssistant("stale", "end_turn")] },
+        { InteractiveAgentKind.Claude, [ClaudeUser("old"), ClaudeQueued(AtfPrompt.Task(Marker), sidechain: true), ClaudeAssistant("stale", "end_turn")] },
+        { InteractiveAgentKind.Claude, [ClaudeUser("old"),
+            $$$"""{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":[{"type":"tool_result","content":"{{{AtfPrompt.Json(Marker)}}}"}]}}""",
+            ClaudeAssistant("stale", "end_turn")] },
     };
 
     [Theory]
@@ -542,13 +778,13 @@ public sealed class InteractiveTranscriptReaderTests
         var config = Path.Combine(state.Path, "custom-claude");
         var cwd = Directory.CreateDirectory(Path.Combine(state.Path, "work")).FullName;
         var encoded = new string([.. cwd.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-')]);
-        string[] turn = [ClaudeUser(Marker), ClaudeAssistant("from custom root", "end_turn")];
+        string[] turn = [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("from custom root", "end_turn")];
         Directory.CreateDirectory(Path.Combine(config, "projects", encoded));
         File.WriteAllLines(Path.Combine(config, "projects", encoded, "claude-native.jsonl"), turn);
         // A decoy in the default root would make the lookup ambiguous (null) if it were consulted.
         Directory.CreateDirectory(Path.Combine(home, ".claude", "projects", encoded));
         File.WriteAllLines(Path.Combine(home, ".claude", "projects", encoded, "decoy.jsonl"),
-            [ClaudeUser(Marker).Replace("claude-native", "decoy"), ClaudeAssistant("decoy", "end_turn").Replace("claude-native", "decoy")]);
+            [ClaudeUser(AtfPrompt.Json(Marker)).Replace("claude-native", "decoy"), ClaudeAssistant("decoy", "end_turn").Replace("claude-native", "decoy")]);
         var env = new Dictionary<string, string?> { ["HOME"] = home, ["CLAUDE_CONFIG_DIR"] = config };
         var reader = new InteractiveTranscriptReader(name => env.GetValueOrDefault(name));
 
@@ -577,7 +813,7 @@ public sealed class InteractiveTranscriptReaderTests
         Directory.CreateSymbolicLink(Path.Combine(state.Path, "alias"), Path.Combine(state.Path, "real"));
         var config = Path.Combine(state.Path, "claude");
         var dir = Directory.CreateDirectory(Path.Combine(config, "projects", Slug(physical))).FullName;
-        File.WriteAllLines(Path.Combine(dir, "claude-native.jsonl"), [ClaudeUser(Marker), ClaudeAssistant("physical", "end_turn")]);
+        File.WriteAllLines(Path.Combine(dir, "claude-native.jsonl"), [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("physical", "end_turn")]);
         var env = new Dictionary<string, string?> { ["HOME"] = Path.Combine(state.Path, "home"), ["CLAUDE_CONFIG_DIR"] = config };
         var reader = new InteractiveTranscriptReader(name => env.GetValueOrDefault(name));
         var launch = new InteractiveLaunch(InteractiveAgentKind.Claude, "atftest", Path.Combine(state.Path, "alias", "work") + "/", null, null,
@@ -600,7 +836,7 @@ public sealed class InteractiveTranscriptReaderTests
         // Claude cuts a long slug to 200 characters and appends '-' plus a hash it may compute differently per version.
         var dir = Directory.CreateDirectory(Path.Combine(config, "projects", slug[..200] + "-1x2y3z")).FullName;
         Directory.CreateDirectory(Path.Combine(config, "projects", slug[..199] + "z-1x2y3z"));
-        File.WriteAllLines(Path.Combine(dir, "claude-native.jsonl"), [ClaudeUser(Marker), ClaudeAssistant("long", "end_turn")]);
+        File.WriteAllLines(Path.Combine(dir, "claude-native.jsonl"), [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("long", "end_turn")]);
         var env = new Dictionary<string, string?> { ["HOME"] = Path.Combine(state.Path, "home"), ["CLAUDE_CONFIG_DIR"] = config };
         var launch = new InteractiveLaunch(InteractiveAgentKind.Claude, "atftest", cwd, null, null, Path.Combine(state.Path, "bootstrap"));
 
@@ -617,7 +853,7 @@ public sealed class InteractiveTranscriptReaderTests
         var cwd = Directory.CreateDirectory(Path.Combine(state.Path, "work")).FullName;
         var encoded = new string([.. cwd.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-')]);
         var dir = Directory.CreateDirectory(Path.Combine(cwd, "rel-claude", "projects", encoded)).FullName;
-        File.WriteAllLines(Path.Combine(dir, "claude-native.jsonl"), [ClaudeUser(Marker), ClaudeAssistant("relative root", "end_turn")]);
+        File.WriteAllLines(Path.Combine(dir, "claude-native.jsonl"), [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("relative root", "end_turn")]);
         var env = new Dictionary<string, string?> { ["HOME"] = Path.Combine(state.Path, "home"), ["CLAUDE_CONFIG_DIR"] = "rel-claude" };
         var reader = new InteractiveTranscriptReader(name => env.GetValueOrDefault(name));
         var launch = new InteractiveLaunch(InteractiveAgentKind.Claude, "atftest", cwd, null, null, Path.Combine(state.Path, "bootstrap"));
@@ -637,7 +873,7 @@ public sealed class InteractiveTranscriptReaderTests
         var parent = kind switch
         {
             InteractiveAgentKind.Codex => new[] { CodexMeta, CodexUser(Marker), CodexAssistant("parent"), CodexComplete },
-            InteractiveAgentKind.Claude => [ClaudeUser(Marker), ClaudeAssistant("parent", "end_turn")],
+            InteractiveAgentKind.Claude => [ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("parent", "end_turn")],
             _ => [PiHeader, PiUser(Marker), PiAssistant("parent", "stop")],
         };
         var child = string.Join('\n', parent).Replace("parent", "child")
@@ -703,7 +939,7 @@ public sealed class InteractiveTranscriptReaderTests
         var preamble = Enumerable.Range(0, 12).Select(i => i % 2 == 0
             ? $$$"""{"type":"file-history-snapshot","messageId":"m{{{i}}}"}"""
             : """{"type":"attachment","isSidechain":false,"sessionId":"claude-native","attachment":{"type":"date"}}""");
-        File.WriteAllLines(file, [.. preamble, ClaudeUser(Marker), ClaudeAssistant("parent", "end_turn")]);
+        File.WriteAllLines(file, [.. preamble, ClaudeUser(AtfPrompt.Json(Marker)), ClaudeAssistant("parent", "end_turn")]);
         Assert.Equal("parent", reader.Read(launch, Marker, DateTimeOffset.UtcNow)?.Message);
         Assert.Equal(file, launch.NativeTranscript?.Path);
     }
