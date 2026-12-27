@@ -71,7 +71,8 @@ internal sealed partial class InteractiveTranscriptReader(Func<string, string?> 
                         if (line.Span.IndexOf("queue-operation"u8) < 0) { return true; }
                         try
                         {
-                            using var json = JsonDocument.Parse(line);
+                            using var json = TranscriptJson.Parse(line, out _);
+                            if (json is null) { return true; }
                             var root = json.RootElement;
                             if (Str(root, "type") != "queue-operation" || Str(root, "sessionId") != sessionId) { return true; }
                             if (Str(root, "operation") == "enqueue"
@@ -238,8 +239,8 @@ internal sealed partial class InteractiveTranscriptReader(Func<string, string?> 
         {
             new JsonLineCursor().Read(path, line =>
             {
-                using var json = JsonDocument.Parse(line);
-                return record(json.RootElement);
+                using var json = TranscriptJson.Parse(line, out _);
+                return json is null || record(json.RootElement);
             });
         }
     }

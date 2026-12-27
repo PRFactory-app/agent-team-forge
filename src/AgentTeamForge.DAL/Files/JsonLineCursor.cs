@@ -93,7 +93,7 @@ public sealed class JsonLineCursor
             if (count == 0) { return; }
             var tail = new ReadOnlyMemory<byte>(buffer, 0, count);
             // A part of a JSON object is never valid JSON, so a valid tail is a whole record without its line end.
-            if (!IsJson(tail)) { HasPartialTail = true; return; }
+            if (!IsJson(tail.Span)) { HasPartialTail = true; return; }
             Advance(tail.Span);
             Emit(tail, record);
         }
@@ -126,12 +126,15 @@ public sealed class JsonLineCursor
         _anchor = [.. _anchor.AsSpan(_anchor.Length - keep), .. consumed];
     }
 
-    static bool IsJson(ReadOnlyMemory<byte> line)
+    // A scan, not a JsonDocument: that would keep 12 bytes for each token of the line.
+    static bool IsJson(ReadOnlySpan<byte> line)
     {
         try
         {
-            using var json = JsonDocument.Parse(line);
-            return true;
+            var reader = new Utf8JsonReader(line);
+            if (!reader.Read()) { return false; }
+            reader.Skip();
+            return !reader.Read(); // Throws when more text follows the value.
         }
         catch (JsonException) { return false; }
     }

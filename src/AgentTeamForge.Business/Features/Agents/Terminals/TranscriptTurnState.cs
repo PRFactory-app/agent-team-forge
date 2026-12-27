@@ -54,8 +54,10 @@ internal sealed partial class InteractiveTranscriptReader
         public long LastUsed { get; set; }
         public int KeptChars { get; private set; }
 
-        /// <summary>Calls <c>measured</c> after each record with the size of the record and of the read buffer.</summary>
-        public InteractiveTranscript? Read(string path, Action<int, int> measured, Action<long> skipped)
+        /// <summary>
+        /// Calls <c>measured</c> after each record with the size of the record, of its parsed copy and of the read buffer.
+        /// </summary>
+        public InteractiveTranscript? Read(string path, Action<int, int, int> measured, Action<long> skipped)
         {
             if (!_stopped)
             {
@@ -64,13 +66,14 @@ internal sealed partial class InteractiveTranscriptReader
                 Cursor.Read(path, line =>
                 {
                     _snapshot = null;
-                    _stopped = !Process(line);
+                    _stopped = !Process(line, out var copyBytes, out var tooLarge);
+                    if (tooLarge) { skipped(Cursor.Offset - line.Length - 1); }
                     KeptChars = Measure();
-                    measured(line.Length, Cursor.BufferBytes);
+                    measured(line.Length, copyBytes, Cursor.BufferBytes);
                     return !_stopped;
                 }, at =>
                 {
-                    measured(0, Cursor.BufferBytes);
+                    measured(0, 0, Cursor.BufferBytes);
                     skipped(at);
                 });
                 if (offset != Cursor.Offset || partial != Cursor.HasPartialTail) { _snapshot = null; }
@@ -127,14 +130,17 @@ internal sealed partial class InteractiveTranscriptReader
         }
 
         /// <summary>False when nothing after this record can belong to the turn.</summary>
-        bool Process(ReadOnlyMemory<byte> line)
+        bool Process(ReadOnlyMemory<byte> line, out int copyBytes, out bool tooLarge)
         {
+            copyBytes = 0;
+            tooLarge = false;
             // Discovery reads every recent Codex and Pi log, so most lines are not parsed before the task.
             if (!markerSeen && kind != InteractiveAgentKind.Claude
                 && line.Span.IndexOf(_markerBytes) < 0 && line.Span.IndexOf("task_started"u8) < 0) { return true; }
             try
             {
-                using var json = JsonDocument.Parse(line);
+                using var json = TranscriptJson.Parse(line, out copyBytes);
+                if (json is null) { tooLarge = true; return true; }
                 var root = json.RootElement;
                 if (kind == InteractiveAgentKind.Claude && Str(root, "sessionId") is { } recordSession && recordSession != id) { return true; }
                 var userText = UserText(root, kind) ?? (kind == InteractiveAgentKind.Claude ? ClaudeInboxText(root) : null);

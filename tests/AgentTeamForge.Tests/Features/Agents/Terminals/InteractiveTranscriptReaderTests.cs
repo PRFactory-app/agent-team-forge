@@ -507,6 +507,10 @@ public sealed class InteractiveTranscriptReaderTests
     static string ClaudeQueued(string prompt, bool list = false, string mode = "prompt", bool sidechain = false) =>
         $$$"""{"type":"attachment","isSidechain":{{{(sidechain ? "true" : "false")}}},"sessionId":"claude-native","attachment":{"type":"queued_command","commandMode":"{{{mode}}}","prompt":{{{(list ? "[{\"type\":\"text\",\"text\":" + Text(prompt) + "}]" : Text(prompt))}}}}}""";
 
+    static readonly string ClaudeManyTokens =
+        """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"many tokens"},{"type":"tool_use","id":"tool-many","name":"Write","input":{"values":["""
+        + string.Join(',', Enumerable.Repeat('0', 1_800_000)) + "]}}]}}";
+
     static string ClaudeEnqueue(string prompt) =>
         $$$"""{"type":"queue-operation","operation":"enqueue","sessionId":"claude-native","content":{{{Text(prompt)}}}}""";
 
@@ -561,6 +565,8 @@ public sealed class InteractiveTranscriptReaderTests
             if (turn == turns - 1) { lines.Add(ClaudeQueued(AtfPrompt.Task("atf-corr:joined"))); }
             lines.Add(ClaudeAssistant(new string('p', chars), "tool_use"));
             if (turn == 8) { lines.Add(LargeTranscript.Filler(InteractiveAgentKind.Claude, 40 * chars)); }
+            // A record below the size limit with 1.8 million tokens: a parser needs more than 20 MiB for them.
+            if (turn == 3) { lines.Add(ClaudeManyTokens); }
             lines.Add(ClaudeAssistant(Result(turn), "end_turn"));
             File.AppendAllLines(file, lines);
             LargeTranscript.Append(file, InteractiveAgentKind.Claude, 4L * chars);
@@ -573,7 +579,10 @@ public sealed class InteractiveTranscriptReaderTests
             Assert.True(read?.Completed, marker);
             Assert.Equal(Result(turn), read!.Message);
         }
+        using var pooled = new PooledBytes();
         for (var turn = 0; turn < turns; turn++) { Expect("atf-corr:turn-" + turn, turn); }
+        // The pruned record keeps what the reader needs.
+        Assert.Contains("many tokens", reader.Read(launch, "atf-corr:turn-3", Since)!.Progress);
         Expect("atf-corr:joined", turns - 1);
         Expect("atf-corr:turn-16", turns - 1);
         Expect("atf-corr:joined", turns - 1);
@@ -581,6 +590,8 @@ public sealed class InteractiveTranscriptReaderTests
 
         var log = TranscriptLog.For(file);
         Assert.InRange(log.HighWaterBytes, 1, 32 * chars);
+        // Measured by the runtime, not by the reader: the token tables of the parser stay small.
+        Assert.InRange(pooled.Peak, 1, 6 * chars);
         var kept = log.KeptStrings().Distinct(ReferenceEqualityComparer.Instance).Cast<string>().Sum(s => s.Length + 64);
         Assert.Equal(kept, log.KeptChars);
         Assert.InRange(kept, 1, 3 * chars);

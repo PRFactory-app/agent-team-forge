@@ -27,7 +27,10 @@ internal sealed class TranscriptLog
         get { lock (Gate) { return _turns.Values.Sum(turn => turn.KeptChars); } }
     }
 
-    /// <summary>The largest sum of the read buffer, the decoded record and the kept text, for the memory test.</summary>
+    /// <summary>
+    /// The largest sum of the read buffer, the parsed copy, the token tables, the decoded record and the kept text,
+    /// for the memory test.
+    /// </summary>
     public int HighWaterBytes { get; private set; }
 
     public IEnumerable<string> KeptStrings()
@@ -60,7 +63,7 @@ internal sealed class TranscriptLog
                 _turns[marker] = turn = new(sessionId, kind, marker);
             }
             turn.LastUsed = ++_uses;
-            return turn.Read(path, (record, buffer) => Measured(turn, record, buffer), at => WarnOversized(path, at));
+            return turn.Read(path, (record, copy, buffer) => Measured(turn, record, copy, buffer), at => WarnOversized(path, at));
         }
     }
 
@@ -74,7 +77,7 @@ internal sealed class TranscriptLog
         return queue;
     }
 
-    void Measured(InteractiveTranscriptReader.TurnState current, int recordBytes, int bufferBytes)
+    void Measured(InteractiveTranscriptReader.TurnState current, int recordBytes, int copyBytes, int bufferBytes)
     {
         var kept = _turns.Values.Sum(turn => turn.KeptChars);
         // A removed state is only a lost cache: its next read starts at the start of the file.
@@ -85,14 +88,14 @@ internal sealed class TranscriptLog
             kept -= oldest.KeptChars;
         }
         // Two bytes for each character; a record decodes to at most one character for each of its bytes.
-        HighWaterBytes = Math.Max(HighWaterBytes, bufferBytes + 2 * recordBytes + 2 * kept);
+        HighWaterBytes = Math.Max(HighWaterBytes, bufferBytes + copyBytes + TranscriptJson.MaxTableBytes + 2 * recordBytes + 2 * kept);
     }
 
     static void WarnOversized(string path, long offset)
     {
         if (Oversized.TryAdd((path, offset), true))
         {
-            Console.Error.WriteLine($"[atf-daemon] transcript record skipped: {path}: offset {offset}: larger than {JsonLineCursor.MaxRecordBytes} bytes");
+            Console.Error.WriteLine($"[atf-daemon] transcript record skipped: {path}: offset {offset}: too large to read in bounded memory");
         }
     }
 
