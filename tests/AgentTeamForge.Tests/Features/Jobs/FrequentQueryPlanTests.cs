@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using AgentTeamForge.DAL.Features.External;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Features.Wake;
 using AgentTeamForge.DAL.Sqlite;
@@ -35,20 +36,7 @@ public sealed class FrequentQueryPlanTests
     public void Timed_and_polled_queries_do_not_scan_jobs_or_events(string name)
     {
         var (sql, aliases) = Cases[name];
-        using var dir = new TempStateDir();
-        JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(1));
-        using var db = LoadDatabase.Open(dir.File("jobs.db"));
-        using var command = db.CreateCommand();
-        command.CommandText = "EXPLAIN QUERY PLAN " + sql;
-        foreach (var parameter in Regex.Matches(sql, @"\$\w+").Select(m => m.Value).Distinct(StringComparer.Ordinal))
-        {
-            command.Parameters.AddWithValue(parameter, "x");
-        }
-        var plan = new List<string>();
-        using (var reader = command.ExecuteReader())
-        {
-            while (reader.Read()) { plan.Add(reader.GetString(3)); }
-        }
+        var plan = ReadPlan(sql);
 
         var accesses = plan.Where(row => aliases.Any(a => Regex.IsMatch(row, $@"^(SCAN|SEARCH) {a}( |$)"))).ToList();
 
@@ -66,5 +54,36 @@ public sealed class FrequentQueryPlanTests
                 Assert.True(row.Contains("job_id=?", StringComparison.Ordinal), text);
             }
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Message_prune_finds_the_jobs_of_a_message_by_lead_session(bool dryRun)
+    {
+        var plan = ReadPlan(ExternalMemberStore.PruneMessagesSql(dryRun));
+
+        var text = string.Join(Environment.NewLine, plan);
+        Assert.True(plan.Any(row => row.StartsWith("SEARCH j USING INDEX jobs_lead_session ", StringComparison.Ordinal)), text);
+        Assert.DoesNotContain(plan, row => row.Contains("jobs_status", StringComparison.Ordinal));
+    }
+
+    static List<string> ReadPlan(string sql)
+    {
+        using var dir = new TempStateDir();
+        JobDatabase.Create(dir.File("jobs.db"), TimeSpan.FromSeconds(1));
+        using var db = LoadDatabase.Open(dir.File("jobs.db"));
+        using var command = db.CreateCommand();
+        command.CommandText = "EXPLAIN QUERY PLAN " + sql;
+        foreach (var parameter in Regex.Matches(sql, @"\$\w+").Select(m => m.Value).Distinct(StringComparer.Ordinal))
+        {
+            command.Parameters.AddWithValue(parameter, "x");
+        }
+        var plan = new List<string>();
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read()) { plan.Add(reader.GetString(3)); }
+        }
+        return plan;
     }
 }
