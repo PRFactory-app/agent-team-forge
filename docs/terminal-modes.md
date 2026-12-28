@@ -74,7 +74,8 @@ refusal paths do not claim tested Escape parity on Windows/macOS.
 long Herdr, Windows Terminal and macOS launches wait for the agent to be ready and
 confirm the prompt. A prompt that times out is never resent; the job stays
 under observation and then becomes `needs_reconciliation`
-([ADR 0008](adr/0008-never-replay-uncertain-prompts.md)).
+([ADR 0008](adr/0008-never-replay-uncertain-prompts.md)). For Codex in Herdr,
+the result text tells if ATF sent the task.
 
 An interactive agent that ends its turn on its own background task (for
 example a long build) keeps the job `running` with `waiting: background_task`

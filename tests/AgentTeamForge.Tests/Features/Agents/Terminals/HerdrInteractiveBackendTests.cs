@@ -1073,6 +1073,11 @@ public sealed class HerdrInteractiveBackendTests
     [InlineData(InteractiveAgentKind.Claude, "❯\u00a0Try a task\nbypass permissions on", true)]
     [InlineData(InteractiveAgentKind.Pi, "pi v0.87.1\nLoading extensions", false)]
     [InlineData(InteractiveAgentKind.Pi, "──────\n\n──────\n/tmp/work\ngpt-6-luna", true)]
+    // Codex 0.180.0 in a 45-column pane: the warning count removes "? for shortcuts".
+    [InlineData(InteractiveAgentKind.Codex, "› Ask Codex to do anything\n\n  ← for agents     ⚠ 2 warnings · f2 to view", true)]
+    [InlineData(InteractiveAgentKind.Codex, "› Ask Codex to do anythi", true)]
+    [InlineData(InteractiveAgentKind.Codex, "│ model: loading\n› Ask Codex to do anything\n  ← for agents     ⚠ 2 warnings · f2 to view", false)]
+    [InlineData(InteractiveAgentKind.Codex, "Do you trust the contents of this directory?\n› 1. Yes, continue\n  2. No, quit", false)]
     public void Readiness_requires_the_rendered_input_editor(InteractiveAgentKind kind, string screen, bool ready) =>
         Assert.Equal(ready, HerdrAgentControl.HasInputEditor(kind, screen));
 
@@ -1140,7 +1145,7 @@ public sealed class HerdrInteractiveBackendTests
         await using (var run = failedPrompt.Start(new BackendRequest("job", "corr", "text", "") { WorkingDirectory = Path.GetTempPath() }))
         {
             await run.DeliverAsync(CancellationToken.None);
-            Assert.Equal([new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", IInteractiveTranscriptReader.NoSessionLog)], await Collect(run, cancellationToken));
+            Assert.Equal([new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", "ATF did not send the task: herdr agent prompt exited 1: agent_blocked.")], await Collect(run, cancellationToken));
         }
 
         var failedStatus = new HerdrInteractiveBackend(new FakeControl { FailStatus = true }, new FakeReader(null), InteractiveAgentKind.Codex, Path.GetTempPath());
@@ -1268,7 +1273,7 @@ public sealed class HerdrInteractiveBackendTests
         Assert.DoesNotContain(evidence, e => e is BackendEvidence.Result);
         Assert.Equal(interim, evidence.Any(e => e is BackendEvidence.Ack));
         Assert.Equal(interim ? new BackendEvidence.ProtocolError("interactive_completion_unobserved")
-            : new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", IInteractiveTranscriptReader.NoSessionLog), evidence[^1]);
+            : new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", "ATF sent the task one time without confirmation. " + IInteractiveTranscriptReader.NoSessionLog), evidence[^1]);
         Assert.False(control.Stopped); // Uncertain tabs are kept, with or without a native session ID.
     }
 
