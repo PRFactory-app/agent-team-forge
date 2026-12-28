@@ -78,6 +78,40 @@ public sealed class NativeClaudeDeliveryTests
     }
 
     [Fact]
+    public async Task User_input_follow_up_skips_the_message_socket()
+    {
+        using var fixture = new JobFixture();
+        var scripted = new ScriptedBackend(request =>
+        [
+            new BackendEvidence.Session(request.Correlation, "session-" + request.Correlation),
+            new BackendEvidence.Result(request.Correlation, "ready")
+        ]);
+        var catalog = Catalog(scripted).Register(BackendCatalog.Codex, () => scripted);
+        using var dispatcher = new DispatchJob(fixture.Store, catalog, fixture.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        var follow = new FollowUpJob(fixture.Store, JobFixture.Operator, Accept(fixture, catalog));
+        async Task<string> Parent(string backend)
+        {
+            var parent = Accept(fixture, catalog).Execute(new SubmitJobRequest(backend + "-parent", "work", null, false)
+            { Backend = backend, TargetAgent = backend + "agent" }).Job!;
+            await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+            return parent.JobId;
+        }
+        string Options(JobResult result) => fixture.Store.GetJob(result.Job!.JobId)!.Options;
+        var claude = await Parent(BackendCatalog.Claude);
+        var codex = await Parent(BackendCatalog.Codex);
+
+        var typed = new FollowUpRequest(claude, "next", "typed") { AsUserInput = true, HoldNative = true };
+        var accepted = follow.Execute(typed);
+        Assert.DoesNotContain(";native_claude=1", Options(accepted));
+        var repeat = follow.Execute(typed with { AsUserInput = false });
+        Assert.Equal(("existing", accepted.Job!.JobId), (repeat.Outcome, repeat.Job!.JobId));
+        Assert.DoesNotContain(";native_claude=1", Options(repeat));
+        Assert.Contains(";native_codex=1", Options(follow.Execute(new FollowUpRequest(codex, "next", "codex") { AsUserInput = true })));
+        fixture.Store.Cancel(accepted.Job.JobId, JobFixture.Operator.Principal, JobFixture.Operator.Team, interrupt: false);
+        Assert.Contains(";native_claude=1", Options(follow.Execute(new FollowUpRequest(claude, "next", "socket"))));
+    }
+
+    [Fact]
     public async Task Explicit_release_abandons_a_stuck_claude_post_for_the_agent()
     {
         using var fixture = new JobFixture();

@@ -143,7 +143,7 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
     // Only discard untracked build output: a tracked change always requires a commit.
     // Names that also hold real source (bin/, build/, dist/, coverage/, obj/) are left to
     // the repository's own ignore rules, so a forgotten source file there still blocks.
-    internal static bool IsGeneratedUntracked(string porcelain)
+    public static bool IsGeneratedUntracked(string porcelain)
     {
         if (!porcelain.StartsWith("?? ", StringComparison.Ordinal)) { return false; }
         var path = porcelain[3..].Trim('"').Replace('\\', '/');

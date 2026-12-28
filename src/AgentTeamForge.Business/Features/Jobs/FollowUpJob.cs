@@ -84,7 +84,7 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
             && request.Model is null && request.Effort is null;
         // Leave room for the fixed correlation marker in Claude's 16 KiB inbox line.
         var nativeClaude = parent.Backend == BackendCatalog.Claude && sessionId is not null
-            && !request.Interrupt && request.ReplaceIfIdle && Encoding.UTF8.GetByteCount(request.Instruction) <= 16 * 1024 - 256
+            && !request.AsUserInput && !request.Interrupt && request.ReplaceIfIdle && Encoding.UTF8.GetByteCount(request.Instruction) <= 16 * 1024 - 256
             && request.Model is null && request.Effort is null;
         var defer = request.Defer;
 

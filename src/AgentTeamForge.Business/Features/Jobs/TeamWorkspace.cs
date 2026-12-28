@@ -274,6 +274,8 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
         }
     }
 
+    public WorkspaceIntegration? Integration(string key, int memberOrder) => store.Integration(key, memberOrder);
+
     public async Task<WorkspaceIntegration> IntegrateAsync(string key, int memberOrder, string? artefactFolder = null)
     {
         await gate.WaitAsync();

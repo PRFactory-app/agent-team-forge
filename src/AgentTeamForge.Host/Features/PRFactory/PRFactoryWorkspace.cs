@@ -10,6 +10,8 @@ public sealed class PRFactoryWorkspace(TeamWorkspace workspaces)
 
     public WorkspaceSnapshot? Get(string key) => workspaces.Get(key);
 
+    public WorkspaceIntegration? Integration(string key, int memberOrder) => workspaces.Integration(key, memberOrder);
+
     public PhaseBaseFreshness Freshness(PRFactoryHandoverStore store) => new(store, workspaces);
 
     public async Task IntegrateChildrenAsync(WorkspaceSnapshot workspace, string? artefactFolder = null)

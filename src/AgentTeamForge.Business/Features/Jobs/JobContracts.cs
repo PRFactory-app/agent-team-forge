@@ -62,6 +62,8 @@ public sealed record FollowUpRequest(string ParentJobId, string Instruction, str
     public bool QueueFirst { get; init; }
     /// <summary>Keep the turn in ATF's queue while the session runs, instead of handing it to Codex's own queue.</summary>
     public bool HoldNative { get; init; }
+    /// <summary>The text is the user's own words: never deliver it through a Claude session's message socket.</summary>
+    public bool AsUserInput { get; init; }
     public bool ReplaceIfIdle { get; init; } = true;
     public int? TimeoutSeconds { get; init; }
     public int? QueueTtlSeconds { get; init; }

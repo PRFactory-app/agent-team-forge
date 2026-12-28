@@ -917,10 +917,21 @@ public sealed partial class PRFactoryWorkItems(
         var unfinished = allJobs.Where(j => j.Status != JobStatus.Completed).ToList();
         var failed = unfinished.FirstOrDefault(j => !RestartRetryable(j)) ?? unfinished.FirstOrDefault();
         var retryable = unfinished.Count > 0 && unfinished.All(RestartRetryable);
+        // Before the merge and again before the publication; a completion that is only repeated is never held.
+        var holdable = failed is null && teams.ArtefactDelivery(server, item.Id) is null;
+        if (holdable && await UncommittedMembersAsync(item) is { Length: > 0 } held)
+        {
+            await ReportWaitingAsync(item, held, ct);
+            return;
+        }
         if (failed is null && workspace is { RepositoryPath: not null, ReadOnly: false } && managedMembers.Length > 0
             && teams.MemberJob(server, item.Id, "lead", FinalizeTurn) is null)
         {
             await IntegrateAndFinalizeAsync(team, item, workspace, lead, MemberFindings(item, managedMembers), ct);
+            return;
+        }
+        if (holdable && workspace is not null && await MergeLateCommitsAsync(team, item, workspace, lead, ct))
+        {
             return;
         }
         var revivedAway = failed is { Status: JobStatus.Cancelled, IdempotencyKey: { } key } && key.StartsWith("prf-revive:", StringComparison.Ordinal);
