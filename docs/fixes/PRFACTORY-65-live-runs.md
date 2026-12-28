@@ -20,9 +20,9 @@ page.
 - **Daemon:** the published binary of this branch (same code as `7da8e587`), with
   its own state directory, in `herdr` mode. Each agent type had a new daemon.
 - **Ticket:** lightweight planning. The phases before Development ran over the
-  PRFactory MCP server with short texts, so no agent ran them. The task steps
-  above were the description of the ticket. `release-to-worker` then queued
-  Implementation.
+  PRFactory MCP server with short texts, so no agent ran them. The task prompt
+  of the stub runs below was the description of the ticket. `release-to-worker`
+  then queued Implementation.
 - **Agent type:** the built-in default (Claude Code) for M01. For M03, the
   Development phase was set to Codex on `/admin/agents`.
 - **Messages:** sent from the composer on the ticket page with "Interrupt the
