@@ -507,6 +507,9 @@ workspace, or none. It does so only when all of these are true:
   branch moved on, ATF fetches its history into a temporary directory. It adds
   no object and no ref to your repository.
 
+The downloaded `approved-mockup.html` in the workspace root goes with the
+workspace, when the work item had an approved mockup.
+
 The local branches stay. There is no force option and no separate setting:
 `--job`, `--force` and `remove_worktree` do not reach these workspaces. A
 workspace with a release follows the release cleanup of the connector instead.

@@ -24,7 +24,8 @@ public sealed partial class PRFactoryWorkItems(
     PRFactoryPullRequests? pullRequests = null, Func<JobRecord, bool>? reconcileIdleInteractive = null,
     Func<JobRecord, TokenUsage?>? sessionUsage = null, Func<string, string?>? sandboxDowngrade = null,
     Func<string, JobResult>? cancelAndClose = null, TimeProvider? clock = null,
-    Func<string, JobResult>? interruptJob = null, Func<JobRecord, string?>? interruptBlock = null, DurabilityCheckpoints? checkpoints = null)
+    Func<string, JobResult>? interruptJob = null, Func<JobRecord, string?>? interruptBlock = null, DurabilityCheckpoints? checkpoints = null,
+    Func<SubmitJobRequest, bool>? hasAccepted = null)
 {
     readonly TimeProvider clock = clock ?? TimeProvider.System;
 
@@ -43,6 +44,7 @@ public sealed partial class PRFactoryWorkItems(
         }
         var claims = teams.Pending(server);
         RetireQuestions(claims);
+        RetireMockups(claims);
         foreach (var pending in claims)
         {
             // Only an accepted item has a server hold that outlasts the backoff; a pending claim or a legacy lease can expire meanwhile.
@@ -64,10 +66,11 @@ public sealed partial class PRFactoryWorkItems(
                     var coordinator = new PRFactoryHandover(client, handovers, (_, _, _) => Task.FromResult(false));
                     try
                     {
+                        var ownsMockup = PRFactoryUploads.Read(teams, server, id).ApprovedMockup;
                         await coordinator.CleanupReleasedAsync(released,
                             () => teams.MemberJobs(server, id).All(job => getJob(job)?.Status is not
                                 (JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation))
-                                && teams.ExternalMembers(server, id).All(member => member.Closed), TimeSpan.Zero);
+                                && teams.ExternalMembers(server, id).All(member => member.Closed), TimeSpan.Zero, ownsMockup);
                     }
                     catch (InvalidOperationException ex)
                     {
@@ -259,6 +262,7 @@ public sealed partial class PRFactoryWorkItems(
     {
         transportRetry.TryRemove((server, id), out _);
         foreach (var key in lastQuestion.Keys.Where(k => k.Server == server && k.Id == id)) { lastQuestion.TryRemove(key, out _); }
+        foreach (var key in mockups.Keys.Where(k => k.Server == server && k.Id == id)) { DropMockup(key); }
     }
 
     bool FencedQuestionTooSoon(PRFactoryTeamRecord team) =>
@@ -284,6 +288,7 @@ public sealed partial class PRFactoryWorkItems(
     {
         teams.Finish(server, id, state);
         lastQuestion.TryRemove(QuestionKey(id), out _);
+        DropMockup(QuestionKey(id));
     }
 
     /// <summary>The first failure retries on the next tick (a server restart is short); later ones wait 4, 8, 16 and then 30 seconds.</summary>
@@ -428,9 +433,11 @@ public sealed partial class PRFactoryWorkItems(
         // The GET after a 404 belongs to this same question.
         lastQuestion[QuestionKey(team.WorkItemId)] = (jobId, clock.GetTimestamp());
         var accepted = await client.AcceptAtfAsync(team.WorkItemId, machine, lease, jobId, ct, report);
+        SaveMockupVersion(team, item, accepted);
         if (accepted.Result == PRFactoryClient.AcceptanceResult.NotFound)
         {
             var observed = await client.GetAtfAcceptanceAsync(team.WorkItemId, machine, jobId, ct, sandboxV1);
+            SaveMockupVersion(team, item, observed);
             if (observed.Result != PRFactoryClient.AcceptanceResult.NotFound)
             {
                 return await ApplyAcceptanceAsync(team, observed, ct);
@@ -606,6 +613,7 @@ public sealed partial class PRFactoryWorkItems(
             await FinishAsync(team, item, false, $"workspace preparation failed: {ex.Message}", repo?.Directory, ct);
             return;
         }
+        if (workspace is not null && !MockupSettled(item, workspace, ct)) { return; }
         var handoverRequest = baseWip && team.MachineId is Guid handoverMachine && team.AtfJobId is { Length: > 0 } handoverJob
             ? await client.GetHandoverRequestAsync(item.Id, handoverMachine, handoverJob, ct) : null;
         if (handoverRequest is null) { heldReasons.TryRemove((server, item.Id), out _); }
@@ -688,7 +696,10 @@ public sealed partial class PRFactoryWorkItems(
             + "\nUse your lead or child paths from this manifest. Commit changes in each writable repository."
             : item.Prompt;
         // The prompts reference these; there is no env plumbing, so each member's own primary path is stated in text.
-        string Instruction(string member) => baseInstruction + "\n\nPRFACTORY_PRIMARY_REPO_PATH=" + Path.GetFullPath(Cwd(member))
+        // The line depends only on the work item, so a repeated submission has the same instruction whatever the download gave.
+        var mockupLine = workspace is not null && item.ApprovedMockupVersion is not null
+            ? "\nPRFACTORY_MOCKUP_PATH=" + ApprovedMockupOfJob.PathIn(workspace) : "";
+        string Instruction(string member) => baseInstruction + "\n\nPRFACTORY_PRIMARY_REPO_PATH=" + Path.GetFullPath(Cwd(member)) + mockupLine
             + (multiRepo ? "\nPRFACTORY_WORKSPACE_MANIFEST=" + repositorySets!.Get(WorkspaceKey(item.Id))!.ManifestPath : "");
         var instruction = Instruction("lead");
         JobRecord? lead;
@@ -706,6 +717,7 @@ public sealed partial class PRFactoryWorkItems(
         {
             return;
         }
+        await ReportMockupFailureAsync(item, ct);
 
         var externalRepliesDrained = externalNames.Length == 0 || await AdvanceExternalAsync(item, externalNames, ct);
 
@@ -988,6 +1000,13 @@ public sealed partial class PRFactoryWorkItems(
         ? ":" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(atf)))[..12]
         : "";
 
+    string SubmissionKey(Guid id, string member)
+    {
+        var prefix = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(server)))[..12];
+        var memberKey = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(member)))[..12];
+        return $"prf:{prefix}:{id:N}:{memberKey}:0{AcceptanceScope(id)}";
+    }
+
     async Task<JobRecord?> SubmitMember(PRFactoryWorkItem item, string member,
         PRFactoryAgentType agent, string? model, PRFactoryEffort? effort, string instruction, string cwd, bool isolated, CancellationToken ct)
     {
@@ -1004,9 +1023,7 @@ public sealed partial class PRFactoryWorkItems(
             throw new PRFactoryJobSubmissionException($"PRFactory job submit: the team was reported sandboxed but {backend} now runs with full access ({lost})");
         }
         // The same key and exact request resolve a lost local acceptance response to one job.
-        var prefix = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(server)))[..12];
-        var memberKey = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(member)))[..12];
-        var key = $"prf:{prefix}:{item.Id:N}:{memberKey}:0{AcceptanceScope(item.Id)}";
+        var key = SubmissionKey(item.Id, member);
         var result = JobResult.Fail(JobErrors.DaemonUnhealthy);
         await Guard(item.Id, () =>
         {

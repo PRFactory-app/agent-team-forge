@@ -261,6 +261,7 @@ public static class DaemonCommand
         var connectorWorkspaceStore = new PRFactoryWorkspaceStore(database);
         var workspaceRoot = Path.Combine(state.Path, SandboxLaunch.PRFactoryWorkspaces);
         var connectorPublications = new PRFactoryPublicationStore(database);
+        dispatcher.ApprovedMockup = new ApprovedMockupOfJob(authorityRows, connectorTeams, connectorWorkspaceStore).Find;
         var connectorHandovers = new PRFactoryHandoverStore(database);
         using var workspaceCleanup = new PhaseWorkspaceCleanup(store, connectorWorkspaceStore, connectorTeams, authorityRows, connectorHandovers,
             connectorPublications, worktreeCleanup, workspaceRoot, (server, id) => PRFactoryUploads.Read(connectorTeams, server, id));
@@ -400,6 +401,7 @@ public static class DaemonCommand
                         handovers: connectorHandovers, repositorySets: connectorRepositorySets,
                         reconcileIdleInteractive: dispatcher.ReconcileIdleInteractive,
                         onLimit: limit => PRFactoryConnection.PublishLimit(state, limit),
+                        hasAccepted: connectorAccept.HasAccepted,
                         sessionUsage: job => job.SessionId is null ? null : AgentTeamForge.Business.Features.Usage.SessionTokenUsage.ReadFinal(job.Backend, job.SessionId, null, job.Cwd),
                         sandboxDowngrade: backend => connectorAccept.SandboxDowngrade(backend, null),
                         cancelAndClose: connectorStopAgent.CancelAndClose,

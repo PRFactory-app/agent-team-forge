@@ -489,6 +489,63 @@ public sealed class BaseWipHandoverTests
         Assert.False(Directory.Exists(workspace.LeadPath), string.Join('\n', h.Logs));
     }
 
+    /// <summary>A released handover whose cleanup is due; the lead start downloaded the mockup when the claim had a version.</summary>
+    static async Task<(ChainHarness H, string Root)> ReleasedAsync(int? mockupVersion)
+    {
+        var item = Work("Implementation");
+        item.TicketArtefactFolder = "";
+        var h = new ChainHarness(item);
+        h.Server.BaseWipSupported = true;
+        h.Server.ClaimMockupVersion = mockupVersion;
+        h.Server.Mockup = (_, _) => Task.FromResult(ChainServer.Html("<p>approved</p>"u8.ToArray()));
+        await h.TickThroughDownloadAsync(() => h.Adapter(baseWip: true));
+        var key = $"{ChainServer.Url}|{item.Id:D}";
+        var workspace = h.Workspaces.Get(key)!;
+        var released = ChainHarness.Commit(workspace.LeadPath, "work.txt", "released");
+        const string branch = "wip/source/PRF-42";
+        ChainHarness.Git(workspace.LeadPath, "push", "origin", released + ":refs/heads/" + branch);
+        var store = new PRFactoryHandoverStore(h.Database);
+        store.SaveWip(new WipRecord(key, branch, released, null, "reported", "receipt-1"));
+        store.RecordRelease(key, new WipReleaseRecord("release-1", released, DateTimeOffset.UtcNow));
+        h.Teams.Finish(ChainServer.Url, item.Id, "completed");
+        h.RunQueued(_ => { });
+        return (h, workspace.Root);
+    }
+
+    // T27
+    [Fact]
+    public async Task A_released_workspace_with_an_approved_mockup_is_removed()
+    {
+        var (h, root) = await ReleasedAsync(3);
+        using var _ = h;
+        Assert.True(File.Exists(Path.Combine(root, "approved-mockup.html")));
+
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+
+        Assert.False(Directory.Exists(root), string.Join('\n', h.Logs));
+        Assert.DoesNotContain(h.Logs, l => l.Contains("cleanup refused", StringComparison.Ordinal));
+    }
+
+    // T28
+    [Fact]
+    public async Task A_released_workspace_without_a_version_keeps_a_file_with_the_mockup_name()
+    {
+        var (h, root) = await ReleasedAsync(null);
+        var (control, controlRoot) = await ReleasedAsync(3);
+        using var _ = h;
+        using var __ = control;
+        Assert.True(File.Exists(Path.Combine(controlRoot, "approved-mockup.html")));
+        var mine = Path.Combine(root, "approved-mockup.html");
+        File.WriteAllText(mine, "mine");
+
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        await control.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+
+        Assert.False(Directory.Exists(controlRoot), string.Join('\n', control.Logs));
+        Assert.Equal("mine", File.ReadAllText(mine));
+        Assert.Contains(h.Logs, l => l.Contains("cleanup refused", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Cleanup_keeps_worktrees_when_the_lead_moved_past_the_released_receipt()
     {

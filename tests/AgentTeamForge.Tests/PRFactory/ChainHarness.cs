@@ -130,11 +130,11 @@ sealed class ChainHarness : IDisposable
     public PRFactoryWorkItems Adapter(bool baseWip = false, Func<SubmitJobRequest, JobResult>? submit = null,
         Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null, TimeProvider? clock = null,
         Func<FollowUpRequest, JobResult>? followUp = null, Func<string, JobResult>? interruptJob = null,
-        Func<JobRecord, string?>? interruptBlock = null) => new(ChainServer.Url,
+        Func<JobRecord, string?>? interruptBlock = null, Func<string, string?>? leadSessionFor = null) => new(ChainServer.Url,
         Server.Item.RepositoryId is { } repositoryId
             ? SecondaryId is { } secondary ? [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch), new RepositoryMapping(secondary, SecondaryRepo!)]
                 : [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch)] : [], Teams, client ?? Server.Client(),
-        submit ?? Accept.Execute, Store.GetJob, () => { }, log: Logs.Add, externalTeam: External, stopJob: Stop.Execute, followUp: followUp ?? FollowUp.Execute,
+        submit ?? Accept.Execute, Store.GetJob, () => { }, leadSessionFor, log: Logs.Add, externalTeam: External, stopJob: Stop.Execute, followUp: followUp ?? FollowUp.Execute,
         interruptJob: interruptJob ?? (id => Stop.Execute(id, true)), interruptBlock: interruptBlock ?? Dispatcher.InterruptBlock,
         authority: Authority, workspaces: new PRFactoryWorkspace(Workspaces), workspaceRoot: WorkspaceRoot, accounts: Accounts,
         publications: new PRFactoryPublicationStore(Database),
@@ -142,7 +142,7 @@ sealed class ChainHarness : IDisposable
         handovers: baseWip ? new PRFactoryHandoverStore(Database) : null,
         repositorySets: SecondaryId is null ? null : new PRFactoryRepositorySet(new PRFactoryRepositorySetStore(Database),
             new PRFactoryWorkspace(Workspaces), new PRFactoryWorkspaceStore(Database), new PRFactoryHandoverStore(Database)),
-        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, clock: clock, checkpoints: Checkpoints);
+        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, clock: clock, checkpoints: Checkpoints, hasAccepted: Accept.HasAccepted);
 
     DispatchJob? dispatcher;
     /// <summary>Only asked which turns may be interrupted; the test still plays the backend.</summary>
@@ -151,6 +151,26 @@ sealed class ChainHarness : IDisposable
         new AdmissionGate(), Logs.Add);
 
     public Task TickAsync() => Adapter().TickAsync(Machine, CancellationToken.None);
+
+    /// <summary>One tick, the end of each running mockup download, and one more tick.</summary>
+    public async Task TickThroughDownloadAsync(Func<PRFactoryWorkItems>? adapter = null)
+    {
+        adapter ??= () => Adapter();
+        await adapter().TickAsync(Machine, CancellationToken.None);
+        await DownloadsAsync();
+        await adapter().TickAsync(Machine, CancellationToken.None);
+    }
+
+    public async Task DownloadsAsync()
+    {
+        foreach (var id in new[] { Server.Item.Id, Server.Second?.Id }.OfType<Guid>())
+        {
+            if (Adapter().MockupDownload(id) is { } download)
+            {
+                await download.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+            }
+        }
+    }
 
     /// <summary>The production phase cleanup over this harness's stores, with a clock that the test controls.</summary>
     public PhaseWorkspaceCleanup Cleanup(TimeProvider clock, Func<string, Guid, PhaseUploads>? uploads = null,

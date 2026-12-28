@@ -70,7 +70,7 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     public sealed record Acceptance(AcceptanceResult Result, string Disposition, string? Reason = null,
         string? HandoverReleaseId = null, Guid? HandoverRepositoryId = null,
         string? HandoverBaseCommitSha = null, string? StartFromBranch = null, string? StartCommitSha = null,
-        string? Answer = null);
+        string? Answer = null, int? ApprovedMockupVersion = null);
 
     public void LogLegacyOnce(Action<string>? log)
     {
@@ -239,7 +239,7 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
         return new(disposition == "accepted" ? AcceptanceResult.Confirmed : AcceptanceResult.Conflict,
             disposition, item.DispositionReason is { } reason ? SafeText(reason) : disposition == "accepted" ? null : "server_" + disposition,
             item.HandoverReleaseId, item.HandoverRepositoryId, item.HandoverBaseCommitSha,
-            item.StartFromBranch, item.StartCommitSha, Describe(response, null));
+            item.StartFromBranch, item.StartCommitSha, Describe(response, null), item.ApprovedMockupVersion);
     }
 
     // An explicit authority-disposition-v1 value wins; older servers only expose work-item status.
@@ -277,6 +277,22 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
             "failed" => "revoked",
             _ => "reconciliation-needed"
         };
+    }
+
+    /// <summary>
+    /// The frozen approved mockup of a work item. A refusal is <see cref="InvalidDataException"/> with a reason that has no server text.
+    /// A rejected token is only a failed download here; the next other worker call handles it.
+    /// </summary>
+    public async Task<byte[]> GetApprovedMockupAsync(Guid id, CancellationToken ct)
+    {
+        using var response = await httpClient.GetAsync($"api/worker/work-items/{id:D}/approved-mockup", ct);
+        if (response.StatusCode != HttpStatusCode.OK) { throw new InvalidDataException($"the server answered HTTP {(int)response.StatusCode}"); }
+        if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/html", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidDataException("the content type is not text/html");
+        }
+        var body = await response.Content.ReadAsByteArrayAsync(ct);
+        return body.Length > 0 ? body : throw new InvalidDataException("the body is empty");
     }
 
     public async Task<IReadOnlyList<PRFactoryCommand>> DrainCommandsAsync(Guid id, Guid lease, CancellationToken ct)

@@ -271,7 +271,7 @@ public sealed record SandboxLaunch(string GitCommonDir, string GitDir, string? C
 
     /// <summary>Resolves the git layout of the working directory and writes the Claude settings file when the backend needs one.</summary>
     public static SandboxLaunch Create(string workingDirectory, string backend, string settingsDirectory, string jobId, string? home = null, GitLayout? trustedLayout = null,
-        SandboxSettings? settings = null, string? stateRoot = null)
+        SandboxSettings? settings = null, string? stateRoot = null, string? approvedMockup = null)
     {
         home ??= SandboxPolicy.Home();
         settings ??= SandboxSettings.Default;
@@ -289,7 +289,7 @@ public sealed record SandboxLaunch(string GitCommonDir, string GitDir, string? C
             settingsFile = Path.Combine(settingsDirectory, jobId + ".claude-settings.json");
             var temporary = settingsFile + ".tmp";
             using (var stream = new FileStream(temporary, PrivateFiles.Options(FileMode.Create, FileAccess.Write)))
-            using (var writer = new StreamWriter(stream)) { writer.Write(ClaudeSettings(denyRead, settings.Network ? domains : null, caches).ToJsonString()); }
+            using (var writer = new StreamWriter(stream)) { writer.Write(ClaudeSettings(denyRead, settings.Network ? domains : null, caches, approvedMockup).ToJsonString()); }
             File.Move(temporary, settingsFile, overwrite: true);
         }
         return new(layout?.CommonDir ?? "", layout?.GitDir ?? "", settingsFile)
@@ -305,7 +305,8 @@ public sealed record SandboxLaunch(string GitCommonDir, string GitDir, string? C
     /// Claude's sandbox settings (ADR 0013). No unix-socket allowance: `atf mcp` is a stdio server the CLI starts outside the sandbox.
     /// Null <paramref name="allowedDomains"/> is network off: without a network entry the proxy denies every domain under dontAsk.
     /// </summary>
-    internal static JsonObject ClaudeSettings(IReadOnlyList<string> denyRead, IReadOnlyList<string>? allowedDomains, IReadOnlyList<string> cachePaths)
+    internal static JsonObject ClaudeSettings(IReadOnlyList<string> denyRead, IReadOnlyList<string>? allowedDomains, IReadOnlyList<string> cachePaths,
+        string? readOnlyFile = null)
     {
         var sandbox = new JsonObject
         {
@@ -320,12 +321,30 @@ public sealed record SandboxLaunch(string GitCommonDir, string GitDir, string? C
             },
         };
         if (allowedDomains is not null) { sandbox["network"] = new JsonObject { ["allowedDomains"] = new JsonArray([.. allowedDomains.Select(p => (JsonNode)p)]) }; }
+        string[] allow = ["Edit(./**)", "Read(./**)", "mcp__agentteamforge", .. ReadRules(readOnlyFile)];
         return new JsonObject
         {
-            ["permissions"] = new JsonObject { ["allow"] = new JsonArray("Edit(./**)", "Read(./**)", "mcp__agentteamforge") },
+            ["permissions"] = new JsonObject
+            {
+                ["allow"] = new JsonArray([.. allow.Select(r => (JsonNode)r)]),
+            },
             ["sandbox"] = sandbox,
             ["disableAllHooks"] = true,
         };
+    }
+
+    /// <summary>
+    /// The Read rules for one file outside the working directory, for its path as written and as resolved. A link or an absent
+    /// file gets none. Codex needs no rule: its profile reads everything.
+    /// </summary>
+    static IEnumerable<string> ReadRules(string? file)
+    {
+        if (file is null || !File.Exists(file) || new FileInfo(file).LinkTarget is not null) { return []; }
+        var full = Path.GetFullPath(file);
+        // "//" is an absolute path; the characters of a pattern are escaped, the backslash first.
+        return new[] { full, Terminals.PhysicalPath.Resolve(full) ?? full }.Distinct(StringComparer.Ordinal)
+            .Select(path => "Read(//" + "\\[]*?".Aggregate(path.TrimStart('/'),
+                (text, special) => text.Replace(special.ToString(), "\\" + special, StringComparison.Ordinal)) + ")");
     }
 
     /// <summary>The Codex permission profile for `exec` and the TUI. `managedMcp` adds the approval mode the launch's MCP server needs under approval never.</summary>
