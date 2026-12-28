@@ -174,6 +174,80 @@ public sealed class BaseWipHandoverTests
         Assert.Single(h.Teams.MemberJobs(ChainServer.Url, item.Id));
     }
 
+    [Fact]
+    public async Task Blocked_ticket_that_contains_the_current_base_starts_at_the_next_automatic_check()
+    {
+        using var h = ContinuationOnNewerBase(out var item, out var current);
+        var clock = new MessageInterruptTests.TestClock();
+        var moved = false;
+        h.Server.Intercept = request =>
+        {
+            if (!moved && request.RequestUri!.AbsolutePath.EndsWith("/handover-request", StringComparison.Ordinal))
+            {
+                moved = true;
+                ChainHarness.Commit(h.Repo, "base.txt", "remote edit");
+                ChainHarness.Git(h.Repo, "push", "origin", "main");
+            }
+            return null;
+        };
+        await TickBaseWip(h, clock, 4);
+        Assert.Single(h.Server.BaseConflicts);
+        Assert.Empty(h.Teams.MemberJobs(ChainServer.Url, item.Id));
+
+        ChainHarness.Git(h.Repo, "reset", "--hard", current);
+        ChainHarness.Git(h.Repo, "push", "--force", "origin", "main");
+        clock.Advance(TimeSpan.FromSeconds(15));
+        await TickBaseWip(h, clock);
+
+        Assert.Single(h.Teams.MemberJobs(ChainServer.Url, item.Id));
+        Assert.Single(h.Server.BaseConflicts);
+        Assert.Equal(0, h.Server.RepositoryResults.Last().GetProperty("refreshAction").GetInt32());
+    }
+
+    [Fact]
+    public async Task Wip_report_after_a_start_without_a_rebase_counts_only_ticket_commits()
+    {
+        using var h = ContinuationOnNewerBase(out _, out var current);
+        var clock = new MessageInterruptTests.TestClock();
+        await TickBaseWip(h, clock);
+        var (lead, _) = h.StartOne();
+        var head = ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
+
+        await TickBaseWip(h, clock);
+
+        var report = Assert.Single(h.Server.WipReports, r => r.GetProperty("headSha").GetString() == head);
+        Assert.Equal(2, report.GetProperty("commitCount").GetInt32());
+        Assert.Equal(current, report.GetProperty("baseCommitSha").GetString());
+    }
+
+    /// <summary>A continuation with one commit on a base two commits newer than the recorded one.</summary>
+    static ChainHarness ContinuationOnNewerBase(out PRFactoryWorkItem item, out string current)
+    {
+        item = new PRFactoryWorkItem
+        {
+            Id = Guid.NewGuid(),
+            TicketKey = "PRF-42",
+            Type = "Implementation",
+            RepositoryId = Guid.NewGuid(),
+            LeaseToken = Guid.NewGuid(),
+            AttemptCount = 1,
+            AgentType = PRFactoryAgentType.Codex,
+            Prompt = "Continue",
+            StartFromBranch = "implementation"
+        };
+        var h = new ChainHarness(item);
+        ChainHarness.Commit(h.Repo, "base.txt", "first");
+        current = ChainHarness.Commit(h.Repo, "base.txt", "second");
+        ChainHarness.Git(h.Repo, "push", "origin", "main");
+        ChainHarness.Git(h.Repo, "checkout", "-b", "implementation");
+        item.StartCommitSha = ChainHarness.Commit(h.Repo, "base.txt", "prior edit");
+        ChainHarness.Git(h.Repo, "push", "origin", "implementation");
+        ChainHarness.Git(h.Repo, "checkout", "main");
+        item.BaseSnapshot = new("main", h.BaseSha);
+        h.Server.BaseWipSupported = true;
+        return h;
+    }
+
     /// <summary>A continuation whose base gets a conflicting commit on the first pass, so its refresh stops.</summary>
     static ChainHarness ConflictingContinuation()
     {
