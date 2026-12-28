@@ -1,6 +1,7 @@
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
+using AgentTeamForge.Tests.Load;
 using AgentTeamForge.Tests.Support;
 using Microsoft.Data.Sqlite;
 
@@ -8,7 +9,46 @@ namespace AgentTeamForge.Tests.Features.Jobs;
 
 public sealed class SchemaTests
 {
-    const string UndoV37 = "DROP TABLE prfactory_workspace_removals; DELETE FROM schema_migrations WHERE version=41; ALTER TABLE prfactory_stream_positions DROP COLUMN result_final; DELETE FROM schema_migrations WHERE version=40; ALTER TABLE prfactory_publications DROP COLUMN documents; DELETE FROM schema_migrations WHERE version=39; DROP TABLE prfactory_messages; DELETE FROM schema_migrations WHERE version=38; DROP INDEX events_run; DROP INDEX jobs_parent; DROP INDEX jobs_requested_parent; DROP INDEX native_claude_child; DELETE FROM schema_migrations WHERE version=37; ";
+    const string UndoV37 = UndoV42 + "DROP TABLE prfactory_workspace_removals; DELETE FROM schema_migrations WHERE version=41; ALTER TABLE prfactory_stream_positions DROP COLUMN result_final; DELETE FROM schema_migrations WHERE version=40; ALTER TABLE prfactory_publications DROP COLUMN documents; DELETE FROM schema_migrations WHERE version=39; DROP TABLE prfactory_messages; DELETE FROM schema_migrations WHERE version=38; DROP INDEX events_run; DROP INDEX jobs_parent; DROP INDEX jobs_requested_parent; DROP INDEX native_claude_child; DELETE FROM schema_migrations WHERE version=37; ";
+
+    const string UndoV42 = "DROP INDEX IF EXISTS jobs_status; DROP INDEX IF EXISTS jobs_session; DROP INDEX IF EXISTS jobs_fenced; DELETE FROM schema_migrations WHERE version=42; ";
+
+    [Fact]
+    public void Version_41_gets_the_job_indexes_and_keeps_all_rows()
+    {
+        using var dir = new TempStateDir();
+        var path = dir.File("jobs.db");
+        JobDatabase.Create(path, TimeSpan.FromSeconds(1));
+        using (var db = LoadDatabase.Open(path))
+        {
+            LoadDatabase.Execute(db, UndoV42 + """
+                INSERT INTO jobs(job_id,principal,team,target_agent,operation,idempotency_key,fingerprint,instruction,options,status,accepted_at,updated_at,session_id,session_fenced,result_text)
+                    VALUES ('j1','p','t','a','submit','k1','f','räksmörgås','','completed','now','now',NULL,1,'');
+                INSERT INTO jobs(job_id,principal,team,target_agent,operation,idempotency_key,fingerprint,instruction,options,status,accepted_at,updated_at,session_id,parent_job_id)
+                    VALUES ('j2','p','t','a','submit','k2','f','work','','queued','now','now','s','j1');
+                INSERT INTO runs(run_id,job_id,generation,correlation,state,started_at) VALUES ('r1','j1',1,'c','completed','now');
+                INSERT INTO events(job_id,run_id,kind,created_at) VALUES ('j1','r1','completed','now'),('j2',NULL,'accepted','now');
+                INSERT INTO wake_targets(target_key,generation,kind,address,secret,home,registered_at) VALUES ('w',1,'pi','a','','','now');
+                INSERT INTO wake_jobs(job_id,target_key) VALUES ('j1','w');
+                INSERT INTO external_teams(team_id,owner_key,created_at) VALUES ('team','owner','now');
+                INSERT INTO external_messages(team_id,sender,recipient,text,created_at) VALUES ('team','m','lead','ett','now'),('team','m','lead','två','now');
+                INSERT INTO prfactory_teams(server,work_item_id,claimed_json,created_at,updated_at) VALUES ('s','i','{}','now','now');
+                INSERT INTO prfactory_workspaces(workspace_key,snapshot) VALUES ('s|i','{}');
+                INSERT INTO prfactory_artefact_delivery(server,work_item_id,payload) VALUES ('s','i','document');
+                """);
+        }
+        var before = LoadDatabase.Content(path);
+
+        JobDatabase.Open(path, TimeSpan.FromSeconds(1));
+        JobDatabase.Open(path, TimeSpan.FromSeconds(1));
+
+        using var check = LoadDatabase.Open(path);
+        Assert.Equal(42, LoadDatabase.Scalar(check, "SELECT max(version) FROM schema_migrations"));
+        Assert.Equal(1, LoadDatabase.Scalar(check, "SELECT count(*) FROM schema_migrations WHERE version=42"));
+        Assert.Equal(3, LoadDatabase.Scalar(check, "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('jobs_status','jobs_session','jobs_fenced')"));
+        Assert.Equal(1, LoadDatabase.Scalar(check, "SELECT partial FROM pragma_index_list('jobs') WHERE name='jobs_fenced'"));
+        Assert.Equal(before, LoadDatabase.Content(path));
+    }
 
     [Fact]
     public void Version_40_adds_the_workspace_removals_table_and_keeps_the_workspaces()
@@ -37,7 +77,7 @@ public sealed class SchemaTests
         using (var connection = database.OpenConnection())
         {
             using var command = connection.CreateCommand();
-            command.CommandText = "DROP TABLE prfactory_workspace_removals; DELETE FROM schema_migrations WHERE version=41;";
+            command.CommandText = UndoV42 + "DROP TABLE prfactory_workspace_removals; DELETE FROM schema_migrations WHERE version=41;";
             command.ExecuteNonQuery();
         }
 
@@ -47,7 +87,7 @@ public sealed class SchemaTests
         using var check = upgraded.OpenConnection();
         using var query = check.CreateCommand();
         query.CommandText = "SELECT (SELECT max(version) FROM schema_migrations)||'|'||(SELECT count(*) FROM prfactory_workspace_removals)";
-        Assert.Equal("41|0", query.ExecuteScalar());
+        Assert.Equal("42|0", query.ExecuteScalar());
         Assert.Equal(before, Rows());
     }
 
