@@ -28,22 +28,65 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         (SELECT coalesce(max(e.seq),0) FROM events e WHERE e.job_id=j.job_id), j.worktree_common_dir
         """;
 
-    const string SessionPeers = """
+    // CROSS JOIN fixes the join order: the planner otherwise builds a temporary index over all jobs on each call.
+    internal const string SessionPeers = """
         WITH RECURSIVE ancestors(id,parent) AS (
             SELECT job_id,parent_job_id FROM jobs WHERE job_id=$id
-            UNION SELECT j.job_id,j.parent_job_id FROM jobs j JOIN ancestors a ON j.job_id=a.parent
+            UNION SELECT j.job_id,j.parent_job_id FROM ancestors a CROSS JOIN jobs j ON j.job_id=a.parent
                 WHERE j.backend=(SELECT backend FROM jobs WHERE job_id=$id)),
         peers(id) AS (
             SELECT id FROM ancestors
-            UNION SELECT j.job_id FROM jobs j JOIN ancestors a ON j.session_id=(SELECT session_id FROM jobs WHERE job_id=a.id)
+            UNION SELECT j.job_id FROM ancestors a CROSS JOIN jobs j ON j.session_id=(SELECT session_id FROM jobs WHERE job_id=a.id)
                 AND j.backend=(SELECT backend FROM jobs WHERE job_id=$id)
-            UNION SELECT j.job_id FROM jobs j JOIN peers p ON j.parent_job_id=p.id
+            UNION SELECT j.job_id FROM peers p CROSS JOIN jobs j ON j.parent_job_id=p.id
                 WHERE j.backend=(SELECT backend FROM jobs WHERE job_id=$id))
         SELECT id FROM peers
         """;
 
+    // The SQL of the queries that run on a timer or a poll is internal, so a test can read their query plans.
+    internal const string SessionFencedSql = $"SELECT count(*) FROM jobs WHERE session_fenced=1 AND job_id IN ({SessionPeers})";
+
+    internal const string RunningPeerCountSql = $"SELECT count(*) FROM jobs WHERE status='running' AND job_id IN ({SessionPeers})";
+
+    internal const string ExpiredQueuedSql = "SELECT job_id FROM jobs WHERE status='queued' AND queue_deadline IS NOT NULL AND queue_deadline <= $now";
+
+    /// <summary>The queued native follow-ups of one backend, told apart by their option.</summary>
+    internal static string NativeCandidatesSql(string option) =>
+        $"SELECT {JobColumns} FROM jobs j JOIN dispatch_intents i ON i.job_id=j.job_id WHERE i.state='unattempted' AND j.status='queued' AND (j.queue_deadline IS NULL OR j.queue_deadline>$now) AND instr(j.options,';{option}=1')>0 ORDER BY i.created_at,i.rowid";
+
+    /// <summary>An earlier ordinary resume or native turn of the same session.</summary>
+    internal const string EarlierTurnSql = """
+        SELECT count(*) FROM jobs k LEFT JOIN jobs q ON q.job_id=k.parent_job_id
+        WHERE k.job_id<>$id AND k.status IN ('queued','running')
+          AND (k.session_id=$session OR q.session_id=$session)
+          AND k.rowid < (SELECT rowid FROM jobs WHERE job_id=$id)
+        """;
+
+    /// <summary><paramref name="settling"/> names the parameters of the jobs whose turns the dispatcher still owns.</summary>
+    internal static string ClaimCandidatesSql(IReadOnlyList<string> settling) => $"""
+        SELECT i.job_id, p.job_id, p.status, p.session_id, j.options
+        FROM dispatch_intents i JOIN jobs j ON j.job_id = i.job_id
+        LEFT JOIN jobs p ON p.job_id = j.parent_job_id
+        WHERE i.state='unattempted' AND j.status='queued'
+          AND NOT EXISTS (SELECT 1 FROM jobs p WHERE p.job_id=j.parent_job_id AND p.status='queued')
+          AND NOT EXISTS (SELECT 1 FROM jobs p JOIN native_codex_attempts n ON n.thread_id=p.session_id
+              WHERE p.job_id=j.parent_job_id AND n.state IN ('sent','received'))
+          AND NOT EXISTS (SELECT 1 FROM jobs p JOIN native_claude_attempts n ON n.session_id=p.session_id
+              WHERE p.job_id=j.parent_job_id AND n.state IN ('posting','posted','received'))
+          AND (j.queue_deadline IS NULL OR j.queue_deadline > $now) AND NOT EXISTS (
+            SELECT 1 FROM jobs p CROSS JOIN jobs k
+            WHERE p.job_id = j.parent_job_id
+              -- The jobs that can hold a session, found through the indexes and not through a read of every job.
+              AND k.job_id IN (SELECT job_id FROM jobs WHERE status='running'
+                  UNION ALL SELECT job_id FROM jobs WHERE session_fenced=1{(settling.Count == 0 ? "" :
+                      " UNION ALL SELECT job_id FROM jobs WHERE job_id IN (" + string.Join(",", settling) + ")")})
+              AND k.backend=p.backend AND (k.job_id = p.job_id OR k.session_id = p.session_id OR EXISTS (
+                  SELECT 1 FROM jobs q WHERE q.job_id = k.parent_job_id AND q.session_id = p.session_id)))
+        ORDER BY i.created_at, i.rowid
+        """;
+
     static bool SessionFenced(SqliteConnection connection, SqliteTransaction? tx, string jobId) =>
-        Scalar(connection, tx, $"SELECT count(*) FROM jobs WHERE session_fenced=1 AND job_id IN ({SessionPeers})", ("$id", jobId)) > 0;
+        Scalar(connection, tx, SessionFencedSql, ("$id", jobId)) > 0;
 
     public IReadOnlyList<string> GetSessionJobs(string jobId) => Read(connection =>
     {
@@ -513,25 +556,8 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         // A terminal commit can precede backend disposal (retaining an interactive
         // tab or reaping a headless child). The dispatcher still owns those turns.
         var settling = settlingJobs?.Select((id, index) => ("$settling" + index, (object?)id)).ToArray() ?? [];
-        var settlingSql = settling.Length == 0 ? "0" : "k.job_id IN (" + string.Join(",", settling.Select(p => p.Item1)) + ")";
         var candidates = new List<(string JobId, string? ParentId, string? ParentStatus, string? ParentSession, string Options)>();
-        using (var command = Command(connection, tx, $"""
-            SELECT i.job_id, p.job_id, p.status, p.session_id, j.options
-            FROM dispatch_intents i JOIN jobs j ON j.job_id = i.job_id
-            LEFT JOIN jobs p ON p.job_id = j.parent_job_id
-            WHERE i.state='unattempted' AND j.status='queued'
-              AND NOT EXISTS (SELECT 1 FROM jobs p WHERE p.job_id=j.parent_job_id AND p.status='queued')
-              AND NOT EXISTS (SELECT 1 FROM jobs p JOIN native_codex_attempts n ON n.thread_id=p.session_id
-                  WHERE p.job_id=j.parent_job_id AND n.state IN ('sent','received'))
-              AND NOT EXISTS (SELECT 1 FROM jobs p JOIN native_claude_attempts n ON n.session_id=p.session_id
-                  WHERE p.job_id=j.parent_job_id AND n.state IN ('posting','posted','received'))
-              AND (j.queue_deadline IS NULL OR j.queue_deadline > $now) AND NOT EXISTS (
-                SELECT 1 FROM jobs p JOIN jobs k ON (k.status='running' OR k.session_fenced=1 OR {settlingSql})
-                WHERE p.job_id = j.parent_job_id
-                  AND k.backend=p.backend AND (k.job_id = p.job_id OR k.session_id = p.session_id OR EXISTS (
-                      SELECT 1 FROM jobs q WHERE q.job_id = k.parent_job_id AND q.session_id = p.session_id)))
-            ORDER BY i.created_at, i.rowid
-            """, [("$now", Now()), .. settling]))
+        using (var command = Command(connection, tx, ClaimCandidatesSql([.. settling.Select(p => p.Item1)]), [("$now", Now()), .. settling]))
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
@@ -602,7 +628,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     {
         using var tx = connection.BeginTransaction(deferred: false);
         var candidates = new List<JobRecord>();
-        using (var command = Command(connection, tx, $"SELECT {JobColumns} FROM jobs j JOIN dispatch_intents i ON i.job_id=j.job_id WHERE i.state='unattempted' AND j.status='queued' AND (j.queue_deadline IS NULL OR j.queue_deadline>$now) AND instr(j.options,';native_codex=1')>0 ORDER BY i.created_at,i.rowid", ("$now", Now())))
+        using (var command = Command(connection, tx, NativeCandidatesSql("native_codex"), ("$now", Now())))
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read()) { candidates.Add(ReadJob(reader)); }
@@ -611,8 +637,8 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         {
             if (eligible is not null && !eligible(job.JobId)) { continue; }
             // A held turn stays in ATF's queue while any turn of its session runs, so a priority turn can still pass it.
-            if (job.Options.Contains(";hold_native=1", StringComparison.Ordinal) && Scalar(connection, tx,
-                $"SELECT count(*) FROM jobs WHERE status='running' AND job_id IN ({SessionPeers})", ("$id", job.JobId)) > 0) { continue; }
+            if (job.Options.Contains(";hold_native=1", StringComparison.Ordinal)
+                && Scalar(connection, tx, RunningPeerCountSql, ("$id", job.JobId)) > 0) { continue; }
             if (job.ParentJobId is not { } parentId || GetJob(connection, tx, parentId) is not { SessionId: { } thread } parent
                 || parent.Status == JobStatus.Queued
                 || parent.Backend != "codex" || SessionFenced(connection, tx, parentId)
@@ -645,7 +671,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     {
         using var tx = connection.BeginTransaction(deferred: false);
         var candidates = new List<JobRecord>();
-        using (var command = Command(connection, tx, $"SELECT {JobColumns} FROM jobs j JOIN dispatch_intents i ON i.job_id=j.job_id WHERE i.state='unattempted' AND j.status='queued' AND (j.queue_deadline IS NULL OR j.queue_deadline>$now) AND instr(j.options,';native_claude=1')>0 ORDER BY i.created_at,i.rowid", ("$now", Now())))
+        using (var command = Command(connection, tx, NativeCandidatesSql("native_claude"), ("$now", Now())))
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read()) { candidates.Add(ReadJob(reader)); }
@@ -664,12 +690,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
                 continue;
             }
             // An earlier ordinary resume or native turn owns the session first.
-            if (Scalar(connection, tx, """
-                SELECT count(*) FROM jobs k LEFT JOIN jobs q ON q.job_id=k.parent_job_id
-                WHERE k.job_id<>$id AND k.status IN ('queued','running')
-                  AND (k.session_id=$session OR q.session_id=$session)
-                  AND k.rowid < (SELECT rowid FROM jobs WHERE job_id=$id)
-                """, ("$id", job.JobId), ("$session", session)) > 0)
+            if (Scalar(connection, tx, EarlierTurnSql, ("$id", job.JobId), ("$session", session)) > 0)
             {
                 continue;
             }
@@ -1194,8 +1215,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         using var tx = connection.BeginTransaction(deferred: false);
         var now = Now();
         var expired = new List<string>();
-        using (var select = Command(connection, tx,
-            "SELECT job_id FROM jobs WHERE status='queued' AND queue_deadline IS NOT NULL AND queue_deadline <= $now", ("$now", now)))
+        using (var select = Command(connection, tx, ExpiredQueuedSql, ("$now", now)))
         using (var reader = select.ExecuteReader())
         {
             while (reader.Read())

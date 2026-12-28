@@ -5,6 +5,7 @@ using AgentTeamForge.Business.Features.Agents.Terminals;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
+using AgentTeamForge.Tests.Load;
 using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Jobs;
@@ -80,6 +81,35 @@ public sealed class DispatchFaultTests
         Assert.Equal("dispatcher_fault", dispatcher.HaltReason);
         Assert.Equal(JobStatus.NeedsReconciliation, f.Store.GetJob(first.JobId)!.Status);
         Assert.Equal(JobStatus.Queued, f.Store.GetJob(second.JobId)!.Status);
+    }
+
+    [Fact]
+    public async Task Failed_queue_sweep_makes_submit_return_daemon_unhealthy()
+    {
+        using var f = new JobFixture();
+        var expired = f.Accept().Execute(new SubmitJobRequest("k1", "work", null, false) { QueueTtlSeconds = 60 }).Job!;
+        using (var db = LoadDatabase.Open(f.DatabasePath))
+        {
+            LoadDatabase.Execute(db, "UPDATE jobs SET queue_deadline='2000-01-01T00:00:00.0000000+00:00'");
+            // A constraint error is permanent. The claim query skips the expired job, so only the sweep can fail.
+            LoadDatabase.Execute(db, "CREATE TRIGGER fail_ttl BEFORE UPDATE ON jobs WHEN NEW.reason_code='queue_ttl' BEGIN SELECT RAISE(ABORT,'test'); END");
+        }
+        var logs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var dispatcher = new DispatchJob(f.Store, new ScriptedBackend(_ => []), f.Limits, DurabilityCheckpoints.None, f.Admission, logs.Enqueue);
+        using var lifetime = new CancellationTokenSource(Bounded.ScenarioDeadline);
+
+        await dispatcher.RunAsync(lifetime.Token);
+
+        Assert.False(lifetime.IsCancellationRequested);
+        Assert.Equal(JobErrors.DaemonUnhealthy, f.Accept().Execute(new SubmitJobRequest("k2", "work", null, false)).Error);
+        Assert.Equal("dispatcher_fault", dispatcher.HaltReason);
+        Assert.Contains(logs, line => line.StartsWith("queue sweep failed", StringComparison.Ordinal));
+        Assert.DoesNotContain(logs, line => line.StartsWith("dispatch claim failed", StringComparison.Ordinal));
+        Assert.Equal(JobStatus.Queued, f.Store.GetJob(expired.JobId)!.Status);
+        Assert.Empty(f.Store.GetRuns(expired.JobId));
+        using var check = LoadDatabase.Open(f.DatabasePath);
+        Assert.Equal(0, LoadDatabase.Scalar(check, "SELECT count(*) FROM events WHERE kind='cancelled'"));
+        Assert.Equal(1, LoadDatabase.Scalar(check, "SELECT count(*) FROM jobs"));
     }
 
     [Fact]

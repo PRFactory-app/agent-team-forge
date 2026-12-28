@@ -136,6 +136,20 @@ daemon runs SQLite's `quick_check` on every start and refuses a damaged database
 before reporting ready; `atf start` then prints the SQLite error, the available
 backups and these steps.
 
+### Upgrade from 0.2.19 or older (schema 42)
+
+The first start of the new version adds three indexes to the database. It keeps
+all data. CAUTION: Make a backup before the upgrade. 0.2.19 cannot open the
+upgraded database, and there is no downgrade of the database.
+
+1. Stop the daemon: `atf stop`.
+2. Copy `jobs.db` out of the state directory. Copy `jobs.db-wal` and
+   `jobs.db-shm` also, if they exist.
+3. Upgrade.
+
+To return to 0.2.19, you need a database backup from before the upgrade. Restore
+it as described above.
+
 Run `"$HOME/.local/bin/atf" uninstall` (or `atf uninstall` on Windows) to remove
 the binaries, ATF-owned client registrations, Pi wake entry, and login
 autostart. Shared Pi adapter packages, unrelated client settings, and state

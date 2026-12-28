@@ -1,6 +1,7 @@
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Hosting;
 using AgentTeamForge.Tests.Hosting;
+using AgentTeamForge.Tests.Load;
 using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Scenarios;
@@ -48,6 +49,49 @@ public sealed class StateIntegrityScenarios
         }
         await rig.StartDaemonAsync();
         Assert.Equal(JobStatus.Completed, (await rig.GetAsync(accepted.Job.JobId)).Job!.Status);
+    }
+
+    [Fact]
+    public async Task Failed_migration_keeps_version_41_and_start_names_the_log()
+    {
+        using var rig = new SpikeRig();
+        await rig.InitAsync();
+        await rig.StartDaemonAsync();
+        var accepted = await rig.SubmitAsync("before-upgrade", "kept");
+        await rig.WaitForStatusAsync(accepted.Job!.JobId, JobStatus.Completed);
+        Assert.Equal(0, (await rig.RunToExitAsync(["stop", "--state-dir", rig.StateDir])).Exit);
+        var database = Path.Combine(rig.StateDir, "jobs.db");
+        using (var db = LoadDatabase.Open(database))
+        {
+            // Version 42 creates jobs_status first, then fails on this name, so the rollback must remove jobs_status.
+            LoadDatabase.Execute(db, """
+                DROP INDEX IF EXISTS jobs_status; DROP INDEX IF EXISTS jobs_session; DROP INDEX IF EXISTS jobs_fenced;
+                DELETE FROM schema_migrations WHERE version=42;
+                CREATE INDEX jobs_session ON jobs(team);
+                """);
+        }
+        var before = LoadDatabase.Content(database);
+        try
+        {
+            var (startExit, _, startError) = await rig.RunToExitAsync(["start", "--state-dir", rig.StateDir]);
+            var (daemonExit, _, daemonError) = await rig.RunToExitAsync(["daemon", "--state-dir", rig.StateDir]);
+
+            Assert.Equal(1, startExit);
+            Assert.Contains("jobs_session", startError, StringComparison.Ordinal);
+            Assert.Contains(Path.Combine(rig.StateDir, "daemon.log"), startError, StringComparison.Ordinal);
+            Assert.Equal(70, daemonExit);
+            Assert.DoesNotContain(" ready pid=", daemonError, StringComparison.Ordinal);
+            using var check = LoadDatabase.Open(database, readOnly: true);
+            Assert.Equal(41, LoadDatabase.Scalar(check, "SELECT max(version) FROM schema_migrations"));
+            Assert.Equal(0, LoadDatabase.Scalar(check, "SELECT count(*) FROM sqlite_master WHERE name IN ('jobs_status','jobs_fenced')"));
+            Assert.Equal(before, LoadDatabase.Content(database));
+            using var free = DaemonLock.TryAcquire(Path.Combine(rig.StateDir, "daemon.lock"));
+            Assert.NotNull(free);
+        }
+        finally
+        {
+            await rig.RunToExitAsync(["stop", "--state-dir", rig.StateDir]);
+        }
     }
 
     [Fact]

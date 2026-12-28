@@ -1,12 +1,41 @@
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.Business.Features.Recovery;
 using AgentTeamForge.DAL.Features.Jobs;
+using AgentTeamForge.Tests.Load;
 using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Jobs;
 
 public sealed class SessionFenceTests
 {
+    [Fact]
+    public void Session_peers_contain_the_same_session_and_descendants_of_one_backend_only()
+    {
+        using var f = new JobFixture();
+        string Add(string key, string backend, string? session, string? parent = null)
+        {
+            var id = f.Submit(key).JobId;
+            using var db = LoadDatabase.Open(f.DatabasePath);
+            LoadDatabase.Execute(db, "UPDATE jobs SET backend=$b,session_id=$s,parent_job_id=$p WHERE job_id=$id",
+                ("$id", id), ("$b", backend), ("$s", session), ("$p", parent));
+            return id;
+        }
+        var root = Add("root", "claude", "s1");
+        var follow = Add("follow", "claude", "s1", root);
+        var queued = Add("queued", "claude", null, follow);
+        var others = new[] { Add("codex", "codex", "s1"), Add("s2", "claude", "s2"), Add("alone", "claude", null) };
+        string[] group = [root, follow, queued];
+
+        foreach (var id in group)
+        {
+            Assert.Equal(group.Order(StringComparer.Ordinal), f.Store.GetSessionJobs(id).Order(StringComparer.Ordinal));
+        }
+        f.Store.FenceSession(follow);
+
+        Assert.All(group, id => Assert.True(f.Store.IsSessionFenced(id)));
+        Assert.All(others, id => Assert.False(f.Store.IsSessionFenced(id)));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]

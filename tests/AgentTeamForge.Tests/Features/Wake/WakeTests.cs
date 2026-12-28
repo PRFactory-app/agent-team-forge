@@ -9,6 +9,7 @@ using AgentTeamForge.Business.Features.External;
 using AgentTeamForge.Host.Features.Jobs;
 using AgentTeamForge.Host.Features.Wake;
 using AgentTeamForge.Host.Transport;
+using AgentTeamForge.Tests.Load;
 using AgentTeamForge.Tests.Support;
 using System.Net.Sockets;
 using System.Text;
@@ -155,6 +156,48 @@ public sealed class WakeTests
         await coordinator.TickAsync(TestContext.Current.CancellationToken);
 
         Assert.DoesNotContain("provider_policy_block", poster.Attempts.First(a => a.Target.Key == first.Key).Notice, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Pending_counts_each_active_target_separately_and_ignores_inactive_targets()
+    {
+        using var f = new JobFixture();
+        var wake = new WakeStore(f.Database);
+        var targets = "a,b,c".Split(',').Select(n => wake.Register("codex:" + n, "codex", "thread-" + n, "", "/tmp")).ToArray();
+        List<string> Finished(WakeRegistration target, int count)
+        {
+            var ids = new List<string>();
+            for (var i = 0; i < count; i++)
+            {
+                Assert.Equal("accepted", f.Accept().Execute(new SubmitJobRequest(target.Key + i, "work", null, false)
+                { WakeKey = target.Key, WakeGeneration = target.Generation }).Outcome);
+                var claim = f.Store.BeginNextAttempt()!;
+                f.Store.Complete(new(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation), "done");
+                ids.Add(claim.Job.JobId);
+            }
+            return ids;
+        }
+        var a = Finished(targets[0], 2);
+        var b = Finished(targets[1], 2);
+        var c = Finished(targets[2], 1);
+        wake.MarkRead(b[0], JobStatus.Completed, targets[1].Key, targets[1].Generation);
+        wake.Invalidate(targets[2].Key);
+        long Highest(params string[] ids)
+        {
+            using var db = LoadDatabase.Open(f.DatabasePath);
+            return ids.Max(id => LoadDatabase.Scalar(db, $"SELECT max(seq) FROM events WHERE job_id='{id}' AND kind='completed'"));
+        }
+
+        var first = wake.Pending().OrderBy(s => s.Target.Key, StringComparer.Ordinal).ToArray();
+
+        Assert.Equal([("codex:a", 2, Highest([.. a])), ("codex:b", 1, Highest(b[1]))],
+            first.Select(s => (s.Target.Key, s.Unread, s.LatestSeq)));
+        foreach (var id in a) { wake.MarkRead(id, JobStatus.Completed, targets[0].Key, targets[0].Generation); }
+
+        var second = Assert.Single(wake.Pending());
+
+        Assert.Equal(("codex:b", 1, Highest(b[1])), (second.Target.Key, second.Unread, second.LatestSeq));
+        Assert.NotEmpty(c);
     }
 
     sealed class FakePoster(Func<WakeRegistration, string, bool>? send = null) : IWakePoster
