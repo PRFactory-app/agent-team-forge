@@ -67,8 +67,7 @@ public sealed class NativeAotScriptTests
         void WriteTool(string name, string body)
         {
             var path = Path.Combine(tools, name);
-            File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            FakeExecutable.Write(path, "#!/bin/sh\n" + body + "\n");
         }
     }
 

@@ -54,8 +54,7 @@ public sealed class CatalogNoticeTests
         var script = dir.File("pi-" + Guid.NewGuid().ToString("N")[..6]);
         if (body is not null)
         {
-            File.WriteAllText(script, "#!/bin/sh\n" + body + "\n");
-            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            FakeExecutable.Write(script, "#!/bin/sh\n" + body + "\n");
         }
         var discovery = new BackendModelDiscovery(TimeSpan.FromSeconds(20), _ => script, piTimeout: TimeSpan.FromSeconds(1));
         await discovery.Warm(["pi"]);

@@ -22,7 +22,7 @@ public sealed class ClaudeEarlyInterruptTests
         var gate = dir.File("gate");
         var script = dir.File("claude");
         // Like Claude: the session id exists from the start, but a resume fails until the transcript is written.
-        File.WriteAllText(script, $$"""
+        FakeExecutable.Write(script, $$"""
             #!/usr/bin/env bash
             cat >/dev/null
             session="${@: -1}"
@@ -36,7 +36,6 @@ public sealed class ClaudeEarlyInterruptTests
             mkdir -p "$(dirname "$transcript")" && echo '{}' > "$transcript"
             exec sleep 60
             """.ReplaceLineEndings("\n"));
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var previous = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR");
         Environment.SetEnvironmentVariable("CLAUDE_CONFIG_DIR", dir.File("config"));
         try

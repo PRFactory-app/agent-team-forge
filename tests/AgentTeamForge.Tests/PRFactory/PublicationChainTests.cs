@@ -3,6 +3,7 @@ using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.Business.Features.Processes;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
+using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.PRFactory;
 
@@ -113,11 +114,7 @@ public sealed class PublicationChainTests
         if (step == "branch")
         {
             var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
-            File.WriteAllText(hook, "#!/bin/sh\nexit 1\n");
-            if (!OperatingSystem.IsWindows())
-            {
-                File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-            }
+            FakeExecutable.Write(hook, "#!/bin/sh\nexit 1\n");
         }
         else
         {

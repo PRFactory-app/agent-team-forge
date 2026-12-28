@@ -139,8 +139,7 @@ public sealed class InstallScriptTests
         File.WriteAllText(Path.Combine(fixture, "network"), "");
         Assert.Contains("network error resolving latest release", RunWith(temp.File("network-home"), [], env).Error);
         var uname = Path.Combine(tools, "uname");
-        File.WriteAllText(uname, "#!/bin/sh\ncase \"$1\" in -s) echo FreeBSD;; -m) echo amd64;; esac\n");
-        File.SetUnixFileMode(uname, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(uname, "#!/bin/sh\ncase \"$1\" in -s) echo FreeBSD;; -m) echo amd64;; esac\n");
         Assert.Contains("unsupported platform FreeBSD-amd64", RunWith(temp.File("unsupported-home"), [], env).Error);
     }
 
@@ -217,7 +216,7 @@ public sealed class InstallScriptTests
         var tools = temp.File("tools");
         Directory.CreateDirectory(tools);
         var curl = Path.Combine(tools, "curl");
-        File.WriteAllText(curl, """
+        FakeExecutable.Write(curl, """
             #!/bin/sh
             while [ "$#" -gt 0 ]; do
               case "$1" in -o) out=$2; shift 2;; -w) shift 2;; -*) shift;; *) url=$1; shift;; esac
@@ -235,7 +234,6 @@ public sealed class InstallScriptTests
               *) exit 7;;
             esac
             """ + "\n");
-        File.SetUnixFileMode(curl, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var env = new Dictionary<string, string>
         {
             ["PATH"] = tools + ":" + Environment.GetEnvironmentVariable("PATH"),

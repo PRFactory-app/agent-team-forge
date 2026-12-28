@@ -1093,12 +1093,11 @@ public sealed class MessageInterruptTests
         using var dir = new TempStateDir();
         var script = dir.File("claude");
         // Like Claude during initialization: the prompt fits in the pipe, and nothing reads it yet.
-        File.WriteAllText(script, $$"""
+        FakeExecutable.Write(script, $$"""
             #!/usr/bin/env bash
             while [ ! -e '{{dir.File("gate")}}' ]; do sleep 0.05; done
             cat >'{{dir.File("received")}}'
             """.ReplaceLineEndings("\n"));
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         using (var daemon = new DispatchJob(rig.Store, new BackendCatalog().Register(BackendCatalog.Codex, () => new ClaudeCodeBackend(script)),
             new SpikeLimits(), DurabilityCheckpoints.None, new AdmissionGate(), rig.H.Logs.Add))
         {

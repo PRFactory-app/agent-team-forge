@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Agents.Terminals;
 using AgentTeamForge.Host.Features.Setup;
+using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Agents.Terminals;
 
@@ -177,8 +178,7 @@ public sealed class MacTabControlTests
         using var state = new AgentTeamForge.Tests.Support.TempStateDir();
         var kitty = state.File("kitty");
         // The child keeps stdout open after the probed process exits, as a large `kitty @ ls` reply can.
-        File.WriteAllText(kitty, "#!/bin/sh\n(sleep 1; printf '[]') &\nexit 0\n");
-        File.SetUnixFileMode(kitty, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(kitty, "#!/bin/sh\n(sleep 1; printf '[]') &\nexit 0\n");
 
         Assert.True(MacTabControl.KittyResponds(kitty, "unix:/tmp/kitty.sock"));
     }
@@ -192,8 +192,7 @@ public sealed class MacTabControlTests
         }
         using var state = new AgentTeamForge.Tests.Support.TempStateDir();
         var atf = state.File("atf");
-        File.WriteAllText(atf, "#!/bin/sh\nexit 150\n");
-        File.SetUnixFileMode(atf, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(atf, "#!/bin/sh\nexit 150\n");
         var launch = new InteractiveLaunch(InteractiveAgentKind.Codex, "atftest", state.Path, null, null, state.File("atf.launch.sh"));
         var wrapper = MacTabControl.WrapperText(launch, "task", state.File("atf.launch.pid"), atf, dotnetRoot: "/opt/dotnet root");
         Assert.Contains("export DOTNET_ROOT='/opt/dotnet root'", wrapper);
@@ -323,9 +322,8 @@ public sealed class MacTabControlTests
         { Model = "anthropic/claude-sonnet-4-5" };
         var argsFile = state.File("probe-args");
         var fakePi = state.File("pi");
-        File.WriteAllText(fakePi, "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + MacTabControl.ShellQuote(argsFile) + "\nprintf '%s\\n' "
+        FakeExecutable.Write(fakePi, "#!/bin/sh\nprintf '%s\\n' \"$@\" > " + MacTabControl.ShellQuote(argsFile) + "\nprintf '%s\\n' "
             + MacTabControl.ShellQuote(listModelsOutput) + "\n");
-        File.SetUnixFileMode(fakePi, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var args = WtTabControl.AgentArguments(launch, "the prompt atf-corr:x", windowsCommandLine: false);
         var probe = MacTabControl.PiLoginProbe(fakePi, args, Path.ChangeExtension(launch.BootstrapPath, ".pid"));
         Assert.Contains(probe, MacTabControl.WrapperText(launch, "the prompt atf-corr:x", Path.ChangeExtension(launch.BootstrapPath, ".pid"), "/bin/atf")
