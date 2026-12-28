@@ -7,23 +7,33 @@ import activate from "../index";
 
 const previous = process.env.ATF_STATE_DIR;
 const previousHome = process.env.HOME;
+const previousProfile = process.env.USERPROFILE;
 afterEach(() => {
   if (previous === undefined) delete process.env.ATF_STATE_DIR;
   else process.env.ATF_STATE_DIR = previous;
   if (previousHome === undefined) delete process.env.HOME;
   else process.env.HOME = previousHome;
+  if (previousProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = previousProfile;
 });
 
 describe("AgentTeamForge Pi adapter", () => {
-  it("does not activate outside an AgentTeamForge state directory", () => {
+  it("does not activate outside an AgentTeamForge state directory", async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "atf-pi-home-"));
+    process.env.HOME = home;
+    process.env.USERPROFILE = home; // os.homedir() reads this on Windows.
     delete process.env.ATF_STATE_DIR;
     const handlers: Record<string, () => Promise<void> | void> = {};
-    activate({
-      on: (name: string, handler: () => Promise<void> | void) => {
-        handlers[name] = handler;
-      },
-    } as never);
-    expect(handlers.session_start).toBeUndefined();
+    try {
+      activate({
+        on: (name: string, handler: () => Promise<void> | void) => {
+          handlers[name] = handler;
+        },
+      } as never);
+      expect(handlers.session_start).toBeUndefined();
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it("injects new notices into its own Pi session and skips earlier ones", async () => {
@@ -64,6 +74,7 @@ describe("AgentTeamForge Pi adapter", () => {
       JSON.stringify({ stateDir: dir }),
     );
     process.env.HOME = home;
+    process.env.USERPROFILE = home;
     delete process.env.ATF_STATE_DIR;
     const handlers: Record<string, () => Promise<void> | void> = {};
     const sends: string[] = [];
