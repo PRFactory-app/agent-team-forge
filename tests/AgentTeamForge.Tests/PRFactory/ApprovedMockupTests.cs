@@ -277,7 +277,8 @@ public sealed class ApprovedMockupTests
         h.Server.Mockup = kind switch
         {
             "connection" => (_, _) => throw new HttpRequestException("connection refused"),
-            "timeout" => async (_, ct) => { await Task.Delay(Timeout.Infinite, ct); throw new InvalidOperationException(); },
+            "timeout" => async (_, ct) => { await Task.Delay(Timeout.Infinite, ct); throw new InvalidOperationException(); }
+            ,
             "empty" => Serves([]),
             "json" => Serves(Html, "application/json"),
             "interrupted" => (_, _) =>
@@ -285,7 +286,8 @@ public sealed class ApprovedMockupTests
                 var content = new HeldContent(Html, Task.FromException(new IOException("reset")));
                 content.Headers.TryAddWithoutValidation("Content-Type", "text/html");
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
-            },
+            }
+            ,
             _ => Answers((HttpStatusCode)int.Parse(kind, System.Globalization.CultureInfo.InvariantCulture)),
         };
         Func<PRFactoryWorkItems> adapter = () => h.Adapter(clock: clock);
