@@ -242,11 +242,12 @@ public sealed class IpcClientDeadlineTests
         using var state = new TempStateDir();
         FakePeer.WriteCredential(state);
 
-        var (response, elapsed) = await Timed(() => new IpcClient(StateDirectory.Open(state.Path), new SpikeLimits(), Budget)
-            .SendAsync(Submit, CancellationToken.None));
+        // The virtual clock never advances, so a call that waited for the budget would never end.
+        var response = await new IpcClient(StateDirectory.Open(state.Path), new SpikeLimits(), Budget, new ManualTimeProvider())
+            .SendAsync(Submit, CancellationToken.None)
+            .WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
 
         Assert.Equal(IpcProtocol.DaemonUnavailable, response.Error);
-        Assert.True(elapsed < Budget, $"took {elapsed}");
     }
 
     [Fact]
@@ -320,15 +321,6 @@ public sealed class IpcClientDeadlineTests
         Assert.False(call.IsCompleted);
         clock.Advance(budget);
         return await call.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
-    }
-
-    static async Task<(IpcResponse, TimeSpan)> Timed(Func<Task<IpcResponse>> send)
-    {
-        var clock = Stopwatch.StartNew();
-        var call = send();
-        // Test supervisor bound: a hung client fails the test instead of the run.
-        var response = await call.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
-        return (response, clock.Elapsed);
     }
 
     sealed class ManualTimeProvider : TimeProvider
