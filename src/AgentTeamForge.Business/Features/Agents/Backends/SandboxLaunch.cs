@@ -345,6 +345,8 @@ public sealed record SandboxLaunch(string GitCommonDir, string GitDir, string? C
             "-c", "permissions." + CodexProfile + ".filesystem={" + string.Join(",", entries.Select(e => TomlString(e.Path) + "=" + TomlString(e.Access))) + "}",
             "-c", "permissions." + CodexProfile + ".network.enabled=" + (Network ? "true" : "false"),
             "-c", "default_permissions=" + TomlString(CodexProfile),
+            // Without it, `codex exec` (0.180) lets apply_patch write outside the workspace.
+            "-c", "approval_policy=" + TomlString("never"),
         };
         if (managedMcp) { args.AddRange(["-c", "mcp_servers.agentteamforge.default_tools_approval_mode=" + TomlString("approve")]); }
         return args;

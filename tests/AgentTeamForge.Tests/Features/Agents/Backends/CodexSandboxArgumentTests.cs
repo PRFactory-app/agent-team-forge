@@ -85,6 +85,7 @@ public sealed class CodexSandboxArgumentTests : IDisposable
         Assert.DoesNotContain("--dangerously-bypass-approvals-and-sandbox", args);
         Assert.DoesNotContain("-s", args);
         Assert.DoesNotContain("-a", args);
+        Assert.Contains("approval_policy='never'", args);
         Assert.Contains("--skip-git-repo-check", args);
         // The user config (sandbox keys, project trust) and execpolicy rules never apply to a sandboxed exec.
         Assert.Contains("--ignore-user-config", args);
