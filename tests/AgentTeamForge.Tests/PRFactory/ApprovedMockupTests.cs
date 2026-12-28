@@ -74,7 +74,7 @@ public sealed class ApprovedMockupTests
     static bool HasTmp(ChainHarness h) => Directory.EnumerateFiles(h.WorkspaceRoot, "*.tmp", SearchOption.AllDirectories).Any();
 
     static List<string> NoticeLines(ChainHarness h) =>
-        [.. h.Server.Lines.Where(l => l.AgentName == "approved-mockup").Select(l => l.Text)];
+        [.. h.Server.Lines.Where(l => l.RecordKind == "approved-mockup").Select(l => l.Text)];
 
     static async Task Tick(ChainHarness h, int times = 1, Func<PRFactoryWorkItems>? adapter = null)
     {
@@ -306,8 +306,17 @@ public sealed class ApprovedMockupTests
         Assert.Equal(2, h.Server.MockupRequests.Count);
         var batch = Assert.Single(h.Server.MockupNotices);
         Assert.StartsWith($"approved-mockup:{h.Server.Item.Id:N}:", batch.GetProperty("batchId").GetString());
-        Assert.Equal("member", Assert.Single(batch.GetProperty("events").EnumerateArray()).GetProperty("kind").GetString());
-        var text = Assert.Single(batch.GetProperty("lines").EnumerateArray()).GetProperty("text").GetString()!;
+        // No member event: the notice must not add an agent to the team, and it must not change the lead state.
+        Assert.Empty(batch.GetProperty("events").EnumerateArray());
+        var line = Assert.Single(batch.GetProperty("lines").EnumerateArray());
+        Assert.Equal("lead", line.GetProperty("agentName").GetString());
+        // PRFactory keeps one line per agent and number: the output of the lead must not use the number of the notice.
+        var numbers = h.Server.Lines.Where(l => l.AgentName == "lead").Select(l => l.Seq).ToList();
+        Assert.Equal(numbers.Distinct(), numbers);
+        Assert.True(numbers.Count > 1);
+        Assert.All(h.Server.Batches.SelectMany(b => b.GetProperty("events").EnumerateArray()),
+            e => Assert.Contains(e.GetProperty("state").GetString(), ChainServer.AgentLifecycleStates));
+        var text = line.GetProperty("text").GetString()!;
         Assert.StartsWith(Notice, text);
         Assert.Contains(reason, text);
         Assert.EndsWith(text[Notice.Length..], h.Logs.Last(l => l.Contains("approved mockup", StringComparison.Ordinal)));

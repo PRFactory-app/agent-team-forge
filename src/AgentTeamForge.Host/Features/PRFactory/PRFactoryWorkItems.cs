@@ -717,7 +717,7 @@ public sealed partial class PRFactoryWorkItems(
         {
             return;
         }
-        await ReportMockupFailureAsync(item, ct);
+        await ReportMockupFailureAsync(item, lead.JobId, ct);
 
         var externalRepliesDrained = externalNames.Length == 0 || await AdvanceExternalAsync(item, externalNames, ct);
 

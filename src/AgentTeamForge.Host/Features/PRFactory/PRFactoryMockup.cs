@@ -123,7 +123,7 @@ public sealed partial class PRFactoryWorkItems
     }
 
     /// <summary>Shows a failed download once on the agent stream, after the lead started; retried until the server answers.</summary>
-    async Task ReportMockupFailureAsync(PRFactoryWorkItem item, CancellationToken ct)
+    async Task ReportMockupFailureAsync(PRFactoryWorkItem item, string leadJobId, CancellationToken ct)
     {
         var key = QuestionKey(item.Id);
         if (!mockups.TryGetValue(key, out var mockup) || !mockup.Download.IsCompletedSuccessfully) { return; }
@@ -132,11 +132,17 @@ public sealed partial class PRFactoryWorkItems
             mockups.TryRemove(key, out _);
             return;
         }
-        var seq = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-        mockup.Notice ??= new PRFactoryStreamBatch(item.LeaseToken, $"approved-mockup:{item.Id:N}:{seq}",
-            [new("member", item.Id.ToString("D"), "approved-mockup", "atf", "Completed", item.RepositoryId, "lead")],
-            [new("approved-mockup", seq, DateTimeOffset.UtcNow, "Record",
-                "The agent started without the approved mockup: " + reason, "approved-mockup")]);
+        if (mockup.Notice is null)
+        {
+            // A line of the lead, without a member event: no extra agent in the team, and no change of the lead state.
+            // The number is reserved, so that the output of the lead starts above it.
+            var position = teams.StreamPosition(server, item.Id, leadJobId);
+            var seq = position.Seq + 1;
+            teams.SaveStreamPosition(server, item.Id, leadJobId, position with { Seq = seq });
+            mockup.Notice = new PRFactoryStreamBatch(item.LeaseToken, $"approved-mockup:{item.Id:N}:{seq}", [],
+                [new("lead", seq, DateTimeOffset.UtcNow, "Record",
+                    "The agent started without the approved mockup: " + reason, "approved-mockup")]);
+        }
         try
         {
             await Guard(item.Id, async () => await client.UploadStreamAsync(item.Id, mockup.Notice, ct), ct);

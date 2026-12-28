@@ -28,6 +28,10 @@ sealed class ChainServer(PRFactoryWorkItem item)
     public Func<Guid, CancellationToken, Task<HttpResponseMessage>>? Mockup { get; set; }
     /// <summary>Each attempt to post the mockup notice; a non-null answer refuses it.</summary>
     public List<JsonElement> MockupNotices { get; } = [];
+    /// <summary>The values of the server enum PRFactory.Domain.Features.Agents.Entities.AgentLifecycleState.
+    /// PRFactory answers HTTP 400 to a whole agent-stream batch that has another member state.</summary>
+    public static readonly string[] AgentLifecycleStates =
+        ["Starting", "Running", "Waiting", "Idle", "Done", "Killed", "Failed", "Parked", "Interrupted"];
     public Func<HttpStatusCode?>? RefuseMockupNotice { get; set; }
 
     public static HttpResponseMessage Html(byte[] body, string contentType = "text/html; charset=utf-8")
@@ -200,6 +204,11 @@ sealed class ChainServer(PRFactoryWorkItem item)
                 }
                 if (StreamRejection is { } rejection) { return new HttpResponseMessage(rejection); }
                 var stream = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                if (posted.GetProperty("events").EnumerateArray().Any(e => e.TryGetProperty("state", out var state)
+                    && state.ValueKind == JsonValueKind.String && !AgentLifecycleStates.Contains(state.GetString())))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest);
+                }
                 Batches.Add(JsonElement.Parse(stream));
                 Lines.AddRange(JsonSerializer.Deserialize(stream, PRFactoryWorkItemJson.Default.PRFactoryStreamBatch)!.Lines);
                 request.Content = new StringContent(stream);
