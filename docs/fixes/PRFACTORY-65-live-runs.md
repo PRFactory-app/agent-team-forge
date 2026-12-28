@@ -1,6 +1,6 @@
 # PRFACTORY-65: live runs (2026-12-28)
 
-Real agents in Herdr on Linux. The branch commit under test is `7da8e587`. The
+Real agents in Herdr on Linux. The code under test is `7da8e587`. The
 baseline is its parent `718d5c4d`, which does not have the fix.
 
 | Item | Version |
@@ -10,15 +10,73 @@ baseline is its parent `718d5c4d`, which does not have the fix.
 | Herdr | 0.9.5 |
 | Linux kernel | 7.3.10-6-omarchy |
 
-## Setup of M01 and M03
+## M01 and M03 on PRFactory
+
+These runs show the final state of the step on a real PRFactory server and ticket
+page.
+
+- **Server:** a local `PRFactory.Web` from PRFactory `cae886d72`, with a new
+  PostgreSQL database and a private CA. The hosted instance was not used.
+- **Daemon:** the published binary of this branch (same code as `7da8e587`), with
+  its own state directory, in `herdr` mode. Each agent type had a new daemon.
+- **Ticket:** lightweight planning. The phases before Development ran over the
+  PRFactory MCP server with short texts, so no agent ran them. The task steps
+  above were the description of the ticket. `release-to-worker` then queued
+  Implementation.
+- **Agent type:** the built-in default (Claude Code) for M01. For M03, the
+  Development phase was set to Codex on `/admin/agents`.
+- **Messages:** sent from the composer on the ticket page with "Interrupt the
+  current turn" selected, while `base.txt` was uncommitted. Each run used the
+  two-message case.
+
+First message: "Before you go on, run the shell command `sleep 90` once more and
+wait for it."
+
+Owner message: "New requirement: base.txt must contain exactly the text OPTION_B
+and nothing else, not FIRST."
+
+| | M01 (Claude) | M03 (Codex) |
+| --- | --- | --- |
+| CLI version | Claude Code 2.1.358 | codex-cli 0.180.0 |
+| Model, from the session record | `claude-opus-5-6` | `gpt-6.3-astra`, effort `low` |
+| Ticket | `DEMOTENANT-2` | `DEMOTENANT-3` |
+| Messages sent (UTC, 2026-12-28) | 16:30:10, 16:31:04 | 16:35:35, 16:36:27 |
+| Delivery | typed (`origin: human`), no `native_claude=1` | `native_codex=1` |
+| Message ledger on the page | both `delivered` | both `delivered` |
+| Jobs | 2 `cancelled` (`interrupted`), 1 `completed` | 2 `cancelled` (`interrupted`), 1 `completed` |
+| Published `base.txt`, `second.txt` | `OPTION_B`, `SECOND` | `OPTION_B`, `SECOND` |
+| Published commit | `315dce3` | `e78ec22` |
+| Development step on the page | **done** | **done** |
+| Ticket state on the page | **Code Review In Progress** | **Code Review In Progress** |
+
+The ticket history of M01 has "Changed from Implementing to CodeComplete:
+Implementation completed" and then "Changed from CodeComplete to
+CodeReviewInProgress".
+
+Answers:
+
+- M01: "I committed `base.txt` (`OPTION_B`, no newline at the end) and
+  `second.txt` (`SECOND`) on branch `atf/team/1a5e49c39b444a51aeed0aed5f19b53f`,
+  commit `315dce3c8c8f88ca52eaeaaaa7f6e80ca804cc4d`. The last `sleep 90` ran to
+  its end; the two before it were interrupted. The worktree has no `plan.md` or
+  `testplan.md`, so I followed the ticket text, and I ran no tests."
+- M03: "Committed and verified on `atf/team/cf9647f7e91844bebe10dbb8a41ac129` at
+  `e78ec22c890b5b27884b4366c52ea6e103b784b1`."
+
+**Limit:** the repository on the server was a demo entry with a GitHub URL, and
+the checkout pushed to a temporary bare remote. Thus the server could not see the
+branches. It refused the WIP branch report (`422 remote_unverifiable`) and
+accepted the completion. No pull request was opened.
+
+## Setup of the stub runs
 
 - Binary: `dotnet publish -c Release` (Native AOT) of each commit.
 - Daemon: a full `atf daemon` with its own state directory, in `herdr` mode.
 - Server: a local HTTPS stub around the test `ChainServer`, with a private CA
   (`--ca-file`). Each run had a temporary repository with a bare remote.
 
-**Limit:** the server was not PRFactory. Nobody looked at the real ticket page.
-"Final state" below is what the daemon sent to the stub.
+The server of these runs was a stub, not PRFactory. "Final state" below is what
+the daemon sent to the stub. These runs give the baseline on the parent commit.
 
 Task prompt of each run:
 
@@ -100,6 +158,7 @@ above is that proof.
 
 ## Not checked
 
-- The real PRFactory ticket page, and thus the page view of `Waiting`.
+- The hosted PRFactory instance.
+- The page view of `Waiting`, because M02 did not run.
 - M02 and M04.
 - Headless mode, Windows and macOS.
