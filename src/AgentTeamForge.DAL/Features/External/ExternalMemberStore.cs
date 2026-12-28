@@ -914,6 +914,14 @@ public sealed class ExternalMemberStore(JobDatabase database)
         return new ExternalInbox(rows, next, more);
     }
 
+    // The "+" stops the use of jobs_status, which reads all completed jobs again for each message.
+    internal static string PruneMessagesSql(bool dryRun) => $"""
+        {(dryRun ? "SELECT count(*) FROM" : "DELETE FROM")} external_messages AS m
+        WHERE m.created_at<$cutoff AND m.read_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM jobs j JOIN wake_jobs w ON w.job_id=j.job_id AND w.read_at IS NULL
+            WHERE +j.status='completed' AND {WakeStore.CompletionReportPredicate})
+        """;
+
     public int Prune(DateTimeOffset cutoff, bool dryRun)
     {
         using var db = database.OpenConnection();
@@ -922,12 +930,7 @@ public sealed class ExternalMemberStore(JobDatabase database)
         command.Transaction = tx;
         // An unread job pins the report that suppresses its redundant completion doorbell.
         // Both pruning modes use the same evidence predicate as the wake scan.
-        command.CommandText = $"""
-            {(dryRun ? "SELECT count(*) FROM" : "DELETE FROM")} external_messages AS m
-            WHERE m.created_at<$cutoff AND m.read_at IS NOT NULL
-            AND NOT EXISTS (SELECT 1 FROM jobs j JOIN wake_jobs w ON w.job_id=j.job_id AND w.read_at IS NULL
-                WHERE j.status='completed' AND {WakeStore.CompletionReportPredicate})
-            """;
+        command.CommandText = PruneMessagesSql(dryRun);
         command.Parameters.AddWithValue("$cutoff", cutoff.ToString("O"));
         var count = dryRun ? Convert.ToInt32(command.ExecuteScalar()) : command.ExecuteNonQuery();
         if (!dryRun)
