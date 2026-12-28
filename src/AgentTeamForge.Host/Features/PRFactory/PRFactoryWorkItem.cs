@@ -59,6 +59,8 @@ public sealed class PRFactoryWorkItem
     public PRFactoryTeamPlan? TeamPlan { get; set; }
     // Epic 52: the primary repository's mode ("sandboxed" | "fullAccess"); secondaries carry theirs in ContextJson.
     public string? SafetyMode { get; set; }
+    // The approved mockup to download before the lead starts; only claim and acceptance responses fill it.
+    public int? ApprovedMockupVersion { get; set; }
     // Worker-local, never sent by the server: whether the claim request carried sandbox-v1 (kept in the saved claim JSON).
     public bool AtfClaimedWithSandboxV1 { get; set; }
     // Worker-local: the effective mode reported on acceptance, saved before the report is sent so a restart keeps it.
@@ -108,7 +110,7 @@ public sealed record PRFactorySafetyReport(string EffectiveSafetyMode, string? D
 public sealed record PRFactoryAtfAcceptanceResponse(string? AtfJobId, System.Text.Json.JsonElement Status,
     string? Disposition = null, string? DispositionReason = null, string? HandoverReleaseId = null,
     Guid? HandoverRepositoryId = null, string? HandoverBaseCommitSha = null,
-    string? StartFromBranch = null, string? StartCommitSha = null);
+    string? StartFromBranch = null, string? StartCommitSha = null, int? ApprovedMockupVersion = null);
 public sealed record PRFactoryLeaseHeartbeatRequest(Guid LeaseToken);
 public sealed record PRFactoryArtefactFile(string FileName, string Content, string? Kind);
 public sealed record PRFactoryArtefactRequest(List<PRFactoryArtefactFile> Artefacts, Guid? LeaseToken);

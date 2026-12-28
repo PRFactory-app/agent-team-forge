@@ -15,9 +15,12 @@ internal static class PRFactoryUploads
         var attachments = new HashSet<(string, string)>();
         if (teams.Get(server, id) is not { } team) { return new(null, documents, attachments); }
         string? folder = null;
+        var mockup = false;
         try
         {
-            folder = Folder(JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem)?.TicketArtefactFolder);
+            var claim = JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem);
+            folder = Folder(claim?.TicketArtefactFolder);
+            mockup = claim?.ApprovedMockupVersion is not null;
             if (team.Uploaded && teams.ArtefactDelivery(server, id)?.Payload is { } payload
                 && JsonSerializer.Deserialize(payload, PRFactoryWorkItemJson.Default.PRFactoryArtefactRequest) is { } request)
             {
@@ -37,7 +40,7 @@ internal static class PRFactoryUploads
                 attachments.Add(("attachments/" + name, hash));
             }
         }
-        return new(folder, documents, attachments);
+        return new(folder, documents, attachments, mockup);
     }
 
     static string? Folder(string? claimed)

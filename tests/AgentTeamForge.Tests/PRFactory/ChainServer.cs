@@ -10,6 +10,37 @@ sealed class ChainServer(PRFactoryWorkItem item)
 {
     public const string Url = "https://example.test";
     public PRFactoryWorkItem Item { get; } = item;
+    /// <summary>A second claimable item on the same connection.</summary>
+    public PRFactoryWorkItem? Second { get; set; }
+    public string? SecondAcceptedJobId { get; private set; }
+    bool secondOffered = true;
+
+    // The mockup version of each response, written as literal wire JSON (contract A).
+    public bool ExplicitNullMockup { get; set; }
+    public int? PollMockupVersion { get; set; }
+    public int? ClaimMockupVersion { get; set; }
+    public int? AcceptPostMockupVersion { get; set; }
+    public int? AcceptGetMockupVersion { get; set; }
+
+    public sealed record MockupRequest(Guid ItemId, string Method, string Path, string Query, string? Authorization, bool HasBody);
+    public List<MockupRequest> MockupRequests { get; } = [];
+    /// <summary>The answer of the download route (contract B), awaited outside the server lock.</summary>
+    public Func<Guid, CancellationToken, Task<HttpResponseMessage>>? Mockup { get; set; }
+    /// <summary>Each attempt to post the mockup notice; a non-null answer refuses it.</summary>
+    public List<JsonElement> MockupNotices { get; } = [];
+    public Func<HttpStatusCode?>? RefuseMockupNotice { get; set; }
+
+    public static HttpResponseMessage Html(byte[] body, string contentType = "text/html; charset=utf-8")
+    {
+        var content = new ByteArrayContent(body);
+        content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+        return new(HttpStatusCode.OK) { Content = content };
+    }
+
+    public static HttpResponseMessage NotAvailable() => new(HttpStatusCode.NotFound)
+    {
+        Content = new StringContent("{\"error\":\"The approved mockup is not available.\"}", Encoding.UTF8, "application/json")
+    };
     public int Status { get; set; } = 1;
     public string? AcceptedJobId { get; private set; }
     public List<string> Artefacts { get; } = [];
@@ -102,7 +133,20 @@ sealed class ChainServer(PRFactoryWorkItem item)
     }
 
     public PRFactoryClient Client() =>
-        new(PRFactoryClient.CreateHttpClient(Url, "fake-token", new Handler(Reply)));
+        new(PRFactoryClient.CreateHttpClient(Url, "fake-token", new Handler(Send)));
+
+    Task<HttpResponseMessage> Send(HttpRequestMessage request, CancellationToken ct)
+    {
+        var path = request.RequestUri!.AbsolutePath;
+        if (!path.EndsWith("/approved-mockup", StringComparison.Ordinal)) { return Task.FromResult(Reply(request)); }
+        var id = Guid.Parse(path.Split('/')[4]);
+        lock (this)
+        {
+            MockupRequests.Add(new(id, request.Method.Method, path, request.RequestUri.Query,
+                request.Headers.Authorization?.ToString(), request.Content is not null));
+        }
+        return Mockup?.Invoke(id, ct) ?? Task.FromResult(NotAvailable());
+    }
 
     HttpResponseMessage Reply(HttpRequestMessage request)
     {
@@ -148,6 +192,12 @@ sealed class ChainServer(PRFactoryWorkItem item)
             if (path.EndsWith("/agent-stream", StringComparison.Ordinal))
             {
                 StreamPosts++;
+                var posted = JsonElement.Parse(request.Content!.ReadAsStringAsync().GetAwaiter().GetResult());
+                if (posted.GetProperty("batchId").GetString()!.StartsWith("approved-mockup:", StringComparison.Ordinal))
+                {
+                    MockupNotices.Add(posted);
+                    if (RefuseMockupNotice?.Invoke() is { } refusal) { return new HttpResponseMessage(refusal); }
+                }
                 if (StreamRejection is { } rejection) { return new HttpResponseMessage(rejection); }
                 var stream = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
                 Batches.Add(JsonElement.Parse(stream));
@@ -228,8 +278,10 @@ sealed class ChainServer(PRFactoryWorkItem item)
                 PollQueries.Add(request.RequestUri.Query);
                 var machine = System.Web.HttpUtility.ParseQueryString(request.RequestUri.Query)["machineId"] is { } polled ? Guid.Parse(polled) : (Guid?)null;
                 PollMachines.Add(machine);
-                if (Owner is not null && Owner != machine) { return Json("{\"workItems\":[]}"); }
-                return Json(Offered ? "{\"workItems\":[" + ItemJson() + "]}" : "{\"workItems\":[]}");
+                if (Second is null && Owner is not null && Owner != machine) { return Json("{\"workItems\":[]}"); }
+                List<string> offers = [.. Offered ? [ItemJson(Item, PollMockupVersion)] : Array.Empty<string>(),
+                    .. Second is not null && secondOffered ? [ItemJson(Second, PollMockupVersion)] : Array.Empty<string>()];
+                return Json("{\"workItems\":[" + string.Join(",", offers) + "]}");
             }
             if (path.Contains("/claim/", StringComparison.Ordinal))
             {
@@ -242,15 +294,26 @@ sealed class ChainServer(PRFactoryWorkItem item)
                         Content = new StringContent("{\"code\":\"sandbox_v1_required\",\"error\":\"needs sandbox-v1\"}", Encoding.UTF8, "application/json")
                     };
                 }
+                if (Second is not null && path.Contains(Second.Id.ToString("D"), StringComparison.Ordinal))
+                {
+                    secondOffered = false;
+                    return Json("{\"workItem\":" + ItemJson(Second, ClaimMockupVersion) + "}");
+                }
                 Offered = false;
                 var claimed = JsonElement.Parse(body!).GetProperty("machineId").GetGuid();
                 ClaimMachines.Add(claimed);
                 Owner = claimed;
                 if (ReleaseRequeues) { Item.LeaseToken = Guid.NewGuid(); }
-                return Json("{\"workItem\":" + ItemJson() + "}");
+                return Json("{\"workItem\":" + ItemJson(Item, ClaimMockupVersion) + "}");
             }
             if (path.EndsWith("/atf-acceptance", StringComparison.Ordinal))
             {
+                if (Second is not null && path.Contains(Second.Id.ToString("D"), StringComparison.Ordinal))
+                {
+                    if (request.Method == HttpMethod.Post) { SecondAcceptedJobId ??= JsonElement.Parse(body!).GetProperty("jobId").GetString(); }
+                    return Json("{\"atfJobId\":\"" + SecondAcceptedJobId + "\",\"status\":1"
+                        + Version(request.Method == HttpMethod.Post ? AcceptPostMockupVersion : AcceptGetMockupVersion) + "}");
+                }
                 if (request.Method == HttpMethod.Get) { AcceptanceQueries.Add(request.RequestUri.Query); }
                 if (request.Method == HttpMethod.Post)
                 {
@@ -273,13 +336,14 @@ sealed class ChainServer(PRFactoryWorkItem item)
                     return new HttpResponseMessage(HttpStatusCode.NotFound); // Revoked for every other machine.
                 }
                 return AcceptedJobId is null ? new HttpResponseMessage(HttpStatusCode.NotFound)
-                    : Json(JsonSerializer.Serialize(new PRFactoryAtfAcceptanceResponse(AcceptedJobId,
+                    : Json(WithVersion(JsonSerializer.Serialize(new PRFactoryAtfAcceptanceResponse(AcceptedJobId,
                         JsonElement.Parse(Status.ToString(System.Globalization.CultureInfo.InvariantCulture)),
                         HandoverReleaseId: AcceptanceReleaseIdOverride ?? Item.HandoverReleaseId,
                         HandoverRepositoryId: Item.HandoverRepositoryId,
                         HandoverBaseCommitSha: Item.HandoverBaseCommitSha,
                         StartFromBranch: Item.StartFromBranch, StartCommitSha: Item.StartCommitSha),
-                        PRFactoryWorkItemJson.Default.PRFactoryAtfAcceptanceResponse));
+                        PRFactoryWorkItemJson.Default.PRFactoryAtfAcceptanceResponse),
+                        request.Method == HttpMethod.Post ? AcceptPostMockupVersion : AcceptGetMockupVersion));
             }
             if (Status is 5 or 6 && (path.Contains("/artefacts/", StringComparison.Ordinal)
                 || path.Contains("/complete/", StringComparison.Ordinal) || path.Contains("/fail/", StringComparison.Ordinal)))
@@ -310,16 +374,28 @@ sealed class ChainServer(PRFactoryWorkItem item)
         }
     }
 
-    string ItemJson() => JsonSerializer.Serialize(Item, PRFactoryWorkItemJson.Default.PRFactoryWorkItem);
+    string ItemJson(PRFactoryWorkItem of, int? version) =>
+        WithVersion(JsonSerializer.Serialize(of, PRFactoryWorkItemJson.Default.PRFactoryWorkItem), version);
+
+    static string Version(int? version) =>
+        version is null ? "" : ",\"approvedMockupVersion\":" + version.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    // The production name is removed first, so a wrong name there cannot make a test pass.
+    string WithVersion(string json, int? version)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+        node.Remove("approvedMockupVersion");
+        var text = node.ToJsonString();
+        return text[..^1] + (version is null && ExplicitNullMockup ? ",\"approvedMockupVersion\":null" : Version(version)) + "}";
+    }
 
     static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(body, Encoding.UTF8, "application/json")
     };
 
-    sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> reply) : HttpMessageHandler
+    sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> reply) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
-            Task.FromResult(reply(request));
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) => reply(request, ct);
     }
 }
