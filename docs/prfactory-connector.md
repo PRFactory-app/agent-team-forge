@@ -544,8 +544,11 @@ absent, ATF does not call the legacy WIP, base-conflict or release routes. The
 PRFactory server advertises this capability (PRFactory #263).
 
 For a capable server, the daemon fetches the claimed base branch before the
-lead's first turn. A clean lead with no commits moves to the new base; a lead
-with committed work rebases. A durable original HEAD lets a restart abort and
+lead's first turn. A clean lead with no commits moves to the new base. A lead
+with committed work rebases from the newest commit that it shares with the base.
+A lead that already contains the current base starts without a rebase. If the
+shared commit is not a descendant of the recorded base, the rebase starts at the
+recorded base. A durable original HEAD lets a restart abort and
 restore an interrupted rebase. Conflicts stop dispatch, retain files and are
 reported with repository-relative paths. ATF checks again after 15 seconds and
 then less often, at most every 5 minutes. The repository-result reports the

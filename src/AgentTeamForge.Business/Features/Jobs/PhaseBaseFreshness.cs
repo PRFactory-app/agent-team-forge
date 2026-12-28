@@ -104,6 +104,15 @@ public sealed class PhaseBaseFreshness(PRFactoryHandoverStore store, TeamWorkspa
         }
 
         var action = original == recorded ? "Fetched" : "Rebased";
+        var from = recorded;
+        // A branch already moved to a newer base must not replay that base's own commits.
+        if (action == "Rebased"
+            && await JobWorktree.GitAsync(cwd, Timeout, CancellationToken.None, "merge-base", original, current) is { } shared
+            && await JobWorktree.GitAsync(cwd, Timeout, CancellationToken.None, "merge-base", "--is-ancestor", recorded, shared) is not null)
+        {
+            from = shared;
+            if (shared == current) { action = "None"; }
+        }
         store.BeginRefresh(new(workspace.Key, original, current, action, "pending"));
         checkpoints?.Hit("base-refresh.after-intent");
         try
@@ -112,10 +121,10 @@ public sealed class PhaseBaseFreshness(PRFactoryHandoverStore store, TeamWorkspa
             {
                 await Git(cwd, "reset", "--hard", current);
             }
-            else
+            else if (action == "Rebased")
             {
                 await Git(cwd, "-c", "user.name=ATF", "-c", "user.email=atf@localhost",
-                    "rebase", "--onto", current, recorded, workspace.InternalBranch!);
+                    "rebase", "--onto", current, from, workspace.InternalBranch!);
             }
 
             checkpoints?.Hit("base-refresh.after-mutation");

@@ -208,6 +208,65 @@ public sealed class MultiRepositoryTests
         Assert.Equal(originalPrimary, results[0].Result.HeadSha);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Each_repository_uses_its_own_shared_commit_and_a_real_conflict_restores_all(bool conflict)
+    {
+        var item = new PRFactoryWorkItem
+        {
+            Id = Guid.NewGuid(),
+            Type = "Implementation",
+            RepositoryId = Guid.NewGuid(),
+            LeaseToken = Guid.NewGuid(),
+            AgentType = PRFactoryAgentType.Codex,
+            Prompt = "Edit both"
+        };
+        using var h = new ChainHarness(item);
+        h.AddSecondary(Guid.NewGuid());
+        await h.TickAsync();
+        var key = $"{ChainServer.Url}|{item.Id:D}";
+        var workspaces = new PRFactoryWorkspaceStore(h.Database);
+        var sets = new PRFactoryRepositorySet(new PRFactoryRepositorySetStore(h.Database), new PRFactoryWorkspace(h.Workspaces),
+            workspaces, new PRFactoryHandoverStore(h.Database));
+        var set = sets.Get(key)!;
+        var first = workspaces.Get(key)!;
+        var second = workspaces.Get(set.Members[1].WorkspaceKey)!;
+        // Each lead takes a newer base of two commits on one line, then adds its ticket commit.
+        string MoveAndContinue(string repo, string lead)
+        {
+            ChainHarness.Commit(repo, "base.txt", "first");
+            var newer = ChainHarness.Commit(repo, "base.txt", "second");
+            ChainHarness.Git(repo, "push", "origin", "main");
+            ChainHarness.Git(lead, "fetch", "origin", "main");
+            ChainHarness.Git(lead, "reset", "--hard", newer);
+            return ChainHarness.Commit(lead, "base.txt", "ticket edit");
+        }
+        var firstHead = MoveAndContinue(h.Repo, first.LeadPath);
+        var secondHead = MoveAndContinue(h.SecondaryRepo!, second.LeadPath);
+        ChainHarness.Commit(h.SecondaryRepo!, conflict ? "base.txt" : "later.txt", "remote edit");
+        ChainHarness.Git(h.SecondaryRepo!, "push", "origin", "main");
+        new PRFactoryRepositorySetStore(h.Database).FinishRefresh(key, "restored");
+        foreach (var entry in set.Members) { new PRFactoryHandoverStore(h.Database).FinishRefresh(entry.WorkspaceKey, "restored"); }
+
+        var results = await sets.RefreshAsync(set, null);
+
+        Assert.Equal(firstHead, JobWorktree.Head(first.LeadPath));
+        if (conflict)
+        {
+            Assert.All(results, r => Assert.False(r.Result.AgentMayRun));
+            Assert.Contains("base.txt", results[^1].Result.ConflictingPaths);
+            Assert.Equal(secondHead, JobWorktree.Head(second.LeadPath));
+            Assert.Equal(first.BaseSha, workspaces.Get(key)!.BaseSha);
+            Assert.Equal(second.BaseSha, workspaces.Get(second.Key)!.BaseSha);
+        }
+        else
+        {
+            Assert.All(results, r => Assert.True(r.Result.AgentMayRun));
+            Assert.Equal(["None", "Rebased"], results.Select(r => r.Result.Action));
+        }
+    }
+
     [Fact]
     public async Task Interrupted_refresh_recovery_never_resets_a_switched_lead_branch()
     {
