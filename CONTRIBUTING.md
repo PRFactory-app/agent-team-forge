@@ -98,6 +98,28 @@ package and in `atf --version` comes from the tag.
   `.local\share\agentteamforge` directory and adds its `bin` directory to the
   user PATH. The Windows installer and runtime still need platform validation.
 
+### Load measurement (Linux, explicit)
+
+The tests in `tests/AgentTeamForge.Tests/Load` measure the daemon against a
+generated database of 400 MB. The normal test run does not run them. Each run
+makes new state directories below `ATF_TEST_TMP_ROOT`, which must be on a real
+disk, not on `tmpfs`. Do not run other builds or tests at the same time.
+
+```bash
+W="$HOME/.local/share/atf-load"; mkdir -p "$W/tmp" "$W/xdg"
+dotnet build tests/AgentTeamForge.Tests -c Release
+export ATF_TEST_TMP_ROOT="$W/tmp" XDG_CONFIG_HOME="$W/xdg"
+export ATF_TEST_LOAD_DATABASE="$W/load-v41.db" ATF_TEST_LOAD_RESULTS="$W/results"
+export ATF_TEST_OLD_BINARY=/path/to/atf-0.2.19
+export ATF_HOST_BINARY=/path/to/atf-0.2.19   # first the old binary, then the new one
+tests/AgentTeamForge.Tests/bin/Release/net11.0/AgentTeamForge.Tests \
+  --explicit only --filter-class AgentTeamForge.Tests.Load.DaemonLoadMeasurement
+```
+
+The first run must use the 0.2.19 binary, because it creates the schema 41
+database that all runs copy. `Upgrade_from_0_2_19` needs `ATF_HOST_BINARY` set
+to the new build. To run one case, use `--filter-method` with its full name.
+
 ### Testing against a running daemon safely
 
 Never run `atf setup` against your real home directory from a development

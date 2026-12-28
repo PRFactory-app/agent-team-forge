@@ -20,6 +20,9 @@ public sealed partial class PRFactoryWorkItems
         var pending = teams.PendingCommands(server, item.Id)
             .Select(p => (Row: p, Command: JsonSerializer.Deserialize(p.Payload, PRFactoryWorkItemJson.Default.PRFactoryCommand)!))
             .OrderByDescending(p => p.Command.Kind.Equals("KillAgent", StringComparison.OrdinalIgnoreCase));
+        // Judged before the loop: the first accepted message already ends the wait.
+        var waiting = pending.Any(p => p.Command.Kind.Equals("SendMessage", StringComparison.OrdinalIgnoreCase))
+            && await StepWaitsAsync(item);
         var acks = new List<PRFactoryCommandAck>();
         var handled = new List<(Guid CommandId, PRFactoryCommandReceipt Receipt, bool IsMessage, bool Replayed)>();
         foreach (var (row, command) in pending)
@@ -113,7 +116,8 @@ public sealed partial class PRFactoryWorkItems
                             var interrupt = message!.Interrupt;
                             if (interrupt && !string.IsNullOrWhiteSpace(text)) { text += "\n\n" + ContinueInstruction; }
                             accepted = followUp?.Invoke(new FollowUpRequest(parent, text, "prf-command:" + command.CommandId.ToString("N"))
-                            { Defer = true, QueueFirst = interrupt, HoldNative = true })
+                            // After an interrupt, only the user's own input makes the agent go on with the work.
+                            { Defer = true, QueueFirst = interrupt, HoldNative = true, AsUserInput = interrupt || waiting })
                                 ?? JobResult.Fail(JobErrors.DaemonUnhealthy);
                             if (accepted.Error is null)
                             {

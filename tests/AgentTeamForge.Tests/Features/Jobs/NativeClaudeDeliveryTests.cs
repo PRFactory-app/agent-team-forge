@@ -3,6 +3,7 @@ using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
+using AgentTeamForge.Tests.Load;
 using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Jobs;
@@ -75,6 +76,66 @@ public sealed class NativeClaudeDeliveryTests
         Assert.True(fixture.Store.SettleNativeClaudeAttempt(child.JobId, claim.Correlation, "answer"));
         Assert.False(fixture.Store.SettleNativeClaudeAttempt(child.JobId, claim.Correlation, "duplicate"));
         Assert.Equal("answer", fixture.Store.GetJob(child.JobId)!.ResultText);
+    }
+
+    [Fact]
+    public async Task User_input_follow_up_skips_the_message_socket()
+    {
+        using var fixture = new JobFixture();
+        var scripted = new ScriptedBackend(request =>
+        [
+            new BackendEvidence.Session(request.Correlation, "session-" + request.Correlation),
+            new BackendEvidence.Result(request.Correlation, "ready")
+        ]);
+        var catalog = Catalog(scripted).Register(BackendCatalog.Codex, () => scripted);
+        using var dispatcher = new DispatchJob(fixture.Store, catalog, fixture.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
+        var follow = new FollowUpJob(fixture.Store, JobFixture.Operator, Accept(fixture, catalog));
+        async Task<string> Parent(string backend)
+        {
+            var parent = Accept(fixture, catalog).Execute(new SubmitJobRequest(backend + "-parent", "work", null, false)
+            { Backend = backend, TargetAgent = backend + "agent" }).Job!;
+            await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+            return parent.JobId;
+        }
+        string Options(JobResult result) => fixture.Store.GetJob(result.Job!.JobId)!.Options;
+        var claude = await Parent(BackendCatalog.Claude);
+        var codex = await Parent(BackendCatalog.Codex);
+
+        var typed = new FollowUpRequest(claude, "next", "typed") { AsUserInput = true, HoldNative = true };
+        var accepted = follow.Execute(typed);
+        Assert.DoesNotContain(";native_claude=1", Options(accepted));
+        var repeat = follow.Execute(typed with { AsUserInput = false });
+        Assert.Equal(("existing", accepted.Job!.JobId), (repeat.Outcome, repeat.Job!.JobId));
+        Assert.DoesNotContain(";native_claude=1", Options(repeat));
+        Assert.Contains(";native_codex=1", Options(follow.Execute(new FollowUpRequest(codex, "next", "codex") { AsUserInput = true })));
+        fixture.Store.Cancel(accepted.Job.JobId, JobFixture.Operator.Principal, JobFixture.Operator.Team, interrupt: false);
+        Assert.Contains(";native_claude=1", Options(follow.Execute(new FollowUpRequest(claude, "next", "socket"))));
+    }
+
+    [Fact]
+    public async Task Failed_claim_on_a_relay_poll_makes_submit_return_daemon_unhealthy()
+    {
+        using var fixture = new JobFixture();
+        var catalog = Catalog(new ScriptedBackend(request =>
+        [
+            new BackendEvidence.Session(request.Correlation, "claude-poll"),
+            new BackendEvidence.Result(request.Correlation, "ready")
+        ]));
+        var parent = Accept(fixture, catalog).Execute(new SubmitJobRequest("parent", "work", null, false)
+        { Backend = BackendCatalog.Claude, TargetAgent = "pollagent" }).Job!;
+        using var dispatcher = new DispatchJob(fixture.Store, catalog, fixture.Limits, DurabilityCheckpoints.None, fixture.Admission, _ => { });
+        await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+        new FollowUpJob(fixture.Store, JobFixture.Operator, Accept(fixture, catalog)).Execute(new FollowUpRequest(parent.JobId, "next", "next"));
+        using (var db = LoadDatabase.Open(fixture.DatabasePath))
+        {
+            // A missing table is a permanent error. The claim reads it directly after the session fence.
+            LoadDatabase.Execute(db, "DROP TABLE native_claude_attempts");
+        }
+
+        Assert.Throws<StorageException>(() => dispatcher.TakeNativeClaude(parent.JobId, "/tmp/claude-home"));
+
+        Assert.Equal("dispatcher_fault", dispatcher.HaltReason);
+        Assert.Equal(JobErrors.DaemonUnhealthy, fixture.Accept().Execute(new SubmitJobRequest("after", "work", null, false)).Error);
     }
 
     [Fact]

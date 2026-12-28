@@ -191,30 +191,33 @@ public sealed class WakeStore(JobDatabase database)
         command.ExecuteNonQuery();
     }
 
+    // CROSS JOIN: start at the unread jobs of the active targets. The planner otherwise reads every finished job.
+    internal static readonly string PendingSql = $"""
+        SELECT t.target_key, t.generation, t.kind, t.address, t.secret, t.home,
+               count(DISTINCT w.job_id), coalesce(max(e.seq),0), t.notified_seq, t.last_success,
+               sum(CASE WHEN e.seq <= t.notified_seq THEN 1 ELSE 0 END),
+               -- DISTINCT: the join with events can repeat a job.
+               count(DISTINCT CASE WHEN j.status='failed' AND j.reason_code=$policy THEN w.job_id END)
+        FROM wake_targets t
+        CROSS JOIN wake_jobs w ON w.target_key=t.target_key AND w.read_at IS NULL
+        CROSS JOIN jobs j ON j.job_id=w.job_id AND j.status IN ('completed','failed','needs_reconciliation','cancelled')
+            -- Session-owned parks wake once through PendingParks; session-less ones keep the terminal notice.
+            AND (j.lead_session_id IS NULL OR j.reason_code IS NULL OR j.reason_code!='interactive_completion_unobserved')
+        CROSS JOIN events e ON e.job_id=j.job_id AND e.kind IN ('completed','failed','needs_reconciliation','cancelled')
+        WHERE t.active=1
+          -- A managed child's committed report is already a doorbell for this turn.
+          -- Keep failures/attention notices and unread job state independent of that report.
+          AND (j.status!='completed' OR NOT EXISTS (
+              SELECT 1 FROM external_messages m
+              WHERE {CompletionReportPredicate}))
+        GROUP BY t.target_key;
+        """;
+
     public IReadOnlyList<WakeSnapshot> Pending()
     {
         using var connection = database.OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = $"""
-            SELECT t.target_key, t.generation, t.kind, t.address, t.secret, t.home,
-                   count(DISTINCT w.job_id), coalesce(max(e.seq),0), t.notified_seq, t.last_success,
-                   sum(CASE WHEN e.seq <= t.notified_seq THEN 1 ELSE 0 END),
-                   -- DISTINCT: the join with events can repeat a job.
-                   count(DISTINCT CASE WHEN j.status='failed' AND j.reason_code=$policy THEN w.job_id END)
-            FROM wake_targets t
-            JOIN wake_jobs w ON w.target_key=t.target_key AND w.read_at IS NULL
-            JOIN jobs j ON j.job_id=w.job_id AND j.status IN ('completed','failed','needs_reconciliation','cancelled')
-                -- Session-owned parks wake once through PendingParks; session-less ones keep the terminal notice.
-                AND (j.lead_session_id IS NULL OR j.reason_code IS NULL OR j.reason_code!='interactive_completion_unobserved')
-            JOIN events e ON e.job_id=j.job_id AND e.kind IN ('completed','failed','needs_reconciliation','cancelled')
-            WHERE t.active=1
-              -- A managed child's committed report is already a doorbell for this turn.
-              -- Keep failures/attention notices and unread job state independent of that report.
-              AND (j.status!='completed' OR NOT EXISTS (
-                  SELECT 1 FROM external_messages m
-                  WHERE {CompletionReportPredicate}))
-            GROUP BY t.target_key;
-            """;
+        command.CommandText = PendingSql;
         command.Parameters.AddWithValue("$policy", JobReasons.ProviderPolicyBlock);
         using var reader = command.ExecuteReader();
         var result = new List<WakeSnapshot>();
@@ -255,18 +258,20 @@ public sealed class WakeStore(JobDatabase database)
         return result;
     }
 
+    internal const string PendingParksSql = """
+        SELECT t.target_key,t.generation,t.kind,t.address,t.secret,t.home,s.session_id,j.job_id
+        FROM jobs j
+        JOIN lead_sessions s ON s.session_id=j.lead_session_id AND s.closed_at IS NULL
+        JOIN wake_targets t ON t.target_key=s.wake_key AND t.active=1
+        WHERE j.status='needs_reconciliation' AND j.reason_code='interactive_completion_unobserved'
+          AND NOT EXISTS (SELECT 1 FROM wake_park_acks a WHERE a.reader_id=s.session_id AND a.job_id=j.job_id)
+        """;
+
     public IReadOnlyList<WakeSnapshot> PendingParks()
     {
         using var connection = database.OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = """
-            SELECT t.target_key,t.generation,t.kind,t.address,t.secret,t.home,s.session_id,j.job_id
-            FROM jobs j
-            JOIN lead_sessions s ON s.session_id=j.lead_session_id AND s.closed_at IS NULL
-            JOIN wake_targets t ON t.target_key=s.wake_key AND t.active=1
-            WHERE j.status='needs_reconciliation' AND j.reason_code='interactive_completion_unobserved'
-              AND NOT EXISTS (SELECT 1 FROM wake_park_acks a WHERE a.reader_id=s.session_id AND a.job_id=j.job_id)
-            """;
+        command.CommandText = PendingParksSql;
         using var reader = command.ExecuteReader();
         var result = new List<WakeSnapshot>();
         while (reader.Read())

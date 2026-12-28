@@ -4,7 +4,7 @@ The daemon keeps structured state in one SQLite database, `jobs.db`, in the
 state directory. Only the daemon opens it. The schema is defined by the
 forward-only migrations in
 [`src/AgentTeamForge.DAL/Migrations/Schema.cs`](../src/AgentTeamForge.DAL/Migrations/Schema.cs)
-(current version **41**). This page describes the resulting tables; the code is
+(current version **42**). This page describes the resulting tables; the code is
 authoritative.
 
 ## Connection and migrations
@@ -35,6 +35,10 @@ jobs *───1 jobs (parent_job_id: follow-up chain)
 ### `jobs`
 
 One row per accepted submit or follow-up.
+
+The indexes `jobs_status`, `jobs_session` and `jobs_fenced` (partial: fenced
+jobs only) let the queries on a timer or a poll find their rows without a read
+of every job and its texts (v42).
 
 | Column | Meaning |
 | --- | --- |

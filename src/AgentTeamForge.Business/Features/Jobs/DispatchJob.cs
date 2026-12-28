@@ -808,6 +808,13 @@ public sealed class DispatchJob : IDisposable
             }
             return claim;
         }
+        catch (StorageException ex)
+        {
+            // A relay poll is outside both dispatcher loops, so this claim must close the admission itself.
+            log($"native claude claim failed: {ex.Failure}: {ex.Message}");
+            if (ex.Failure != StorageFailure.Busy) { Halt("dispatcher_fault"); }
+            throw;
+        }
         finally
         {
             if (claim is null && reserved is not null) { ReleaseNativeTurn(BackendCatalog.Claude, reserved); }

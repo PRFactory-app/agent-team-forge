@@ -197,6 +197,19 @@ fixed instruction after the person's text: follow the message, then finish the
 original task. An interrupting message goes first. Other messages keep their
 order. A message that answers a question ignores `interrupt`.
 
+After an interrupt, Claude Code goes on with stopped work only when the user
+writes. Thus ATF types an interrupting message into the agent's session as user
+input. It does not use Claude's message socket. The same applies to each message
+to a step that waits.
+
+A step waits if a message interrupted one of its turns, all turns ended, and a
+writable checkout of the lead or of a member has uncommitted changes. ATF then
+does not merge, publish or fail the step. It sends the member state `Waiting`
+(batch ID `uncommitted:{jobId}`, empty `lines`), and the next message continues
+the same session. A stop of the lead or of the ticket ends the step as usual. If
+a member commits after the merge of the team, the lead gets one more turn to
+merge that commit. The step fails if the lead does not merge it.
+
 Registration and every poll send `message-interrupt-v1`. ATF sends the fields
 and values marked `[S]` only when `GET /api/worker/capabilities` lists it.
 
