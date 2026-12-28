@@ -19,10 +19,6 @@ public sealed class IpcClientDeadlineTests
 {
     static readonly TimeSpan Budget = TimeSpan.FromMilliseconds(800);
 
-    // Outcome-unknown cases need connect and hello to finish inside the budget so the request write starts;
-    // on a loaded host that can exceed 800 ms, and the client then correctly reports daemon_unavailable.
-    static readonly TimeSpan WriteBudget = TimeSpan.FromSeconds(5);
-
     // Generous upper bound for scheduling noise; far below the old 5 s/30 s step timeouts.
     static readonly TimeSpan Slack = TimeSpan.FromSeconds(2);
 
@@ -41,62 +37,77 @@ public sealed class IpcClientDeadlineTests
     [Fact]
     public async Task Peer_that_never_accepts_is_bounded_and_provably_unsent()
     {
+        var clock = new ManualTimeProvider();
         using var peer = new FakePeer(accept: false);
 
-        var (response, elapsed) = await Timed(() => peer.Client(Budget).SendAsync(Submit, CancellationToken.None));
+        // SendAsync arms the budget timer before its first await, so the clock can advance at once.
+        var call = peer.Client(Budget, clock).SendAsync(Submit, CancellationToken.None);
+        var response = await ExpireAsync(call, clock, Budget);
 
         Assert.Equal(IpcProtocol.DaemonUnavailable, response.Error);
-        Assert.True(elapsed < Budget + Slack, $"took {elapsed}");
     }
 
     [Fact]
     public async Task Peer_that_never_answers_hello_is_bounded_and_provably_unsent()
     {
+        var clock = new ManualTimeProvider();
+        var helloRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var peer = new FakePeer(async (stream, ct) =>
         {
             await Frames.ReadAsync(stream, IpcJson.Default.IpcRequest, 1 << 20, Timeout.InfiniteTimeSpan, ct);
+            helloRead.SetResult();
             await Task.Delay(Timeout.Infinite, ct);
         });
 
-        var (response, elapsed) = await Timed(() => peer.Client(Budget).SendAsync(Submit, CancellationToken.None));
+        var call = peer.Client(Budget, clock).SendAsync(Submit, CancellationToken.None);
+        await helloRead.Task.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+        var response = await ExpireAsync(call, clock, Budget);
 
         Assert.Equal(IpcProtocol.DaemonUnavailable, response.Error);
-        Assert.True(elapsed < Budget + Slack, $"took {elapsed}");
     }
 
     [Fact]
     public async Task Stalled_response_after_request_write_is_outcome_unknown()
     {
+        var clock = new ManualTimeProvider();
+        var requestRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var peer = new FakePeer(async (stream, ct) =>
         {
             await FakePeer.AnswerHelloAsync(stream, ct);
             await ReadRequestAsync(stream, ct);
+            requestRead.SetResult();
             await Task.Delay(Timeout.Infinite, ct);
         });
 
-        var (response, elapsed) = await Timed(() => peer.Client(WriteBudget).SendAsync(Submit, CancellationToken.None));
+        var call = peer.Client(Budget, clock).SendAsync(Submit, CancellationToken.None);
+        await requestRead.Task.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+        var response = await ExpireAsync(call, clock, Budget);
 
         Assert.Equal(IpcProtocol.OutcomeUnknown, response.Error);
-        Assert.True(elapsed < WriteBudget + Slack, $"took {elapsed}");
         Assert.Equal(1, peer.Connections);
     }
 
     [Fact]
     public async Task Stalled_request_write_is_bounded_and_outcome_unknown()
     {
-        // The peer stops reading after hello; a request larger than the socket
-        // buffers blocks the client's write part-way through.
+        // The peer stops reading after the first request byte; a request larger than the
+        // socket buffers blocks the client's write part-way through.
+        var clock = new ManualTimeProvider();
+        var writeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var peer = new FakePeer(async (stream, ct) =>
         {
             await FakePeer.AnswerHelloAsync(stream, ct);
+            await stream.ReadExactlyAsync(new byte[1], ct);
+            writeStarted.SetResult();
             await Task.Delay(Timeout.Infinite, ct);
         });
         var big = Submit with { Instruction = new string('x', 8 * 1024 * 1024) };
 
-        var (response, elapsed) = await Timed(() => peer.Client(WriteBudget).SendAsync(big, CancellationToken.None));
+        var call = peer.Client(Budget, clock).SendAsync(big, CancellationToken.None);
+        await writeStarted.Task.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+        var response = await ExpireAsync(call, clock, Budget);
 
         Assert.Equal(IpcProtocol.OutcomeUnknown, response.Error);
-        Assert.True(elapsed < WriteBudget + Slack, $"took {elapsed}");
         Assert.Equal(1, peer.Connections);
     }
 
@@ -303,6 +314,14 @@ public sealed class IpcClientDeadlineTests
     static async Task ReadRequestAsync(NetworkStream stream, CancellationToken ct) =>
         await Frames.ReadAsync(stream, IpcJson.Default.IpcRequest, 64 << 20, Timeout.InfiniteTimeSpan, ct);
 
+    // The call must still wait before the virtual budget ends, and end once it has passed.
+    static async Task<IpcResponse> ExpireAsync(Task<IpcResponse> call, ManualTimeProvider clock, TimeSpan budget)
+    {
+        Assert.False(call.IsCompleted);
+        clock.Advance(budget);
+        return await call.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+    }
+
     static async Task<(IpcResponse, TimeSpan)> Timed(Func<Task<IpcResponse>> send)
     {
         var clock = Stopwatch.StartNew();
@@ -400,7 +419,7 @@ public sealed class IpcClientDeadlineTests
 
         public int Connections => Volatile.Read(ref _connections);
 
-        public IpcClient Client(TimeSpan budget) => new(State, new SpikeLimits(), budget);
+        public IpcClient Client(TimeSpan budget, TimeProvider? clock = null) => new(State, new SpikeLimits(), budget, clock);
 
         public static string WriteCredential(TempStateDir state)
         {
