@@ -2285,12 +2285,14 @@ public class HerdrTerminalTests
     {
         using var state = new AgentTeamForge.Tests.Support.TempStateDir();
         long? readySince = null;
+        var clock = new PollClock();
         var fake = new FakeHerdr
         {
+            Clock = clock,
             BootstrapFromTab = true,
             AgentStatuses = new Queue<string>(["unknown", "idle", "working", "done"]),
             OnAgentStatus = status => readySince = status is "idle" or "done"
-                ? readySince ?? Stopwatch.GetTimestamp() : null,
+                ? readySince ?? clock.GetTimestamp() : null,
         };
         var control = new HerdrAgentControl(Terminal(fake));
         var phases = new List<string>();
@@ -2302,11 +2304,10 @@ public class HerdrTerminalTests
         Assert.Equal(kind == InteractiveAgentKind.Claude,
             fake.Calls.Single(c => c.Args is ["tab", "create", ..]).Args.Contains("CLAUDE_CODE_SANDBOXED=1"));
         var promptIndex = fake.Calls.FindIndex(c => c.Args is ["--session", _, "agent", "prompt", ..]);
-        // Scheduling may stretch a poll past one second. Check the settled-ready condition,
-        // including its reset on "working", rather than assuming four polls per second.
+        // Check the settled-ready condition, including its reset on "working", on the clock of the polls.
         Assert.Empty(fake.AgentStatuses);
         Assert.NotNull(readySince);
-        Assert.True(Stopwatch.GetElapsedTime(readySince.Value, fake.Calls[promptIndex].Timestamp) >= TimeSpan.FromSeconds(1));
+        Assert.True(clock.GetElapsedTime(readySince.Value, fake.Calls[promptIndex].Timestamp) >= TimeSpan.FromSeconds(1));
         Assert.Single(fake.Calls, c => c.Args is ["--session", _, "agent", "prompt", ..]);
     }
 
@@ -2483,11 +2484,17 @@ public class HerdrTerminalTests
     public async Task Cancelled_deferred_prompt_is_never_submitted()
     {
         using var state = new AgentTeamForge.Tests.Support.TempStateDir();
-        var fake = new FakeHerdr { BootstrapFromTab = true, AgentStatuses = new Queue<string>([.. Enumerable.Repeat("working", 40), "idle"]) };
+        using var cancel = new CancellationTokenSource();
+        var busyReads = 0;
+        var fake = new FakeHerdr
+        {
+            BootstrapFromTab = true,
+            AgentStatuses = new Queue<string>([.. Enumerable.Repeat("working", 40), "idle"]),
+            OnAgentStatus = _ => { if (++busyReads == 3) { cancel.Cancel(); } },
+        };
         var control = new HerdrAgentControl(Terminal(fake), TimeSpan.FromSeconds(2));
         var launch = new InteractiveLaunch(InteractiveAgentKind.Codex, "atftest", state.Path, null, null, Path.Combine(state.Path, "bootstrap"));
         await control.StartAsync(launch, TestContext.Current.CancellationToken);
-        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => control.PromptAsync(launch, "cancelled", cancel.Token));
 
@@ -2693,7 +2700,7 @@ public class HerdrTerminalTests
 
     private sealed record Call(string[] Args, IDictionary<string, string?> Env)
     {
-        public long Timestamp { get; } = Stopwatch.GetTimestamp();
+        public long Timestamp { get; init; }
     }
 
     // Only requested polling advances time; scheduler delays cannot consume a fake's readiness budget.
@@ -2727,7 +2734,7 @@ public class HerdrTerminalTests
     /// <summary>Scripted Herdr CLI and /proc view; records every command and never runs a process.</summary>
     private sealed class FakeHerdr : IHerdrProcessRunner
     {
-        public PollClock Clock { get; } = new();
+        public PollClock Clock { get; init; } = new();
         public bool AgentStartFails { get; init; }
         /// <summary>How many `agent start` calls Herdr refuses as agent_pane_busy before the pane reads as a free shell.</summary>
         public int AgentStartBusy { get; set; }
@@ -2834,7 +2841,7 @@ public class HerdrTerminalTests
         public async Task<CapturedProcess> CaptureAsync(ProcessStartInfo psi, TimeSpan timeout, int maxStdoutBytes, int maxStderrBytes, CancellationToken cancellationToken)
         {
             string[] args = [.. psi.ArgumentList];
-            lock (Calls) { Calls.Add(new(args, new Dictionary<string, string?>(psi.Environment))); }
+            lock (Calls) { Calls.Add(new(args, new Dictionary<string, string?>(psi.Environment)) { Timestamp = Clock.GetTimestamp() }); }
             if (args is ["workspace", "list"] && WorkspaceListDelay > TimeSpan.Zero) { await Task.Delay(WorkspaceListDelay, cancellationToken); }
             return args switch
             {
