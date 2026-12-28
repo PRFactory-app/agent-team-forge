@@ -515,6 +515,38 @@ public sealed class WakeTests
     }
 
     [Fact]
+    public void Prune_deletes_only_old_read_messages_without_an_unread_completion_report()
+    {
+        using var fixture = new JobFixture();
+        var (_, members, lead, target, run) = CommittedReport(fixture);
+        Assert.True(fixture.Store.Complete(run, "result"));
+        var running = fixture.Accept().Execute(new SubmitJobRequest("running", "work", null, false)
+        { LeadSessionId = lead.SessionId, WakeKey = target.Key, WakeGeneration = target.Generation }).Job!;
+        Assert.Equal(running.JobId, fixture.Store.BeginNextAttempt()!.Job.JobId);
+        var now = DateTimeOffset.UtcNow;
+        var cutoff = now.AddDays(1);
+        // seq 1 is the completion report from CommittedReport. These are seq 2 to 5.
+        Assert.True(members.SendToLead(lead.SessionId, "plain", "old read", now, null));
+        Assert.True(members.SendToLead(lead.SessionId, "child-" + running.JobId, "running", now, null));
+        Assert.True(members.SendToLead(lead.SessionId, "unread", "old unread", now, null));
+        Assert.True(members.SendToLead(lead.SessionId, "new", "new read", cutoff.AddDays(1), null));
+        using var db = fixture.Database.OpenConnection();
+        using var command = db.CreateCommand();
+        command.CommandText = "UPDATE external_messages SET read_at=$now WHERE sender<>'unread'";
+        command.Parameters.AddWithValue("$now", now.ToString("O"));
+        Assert.Equal(4, command.ExecuteNonQuery());
+        command.CommandText = "SELECT group_concat(seq ORDER BY seq) FROM external_messages";
+        var all = (string)command.ExecuteScalar()!;
+
+        Assert.Equal(2, members.Prune(cutoff, dryRun: true));
+        Assert.Equal(all, command.ExecuteScalar());
+
+        Assert.Equal(2, members.Prune(cutoff, dryRun: false));
+        var kept = all.Split(',');
+        Assert.Equal($"{kept[0]},{kept[3]},{kept[4]}", command.ExecuteScalar());
+    }
+
+    [Fact]
     public async Task An_earlier_turn_report_does_not_suppress_completion()
     {
         using var fixture = new JobFixture();

@@ -19,14 +19,15 @@
     "format:write": "prettier --write \"index.ts\" \"src/**/*.ts\" \"test/**/*.ts\""
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "0.87.1",
-    "@types/node": "22.19.19",
-    "@typescript-eslint/eslint-plugin": "7.16.1",
-    "@typescript-eslint/parser": "7.16.1",
-    "eslint": "8.57.0",
-    "eslint-config-prettier": "9.1.0",
-    "prettier": "3.3.3",
-    "typescript": "5.5.4",
-    "vitest": "5.0.2"
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "@eslint/js": "10.0.1",
+    "@types/node": "22.20.8",
+    "@typescript-eslint/eslint-plugin": "8.78.0",
+    "@typescript-eslint/parser": "8.78.0",
+    "eslint": "10.17.0",
+    "eslint-config-prettier": "10.2.0",
+    "prettier": "3.10.3",
+    "typescript": "6.0.3",
+    "vitest": "5.1.2"
   }
 }

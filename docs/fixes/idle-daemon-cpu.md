@@ -67,21 +67,47 @@ on a full scan, on a temporary automatic index and on a rowid range search.
 To look for other plans that the new indexes change, the statements that the
 test suite executed on `jobs` were recorded, and their plans were compared
 between schema 41 and 42. The record stopped after 590 s, so it does not cover
-the full suite. One plan became worse: the daily message prune, see below. The
+the full suite. `jobs_status` made the plan of the daily message prune worse.
+PRFACTORY-71 corrected that query, see below. The
 recovery query for fenced finished jobs now uses `jobs_status` and not a full
 scan; it runs only at daemon start.
 
-## A slower query that this change does not correct
+## The daily message prune (corrected in PRFACTORY-71)
 
-The daily message prune (`ExternalMemberStore.Prune`) is not a part of the cause,
-so its SQL is unchanged. But `jobs_status` changes its plan: it now searches all
+With `jobs_status`, the message prune (`ExternalMemberStore.Prune`) searched all
 completed jobs for each old message, and not only the jobs of the lead session.
+The prune holds the write lock during that time.
 
-A simplified form of the query was timed with `sqlite3` on a copy of the
-generated database with 1,000 old, read messages. It took 25 ms on schema 41 and
-3.3 to 3.9 s on schema 42. The prune runs one time each day, and its transaction
-holds the write lock during that time. `+j.status` in the query keeps the old
-plan. That correction needs its own decision.
+The query now has `+j.status`. The `+` stops the use of an index for that term
+and does not change the result. SQLite finds the jobs of a message with
+`jobs_lead_session` again, for the delete and for the `--dry-run` count.
+`FrequentQueryPlanTests` reads both plans.
+
+History, before the correction:
+
+- A simplified form of the query was timed with `sqlite3` on 1,000 old, read
+  messages. It took 25 ms on schema 41 and 3.3 to 3.9 s on schema 42.
+- In the live test of 0.2.20-rc1 (2 cores, load about 15), a new job waited
+  12.3 s with 1,000 old, read messages (0.2.19: 1.3 s). With 8,000 messages,
+  `submit_job` failed with `storage_busy` after 20.5 s.
+
+Measurement after the correction, one run by hand:
+
+| Item | Value |
+| --- | --- |
+| Build | `atf` 0.0.1-dev, commit `63a6ce1`, Native AOT, linux-x64 |
+| Database | 426.7 MB, schema 42, 5,789 completed jobs |
+| Messages | 8,000 old, read, to `lead`, in 40 lead sessions with completed jobs |
+| Cores of the daemon | 2 (`taskset`) |
+| Load average (1 min) | 16.0 before, 15.6 after |
+| Time of `atf prune` | 5.2 s, result `pruned`, 0 messages left |
+| Longest wait of a new job | 4.5 s |
+| Submits | 6, all accepted |
+| `queue sweep failed` in the daemon log | none |
+
+The first submit started together with `atf prune` and had the longest wait. The
+other five started 4.5 to 5.0 s later and waited 0.07 to 0.21 s. The submits used
+`atf client submit`, which sends the same request as `submit_job`.
 
 ## Other measurements
 

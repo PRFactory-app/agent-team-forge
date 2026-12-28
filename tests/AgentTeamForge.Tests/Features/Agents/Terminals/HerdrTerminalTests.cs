@@ -294,6 +294,108 @@ public class HerdrTerminalTests
         return (backend, catalog, accept, f.Store.GetJob(parent.JobId)!, transcript);
     }
 
+    // Codex 0.180.0 in a 45-column pane: the warning count removes "? for shortcuts".
+    private const string NarrowCodexScreen = "› Ask Codex to do anything\n\n  ← for agents     ⚠ 2 warnings · f2 to view";
+
+    [Fact]
+    public async Task Codex_that_becomes_ready_late_in_a_narrow_pane_gets_the_task_once()
+    {
+        using var state = new TempStateDir();
+        using var f = new JobFixture();
+        var reads = 0;
+        var fake = new FakeHerdr
+        {
+            BootstrapFromTab = true,
+            AgentStatuses = new Queue<string>(["unknown", "unknown", "working"]),
+            CurrentScreen = () => ++reads < 6 ? "Starting Codex" : NarrowCodexScreen,
+            OnPrompt = prompt => File.WriteAllLines(
+                Path.Combine(Directory.CreateDirectory(Path.Combine(state.Path, "sessions")).FullName, "rollout-test-codex-native.jsonl"),
+                [
+                    """{"type":"session_meta","payload":{"id":"codex-native","source":"cli"}}""",
+                    new JsonObject
+                    {
+                        ["type"] = "response_item",
+                        ["payload"] = new JsonObject
+                        {
+                            ["type"] = "message",
+                            ["role"] = "user",
+                            ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = prompt }),
+                        },
+                    }.ToJsonString(),
+                    """{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"done"}}""",
+                ]),
+        };
+
+        var job = await RunCodexJob(f, state, fake, TimeSpan.FromSeconds(5), JobStatus.Completed);
+
+        Assert.Equal("done", job.ResultText);
+        Assert.Single(fake.Snapshot(), c => c.Args is ["--session", _, "agent", "prompt", ..]);
+    }
+
+    [Theory]
+    [InlineData(false, null, "ATF did not send the task: interactive agent not ready before prompt delivery.")]
+    [InlineData(true, null, "ATF sent the task one time without confirmation. ATF found no record")]
+    [InlineData(true, "agent_not_running", "ATF sent the task one time without confirmation (Herdr reported: ")]
+    public async Task Unconfirmed_Codex_delivery_tells_what_ATF_did(bool ready, string? error, string expected)
+    {
+        using var state = new TempStateDir();
+        using var f = new JobFixture();
+        var fake = new FakeHerdr
+        {
+            BootstrapFromTab = true,
+            Screen = ready ? NarrowCodexScreen : "Starting Codex",
+            PromptResponse = error is null ? null : new CapturedProcess(false, 1, $$$"""{"error":{"code":"{{{error}}}"}}""", false, "", false),
+        };
+
+        var job = await RunCodexJob(f, state, fake, TimeSpan.FromSeconds(2), JobStatus.NeedsReconciliation);
+
+        Assert.Equal("interactive_delivery_not_confirmed", job.ReasonCode);
+        var text = new GetJob(f.Store, JobFixture.Operator).Execute(job.JobId).Job!.Result!;
+        Assert.StartsWith(expected, text);
+        if (error is not null) { Assert.Contains(error, text); }
+        Assert.Equal(ready ? 1 : 0, fake.Snapshot().Count(c => c.Args is ["--session", _, "agent", "prompt", ..]));
+    }
+
+    [Theory]
+    [InlineData(false)] // A resumed native session in a new tab.
+    [InlineData(true)]  // A retained live pane.
+    public async Task Resumed_or_retained_Codex_in_a_narrow_pane_gets_the_task_once(bool retained)
+    {
+        using var state = new TempStateDir();
+        var fake = new FakeHerdr { BootstrapFromTab = true, Screen = NarrowCodexScreen };
+        var control = new HerdrAgentControl(Terminal(fake), TimeSpan.FromSeconds(5));
+        var launch = new InteractiveLaunch(InteractiveAgentKind.Codex, "atftest", state.Path, "codex-native", null, Path.Combine(state.Path, "bootstrap"));
+        await control.StartAsync(launch, TestContext.Current.CancellationToken);
+
+        await control.PromptAsync(launch with { LiveReuse = retained }, "next task", TestContext.Current.CancellationToken);
+
+        Assert.Single(fake.Calls, c => c.Args is ["--session", _, "agent", "prompt", ..]);
+    }
+
+    static async Task<JobRecord> RunCodexJob(JobFixture f, TempStateDir state, FakeHerdr fake, TimeSpan limit, string expected)
+    {
+        using var backend = new HerdrInteractiveBackend(new HerdrAgentControl(Terminal(fake), limit),
+            new InteractiveTranscriptReader(name => name == "CODEX_HOME" ? state.Path : null),
+            InteractiveAgentKind.Codex, state.Path, startupTimeout: TimeSpan.FromMilliseconds(600));
+        var catalog = new BackendCatalog().Register(BackendCatalog.Codex, () => backend);
+        var accept = new AcceptJob(f.Store, JobFixture.Operator, f.Limits, f.TestProfile, f.Admission, catalog.Names);
+        var job = accept.Execute(new SubmitJobRequest("key", "work", null, false) { Backend = BackendCatalog.Codex }).Job!;
+        using var dispatcher = new DispatchJob(f.Store, catalog, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        using var lifetime = new CancellationTokenSource();
+        var loop = dispatcher.RunAsync(lifetime.Token);
+        try
+        {
+            dispatcher.Signal();
+            await Bounded.Until(() => f.Store.GetJob(job.JobId)!.Status == expected, "Codex job " + expected);
+            return f.Store.GetJob(job.JobId)!;
+        }
+        finally
+        {
+            lifetime.Cancel();
+            await loop;
+        }
+    }
+
     private const string ParentTurnDone =
         """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"ready"}]}}""";
 
@@ -2183,12 +2285,14 @@ public class HerdrTerminalTests
     {
         using var state = new AgentTeamForge.Tests.Support.TempStateDir();
         long? readySince = null;
+        var clock = new PollClock();
         var fake = new FakeHerdr
         {
+            Clock = clock,
             BootstrapFromTab = true,
             AgentStatuses = new Queue<string>(["unknown", "idle", "working", "done"]),
             OnAgentStatus = status => readySince = status is "idle" or "done"
-                ? readySince ?? Stopwatch.GetTimestamp() : null,
+                ? readySince ?? clock.GetTimestamp() : null,
         };
         var control = new HerdrAgentControl(Terminal(fake));
         var phases = new List<string>();
@@ -2200,11 +2304,10 @@ public class HerdrTerminalTests
         Assert.Equal(kind == InteractiveAgentKind.Claude,
             fake.Calls.Single(c => c.Args is ["tab", "create", ..]).Args.Contains("CLAUDE_CODE_SANDBOXED=1"));
         var promptIndex = fake.Calls.FindIndex(c => c.Args is ["--session", _, "agent", "prompt", ..]);
-        // Scheduling may stretch a poll past one second. Check the settled-ready condition,
-        // including its reset on "working", rather than assuming four polls per second.
+        // Check the settled-ready condition, including its reset on "working", on the clock of the polls.
         Assert.Empty(fake.AgentStatuses);
         Assert.NotNull(readySince);
-        Assert.True(Stopwatch.GetElapsedTime(readySince.Value, fake.Calls[promptIndex].Timestamp) >= TimeSpan.FromSeconds(1));
+        Assert.True(clock.GetElapsedTime(readySince.Value, fake.Calls[promptIndex].Timestamp) >= TimeSpan.FromSeconds(1));
         Assert.Single(fake.Calls, c => c.Args is ["--session", _, "agent", "prompt", ..]);
     }
 
@@ -2381,11 +2484,17 @@ public class HerdrTerminalTests
     public async Task Cancelled_deferred_prompt_is_never_submitted()
     {
         using var state = new AgentTeamForge.Tests.Support.TempStateDir();
-        var fake = new FakeHerdr { BootstrapFromTab = true, AgentStatuses = new Queue<string>([.. Enumerable.Repeat("working", 40), "idle"]) };
+        using var cancel = new CancellationTokenSource();
+        var busyReads = 0;
+        var fake = new FakeHerdr
+        {
+            BootstrapFromTab = true,
+            AgentStatuses = new Queue<string>([.. Enumerable.Repeat("working", 40), "idle"]),
+            OnAgentStatus = _ => { if (++busyReads == 3) { cancel.Cancel(); } },
+        };
         var control = new HerdrAgentControl(Terminal(fake), TimeSpan.FromSeconds(2));
         var launch = new InteractiveLaunch(InteractiveAgentKind.Codex, "atftest", state.Path, null, null, Path.Combine(state.Path, "bootstrap"));
         await control.StartAsync(launch, TestContext.Current.CancellationToken);
-        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(600));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => control.PromptAsync(launch, "cancelled", cancel.Token));
 
@@ -2437,7 +2546,7 @@ public class HerdrTerminalTests
             // Herdr's own wait timeout/stall may hide a delivered prompt: keep observing, then uncertain.
             // A CLI deadline is not proof either way: delivery is unconfirmed, never resent.
             Assert.DoesNotContain(evidence, e => e is BackendEvidence.Ack);
-            Assert.Equal(new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", IInteractiveTranscriptReader.NoSessionLog), evidence[^1]);
+            Assert.Equal(new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", "ATF sent the task one time without confirmation. " + IInteractiveTranscriptReader.NoSessionLog), evidence[^1]);
         }
         finally { Directory.Delete(state, recursive: true); }
     }
@@ -2591,7 +2700,7 @@ public class HerdrTerminalTests
 
     private sealed record Call(string[] Args, IDictionary<string, string?> Env)
     {
-        public long Timestamp { get; } = Stopwatch.GetTimestamp();
+        public long Timestamp { get; init; }
     }
 
     // Only requested polling advances time; scheduler delays cannot consume a fake's readiness budget.
@@ -2625,7 +2734,7 @@ public class HerdrTerminalTests
     /// <summary>Scripted Herdr CLI and /proc view; records every command and never runs a process.</summary>
     private sealed class FakeHerdr : IHerdrProcessRunner
     {
-        public PollClock Clock { get; } = new();
+        public PollClock Clock { get; init; } = new();
         public bool AgentStartFails { get; init; }
         /// <summary>How many `agent start` calls Herdr refuses as agent_pane_busy before the pane reads as a free shell.</summary>
         public int AgentStartBusy { get; set; }
@@ -2732,7 +2841,7 @@ public class HerdrTerminalTests
         public async Task<CapturedProcess> CaptureAsync(ProcessStartInfo psi, TimeSpan timeout, int maxStdoutBytes, int maxStderrBytes, CancellationToken cancellationToken)
         {
             string[] args = [.. psi.ArgumentList];
-            lock (Calls) { Calls.Add(new(args, new Dictionary<string, string?>(psi.Environment))); }
+            lock (Calls) { Calls.Add(new(args, new Dictionary<string, string?>(psi.Environment)) { Timestamp = Clock.GetTimestamp() }); }
             if (args is ["workspace", "list"] && WorkspaceListDelay > TimeSpan.Zero) { await Task.Delay(WorkspaceListDelay, cancellationToken); }
             return args switch
             {
@@ -2762,15 +2871,17 @@ public class HerdrTerminalTests
                 ["session", "stop" or "delete", ..] => Ok("{}"),
                 ["agent", "start", ..] when RunOnAgentStart() => Err("unreachable"),
                 ["agent", "start", ..] => AgentStartFails ? Err("agent_not_ready") : AgentStartBusy-- > 0 ? Err("agent_pane_busy") : Ok("{}"),
-                ["agent", "read", ..] => Ok((_prompted && ScreenAfterPrompt is { } prompted ? prompted : Screen) ?? "› Ask Codex\n? for shortcuts\n❯ Try a task\nbypass permissions on\n──────\n──────\n/tmp/work"),
+                ["agent", "read", ..] => Ok((_prompted && ScreenAfterPrompt is { } prompted ? prompted : CurrentScreen?.Invoke() ?? Screen) ?? "› Ask Codex\n? for shortcuts\n❯ Try a task\nbypass permissions on\n──────\n──────\n/tmp/work"),
                 ["agent", "get", ..] => AgentStatus(),
                 ["agent", "send-keys", "w1:p2", "esc"] => SendKeysFail ? Err("injected_key_uncertainty") : Ok("{}"),
-                ["--session", _, "agent", "prompt", ..] => (_prompted = true) && PromptResponse is { } response ? response : Ok("""{"result":{"type":"agent_prompted"}}"""),
+                ["--session", _, "agent", "prompt", ..] => (_prompted = true) && RunOnPrompt(args[5]) && PromptResponse is { } response ? response : Ok("""{"result":{"type":"agent_prompted"}}"""),
                 _ => Err("unexpected " + string.Join(' ', args)),
             };
         }
 
         bool RunOnAgentStart() { OnAgentStart?.Invoke(); return false; }
+
+        bool RunOnPrompt(string prompt) { OnPrompt?.Invoke(prompt); return true; }
 
         CapturedProcess AgentStatus()
         {
@@ -2805,6 +2916,10 @@ public class HerdrTerminalTests
         }
 
         public string? Screen { get; init; }
+
+        /// <summary>When set, supplies the screen of each read, so a test controls when the editor shows.</summary>
+        public Func<string>? CurrentScreen { get; init; }
+        public Action<string>? OnPrompt { get; init; }
 
         /// <summary>What the pane shows once a prompt was sent, e.g. the agent's own refusal.</summary>
         public string? ScreenAfterPrompt { get; init; }
