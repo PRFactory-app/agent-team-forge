@@ -1,6 +1,7 @@
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
+using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.PRFactory;
 
@@ -337,8 +338,7 @@ public sealed class MultiRepositoryTests
             ChainHarness.Commit(secondary.LeadPath, "secondary.txt", "secondary work");
         });
         var deny = Path.Combine(h.SecondaryRemote!, "hooks", "pre-receive");
-        File.WriteAllText(deny, "#!/bin/sh\nexit 1\n");
-        File.SetUnixFileMode(deny, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(deny, "#!/bin/sh\nexit 1\n");
         await h.TickAsync();
         var branch = $"prfactory/{item.Id:D}";
         var firstHead = h.RemoteHead(branch);
@@ -382,8 +382,7 @@ public sealed class MultiRepositoryTests
             ChainHarness.Commit(secondary.LeadPath, "secondary.txt", "secondary work");
         });
         var deny = Path.Combine(h.SecondaryRemote!, "hooks", "pre-receive");
-        File.WriteAllText(deny, "#!/bin/sh\nexit 1\n");
-        File.SetUnixFileMode(deny, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(deny, "#!/bin/sh\nexit 1\n");
         await h.TickAsync();
         var branch = $"prfactory/{item.Id:D}";
         Assert.NotNull(h.RemoteHead(branch));

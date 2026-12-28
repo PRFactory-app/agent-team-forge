@@ -567,8 +567,7 @@ public sealed class PiModelCatalogTests : IDisposable
             _count = dir.File(name + ".count");
             _release = dir.File(name + ".release");
             if (OperatingSystem.IsWindows()) { return; }
-            File.WriteAllText(Path, $"#!/bin/sh\nprintf x >> '{_count}'\n. '{_body}'\n");
-            File.SetUnixFileMode(Path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            FakeExecutable.Write(Path, $"#!/bin/sh\nprintf x >> '{_count}'\n. '{_body}'\n");
         }
 
         public string Path { get; }

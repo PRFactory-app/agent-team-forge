@@ -1,6 +1,7 @@
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
+using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.PRFactory;
 
@@ -101,8 +102,7 @@ public sealed class BaseWipHandoverTests
         h.Server.BaseWipSupported = true;
         h.Server.WipFailureReportStatus = System.Net.HttpStatusCode.InternalServerError;
         var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
-        File.WriteAllText(hook, "#!/bin/sh\nexit 1\n");
-        File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(hook, "#!/bin/sh\nexit 1\n");
         await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
         var (lead, _) = h.StartOne();
         ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
@@ -226,15 +226,11 @@ public sealed class BaseWipHandoverTests
         h.Server.BaseWipSupported = true;
         var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
         // The second credential starts before the 2000-character limit of the reported text and ends after it.
-        File.WriteAllText(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\n"
+        FakeExecutable.Write(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\n"
             + "https://h.example/r.git?access_token=QUERYSECRET\n"
             + new string('a', 1500) + "\n"
             + "https://u:" + string.Concat(Enumerable.Repeat("USERSECRET", 100)) + "@h.example/r.git\n"
             + new string('b', 3000) + "\nEOT\nexit 1\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
         await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
         var (lead, _) = h.StartOne();
         var head = ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
@@ -271,11 +267,7 @@ public sealed class BaseWipHandoverTests
         var hooks = ChainHarness.Git(lead.Cwd!, "rev-parse", "--path-format=absolute", "--git-path", "hooks");
         Directory.CreateDirectory(hooks);
         var hook = Path.Combine(hooks, "pre-push");
-        File.WriteAllText(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\nAuthorization: Bearer SYNTHETICTOKEN\nEOT\nexit 1\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
+        FakeExecutable.Write(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\nAuthorization: Bearer SYNTHETICTOKEN\nEOT\nexit 1\n");
 
         await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
 

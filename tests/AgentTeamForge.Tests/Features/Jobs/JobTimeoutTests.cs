@@ -185,8 +185,7 @@ public sealed class JobTimeoutTests
         using var f = new JobFixture();
         using var dir = new TempStateDir();
         var script = dir.File("claude");
-        File.WriteAllText(script, $"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{dir.File("argv")}'\ncat >/dev/null\nexec sleep 60\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, $"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{dir.File("argv")}'\ncat >/dev/null\nexec sleep 60\n");
         var job = Submit(f, "claude-slow", timeout: 1);
         using var dispatcher = new DispatchJob(f.Store, new ClaudeCodeBackend(script), f.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
 

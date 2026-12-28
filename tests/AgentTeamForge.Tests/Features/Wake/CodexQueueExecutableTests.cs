@@ -23,8 +23,7 @@ public sealed class CodexQueueExecutableTests
         if (OperatingSystem.IsWindows()) { return; }
         using var dir = new TempStateDir();
         var executable = dir.File("codex");
-        File.WriteAllText(executable, "#!/bin/sh\necho queue-started\necho 'token=private-credential queue-rejected' >&2\n" + (timeout ? "exec sleep 30\n" : "exit 7\n"));
-        File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(executable, "#!/bin/sh\necho queue-started\necho 'token=private-credential queue-rejected' >&2\n" + (timeout ? "exec sleep 30\n" : "exit 7\n"));
         var result = await CodexQueueWake.SubmitAsync("scratch", dir.Path, "test", executable, TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
         Assert.True(result.Started);
         Assert.Null(result.SubmissionId);
@@ -68,8 +67,7 @@ public sealed class CodexQueueExecutableTests
         if (OperatingSystem.IsWindows()) { return; }
         using var dir = new TempStateDir();
         var executable = dir.File("codex");
-        File.WriteAllText(executable, "#!/bin/sh\necho unexpected-receipt\n");
-        File.SetUnixFileMode(executable, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(executable, "#!/bin/sh\necho unexpected-receipt\n");
         var result = await CodexQueueWake.SubmitAsync("scratch", dir.Path, "test", executable, TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         Assert.True(result.Started);
         Assert.Null(result.SubmissionId);

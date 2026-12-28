@@ -157,7 +157,7 @@ public sealed class ModelSelectionTests
         using var dir = new TempStateDir();
         var script = dir.File("models");
         var calls = dir.File("calls");
-        File.WriteAllText(script, $"#!/bin/sh\nprintf x >> '{calls}'\nif [ \"$1\" = debug ]; then\n  echo '{{\"models\":[{{\"slug\":\"gpt-6-sol\",\"supported_in_api\":true,\"visibility\":\"list\"}},{{\"slug\":\"hidden\",\"supported_in_api\":true,\"visibility\":\"hide\"}}]}}'\nelse\n  printf 'provider model context\\nopenai-codex gpt-6-luna 1M\\n'\nfi\n");
+        FakeExecutable.Write(script, $"#!/bin/sh\nprintf x >> '{calls}'\nif [ \"$1\" = debug ]; then\n  echo '{{\"models\":[{{\"slug\":\"gpt-6-sol\",\"supported_in_api\":true,\"visibility\":\"list\"}},{{\"slug\":\"hidden\",\"supported_in_api\":true,\"visibility\":\"hide\"}}]}}'\nelse\n  printf 'provider model context\\nopenai-codex gpt-6-luna 1M\\n'\nfi\n");
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         var discovery = new BackendModelDiscovery(TimeSpan.FromSeconds(2), _ => script);
 
@@ -169,7 +169,7 @@ public sealed class ModelSelectionTests
 
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var completed = dir.File("completed");
-        File.WriteAllText(script, $"#!/bin/sh\nprintf x >> '{calls}'\nsleep 5\nprintf done >> '{completed}'\n");
+        FakeExecutable.Write(script, $"#!/bin/sh\nprintf x >> '{calls}'\nsleep 5\nprintf done >> '{completed}'\n");
         var hung = new BackendModelDiscovery(TimeSpan.FromMilliseconds(100), _ => script);
         Assert.Empty(hung.GetModels("codex"));
         Assert.Empty(hung.GetModels("codex"));
@@ -192,7 +192,7 @@ public sealed class ModelSelectionTests
         }
         using var dir = new TempStateDir();
         var script = dir.File("models");
-        File.WriteAllText(script, "#!/bin/sh\nsleep 0.3\necho '{\"models\":[{\"slug\":\"gpt-6.1-sol\",\"supported_in_api\":true,\"visibility\":\"list\"}]}'\n");
+        FakeExecutable.Write(script, "#!/bin/sh\nsleep 0.3\necho '{\"models\":[{\"slug\":\"gpt-6.1-sol\",\"supported_in_api\":true,\"visibility\":\"list\"}]}'\n");
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         var discovery = new BackendModelDiscovery(TimeSpan.FromSeconds(5), _ => script);
 
@@ -451,8 +451,7 @@ public sealed class ModelSelectionTests
         var script = dir.File("agy");
         void Agy(string body)
         {
-            File.WriteAllText(script, "#!/bin/sh\n[ \"$*\" = models ] || exit 9\n" + body + "\n");
-            File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            FakeExecutable.Write(script, "#!/bin/sh\n[ \"$*\" = models ] || exit 9\n" + body + "\n");
         }
         var discovery = new BackendModelDiscovery(TimeSpan.FromSeconds(5), _ => script);
         string Refusal() => Assert.Throws<ArgumentException>(() => ModelSelection.Resolve("antigravity", "hydrogen", "high", discovery.GetModels)).Message;
@@ -507,8 +506,7 @@ public sealed class ModelSelectionTests
 
     static void WriteScript(string path, string body)
     {
-        File.WriteAllText(path, "#!/bin/sh\n" + body);
-        if (!OperatingSystem.IsWindows()) { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        FakeExecutable.Write(path, "#!/bin/sh\n" + body);
     }
 
     static AcceptJob CodexAccept(JobFixture fixture, Func<string, IReadOnlyCollection<string>> discover) =>

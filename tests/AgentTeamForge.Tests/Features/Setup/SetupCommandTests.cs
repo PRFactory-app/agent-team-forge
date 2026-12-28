@@ -937,8 +937,7 @@ public sealed class SetupCommandTests
         }
         using var temp = new TempStateDir();
         var tool = temp.File("hangs");
-        File.WriteAllText(tool, "#!/bin/sh\nexec sleep 60\n");
-        File.SetUnixFileMode(tool, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(tool, "#!/bin/sh\nexec sleep 60\n");
 
         var watch = Stopwatch.StartNew();
         var (code, output) = SetupCommand.RunCommand(tool, ["--version"], TimeSpan.FromSeconds(1));

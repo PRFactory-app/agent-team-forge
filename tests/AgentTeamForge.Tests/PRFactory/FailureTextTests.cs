@@ -57,8 +57,7 @@ public sealed class FailureTextTests : IDisposable
     string Script(string body)
     {
         var path = _state.File("cli-" + Guid.NewGuid().ToString("N"));
-        File.WriteAllText(path, "#!/bin/sh\n" + body.ReplaceLineEndings("\n") + "\n");
-        File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(path, "#!/bin/sh\n" + body.ReplaceLineEndings("\n") + "\n");
         return path;
     }
 
