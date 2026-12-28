@@ -3,6 +3,7 @@ using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
+using AgentTeamForge.Tests.Load;
 using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Jobs;
@@ -75,6 +76,32 @@ public sealed class NativeClaudeDeliveryTests
         Assert.True(fixture.Store.SettleNativeClaudeAttempt(child.JobId, claim.Correlation, "answer"));
         Assert.False(fixture.Store.SettleNativeClaudeAttempt(child.JobId, claim.Correlation, "duplicate"));
         Assert.Equal("answer", fixture.Store.GetJob(child.JobId)!.ResultText);
+    }
+
+    [Fact]
+    public async Task Failed_claim_on_a_relay_poll_makes_submit_return_daemon_unhealthy()
+    {
+        using var fixture = new JobFixture();
+        var catalog = Catalog(new ScriptedBackend(request =>
+        [
+            new BackendEvidence.Session(request.Correlation, "claude-poll"),
+            new BackendEvidence.Result(request.Correlation, "ready")
+        ]));
+        var parent = Accept(fixture, catalog).Execute(new SubmitJobRequest("parent", "work", null, false)
+        { Backend = BackendCatalog.Claude, TargetAgent = "pollagent" }).Job!;
+        using var dispatcher = new DispatchJob(fixture.Store, catalog, fixture.Limits, DurabilityCheckpoints.None, fixture.Admission, _ => { });
+        await dispatcher.RunAttemptAsync(fixture.Store.BeginNextAttempt()!, CancellationToken.None);
+        new FollowUpJob(fixture.Store, JobFixture.Operator, Accept(fixture, catalog)).Execute(new FollowUpRequest(parent.JobId, "next", "next"));
+        using (var db = LoadDatabase.Open(fixture.DatabasePath))
+        {
+            // A missing table is a permanent error. The claim reads it directly after the session fence.
+            LoadDatabase.Execute(db, "DROP TABLE native_claude_attempts");
+        }
+
+        Assert.Throws<StorageException>(() => dispatcher.TakeNativeClaude(parent.JobId, "/tmp/claude-home"));
+
+        Assert.Equal("dispatcher_fault", dispatcher.HaltReason);
+        Assert.Equal(JobErrors.DaemonUnhealthy, fixture.Accept().Execute(new SubmitJobRequest("after", "work", null, false)).Error);
     }
 
     [Fact]

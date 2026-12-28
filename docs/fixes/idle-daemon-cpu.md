@@ -22,7 +22,7 @@ the process asked for, from the page cache or from the disk.
 "Before" is the released `atf` 0.2.19, which has schema 41. "After" is a Native
 AOT build of this change.
 
-The final build (with the message prune correction) was measured again while the
+A later build of this change was measured again while the
 load average of the machine was about 25 on 16 threads: A 1.02 %, B 6.61 % and
 C 7.26 %. Those values are also in the limits.
 
@@ -60,8 +60,6 @@ at most 3.1 % of the reads.
   active targets.
 - Claim candidates: the jobs that can hold a session come from the indexes.
 - `SessionPeers`: `CROSS JOIN` stops the temporary index over all jobs.
-- Daily message prune: `+j.status` keeps the new status index out, because that
-  index made this plan worse.
 
 `FrequentQueryPlanTests` reads the query plan of each corrected query. It fails
 on a full scan, on a temporary automatic index and on a rowid range search.
@@ -69,9 +67,21 @@ on a full scan, on a temporary automatic index and on a rowid range search.
 To look for other plans that the new indexes change, the statements that the
 test suite executed on `jobs` were recorded, and their plans were compared
 between schema 41 and 42. The record stopped after 590 s, so it does not cover
-the full suite. The message prune above was the only correction from it. The
+the full suite. One plan became worse: the daily message prune, see below. The
 recovery query for fenced finished jobs now uses `jobs_status` and not a full
 scan; it runs only at daemon start.
+
+## A slower query that this change does not correct
+
+The daily message prune (`ExternalMemberStore.Prune`) is not a part of the cause,
+so its SQL is unchanged. But `jobs_status` changes its plan: it now searches all
+completed jobs for each old message, and not only the jobs of the lead session.
+
+A simplified form of the query was timed with `sqlite3` on a copy of the
+generated database with 1,000 old, read messages. It took 25 ms on schema 41 and
+3.3 to 3.9 s on schema 42. The prune runs one time each day, and its transaction
+holds the write lock during that time. `+j.status` in the query keeps the old
+plan. That correction needs its own decision.
 
 ## Other measurements
 
@@ -83,6 +93,36 @@ scan; it runs only at daemon start.
 
 In condition B, a job that was submitted after the window started and completed,
 and the lead got its wake.
+
+### Samples of the reaction times
+
+All values are in ms, for one run of each build. "Commit" is the time from the
+send request to its reply, when the message is committed. "Wake" is the time from
+that reply to the line in the wake file. `seq` is `external_messages.seq`, and it
+was the same in both runs.
+
+| Sample | Submit to start before | after | Release to start before | after | `seq` | Commit before | Wake before | Commit after | Wake after |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 0 | 37 | 34 | 45 | 91 | 1 | 30 | 2922 | 78 | 2620 |
+| 1 | 30 | 40 | 62 | 69 | 2 | 63 | 3089 | 45 | 2877 |
+| 2 | 31 | 25 | 48 | 101 | 3 | 43 | 2974 | 37 | 2874 |
+| 3 | 33 | 33 | 22 | 68 | 4 | 30 | 2920 | 31 | 2822 |
+| 4 | 34 | 62 | 50 | 32 | 5 | 120 | 2819 | 19 | 2768 |
+| 5 | 43 | 33 | 76 | 63 | 6 | 86 | 2766 | 48 | 2665 |
+| 6 | 27 | 36 | 53 | 41 | 7 | 203 | 2616 | 40 | 2665 |
+| 7 | 45 | 37 | 35 | 66 | 8 | 119 | 2666 | 36 | 2615 |
+| 8 | 32 | 23 | 29 | 56 | 9 | 110 | 2665 | 44 | 2523 |
+| 9 | 34 | 31 | 73 | 140 | 10 | 110 | 2460 | 111 | 2460 |
+| 10 | 35 | 31 | 44 | 135 | 11 | 29 | 2563 | 87 | 2410 |
+| 11 | 40 | 34 | 86 | 46 | 12 | 105 | 2460 | 43 | 2410 |
+| 12 | 28 | 33 | 39 | 57 | 13 | 105 | 2409 | 141 | 2255 |
+| 13 | 36 | 33 | 52 | 35 | 14 | 75 | 2410 | 19 | 2257 |
+| 14 | 35 | 36 | 65 | 46 | 15 | 50 | 2408 | 31 | 2154 |
+| 15 | 39 | 36 | 281 | 26 | 16 | 52 | 2308 | 90 | 2153 |
+| 16 | 42 | 63 | 59 | 111 | 17 | 59 | 2205 | 54 | 2154 |
+| 17 | 55 | 67 | 110 | 41 | 18 | 22 | 2205 | 65 | 2203 |
+| 18 | 34 | 77 | 94 | 67 | 19 | 61 | 2204 | 41 | 2099 |
+| 19 | 33 | 25 | 46 | 25 | 20 | 35 | 2306 | 35 | 2208 |
 
 ### Web console and PRFactory connector
 
