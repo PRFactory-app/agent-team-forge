@@ -463,8 +463,10 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
         var lines = screen.Split('\n').Select(line => line.Trim()).ToArray();
         return kind switch
         {
+            // Codex removes footer hints in a narrow pane, so the empty editor is proof too.
             InteractiveAgentKind.Codex => lines.Any(line => line.StartsWith('›'))
-                && (screen.Contains("? for shortcuts", StringComparison.Ordinal) || screen.Contains("context left", StringComparison.Ordinal))
+                && (screen.Contains("? for shortcuts", StringComparison.Ordinal) || screen.Contains("context left", StringComparison.Ordinal)
+                    || lines.Any(line => line.StartsWith("› Ask Codex", StringComparison.Ordinal)))
                 && !lines.Any(line => line.StartsWith("│ model:", StringComparison.Ordinal) && line.Contains("loading", StringComparison.OrdinalIgnoreCase)),
             InteractiveAgentKind.Claude => lines.Any(IsClaudeEditorLine)
                 && screen.Contains("bypass permissions", StringComparison.OrdinalIgnoreCase),
