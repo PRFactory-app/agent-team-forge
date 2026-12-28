@@ -147,44 +147,7 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
         {
             throw new HerdrLaunchException("refusing prompt: " + problem);
         }
-        // Agent detection can precede the first rendered input editor. Require a
-        // settled ready state before sending any bytes, including on resumed panes.
-        var readiness = readinessTimeout ?? InteractiveStartup.Timeout;
-        var deadline = DateTimeOffset.UtcNow.Add(readiness);
-        // A resumed agent can be busy with its own wake turn: queue behind it and submit once it is idle.
-        // The wait is bounded by BusyWaitLimit, the turn deadline and stop (the cancellation token).
-        var busyLimit = DateTimeOffset.UtcNow + BusyWaitLimit;
-        var busyLogged = false;
-        DateTimeOffset? readySince = null;
-        string screen;
-        while (true)
-        {
-            var status = await StatusAsync(launch, cancellationToken);
-            screen = await terminal.ReadAgentAsync(session, binding.PaneId, cancellationToken);
-            // A retained live pane already passed startup; its scrollback is agent output.
-            if (!launch.LiveReuse && StartupBlocker(launch.Kind, screen, launch.ResumeSessionId is not null) is { } blocker) { throw blocker; }
-            if (status is InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done
-                && HasInputEditor(launch.Kind, screen))
-            {
-                readySince ??= DateTimeOffset.UtcNow;
-                if (DateTimeOffset.UtcNow - readySince >= TimeSpan.FromSeconds(1)) { break; }
-            }
-            else { readySince = null; }
-            if (status is InteractiveAgentStatus.Working && DateTimeOffset.UtcNow < busyLimit)
-            {
-                deadline = DateTimeOffset.UtcNow.Add(readiness);
-                if (!busyLogged)
-                {
-                    busyLogged = true;
-                    Console.Error.WriteLine($"[atf-daemon] prompt deferred: agent busy ({launch.AgentName})");
-                }
-            }
-            if (status is InteractiveAgentStatus.Blocked or InteractiveAgentStatus.Gone || DateTimeOffset.UtcNow >= deadline)
-            {
-                throw new HerdrLaunchException("interactive agent not ready before prompt delivery");
-            }
-            await Task.Delay(250, cancellationToken);
-        }
+        var screen = await WaitForInputEditorAsync(launch, session, binding, cancellationToken);
         var gate = SubmitGate(launch);
         await gate.WaitAsync(cancellationToken);
         try
@@ -212,6 +175,51 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
             }
         }
         finally { gate.Release(); }
+    }
+
+    async Task<string> WaitForInputEditorAsync(InteractiveLaunch launch, OwnedHerdrSession session, HerdrTabBinding binding,
+        CancellationToken cancellationToken)
+    {
+        // Agent detection can precede the first rendered input editor. Require a
+        // settled ready state before sending any bytes, including on resumed panes.
+        var readiness = readinessTimeout ?? InteractiveStartup.Timeout;
+        var clock = terminal.PollTimeProvider;
+        var deadline = clock.GetUtcNow().Add(readiness);
+        // A resumed agent can be busy with its own wake turn: queue behind it and submit once it is idle.
+        // The wait is bounded by BusyWaitLimit, the turn deadline and stop (the cancellation token).
+        var busyLimit = clock.GetUtcNow() + BusyWaitLimit;
+        var busyLogged = false;
+        DateTimeOffset? readySince = null;
+        string screen;
+        while (true)
+        {
+            var status = await StatusAsync(launch, cancellationToken);
+            screen = await terminal.ReadAgentAsync(session, binding.PaneId, cancellationToken);
+            // A retained live pane already passed startup; its scrollback is agent output.
+            if (!launch.LiveReuse && StartupBlocker(launch.Kind, screen, launch.ResumeSessionId is not null) is { } blocker) { throw blocker; }
+            if (status is InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done
+                && HasInputEditor(launch.Kind, screen))
+            {
+                readySince ??= clock.GetUtcNow();
+                if (clock.GetUtcNow() - readySince >= TimeSpan.FromSeconds(1)) { break; }
+            }
+            else { readySince = null; }
+            if (status is InteractiveAgentStatus.Working && clock.GetUtcNow() < busyLimit)
+            {
+                deadline = clock.GetUtcNow().Add(readiness);
+                if (!busyLogged)
+                {
+                    busyLogged = true;
+                    Console.Error.WriteLine($"[atf-daemon] prompt deferred: agent busy ({launch.AgentName})");
+                }
+            }
+            if (status is InteractiveAgentStatus.Blocked or InteractiveAgentStatus.Gone || clock.GetUtcNow() >= deadline)
+            {
+                throw new HerdrLaunchException("interactive agent not ready before prompt delivery");
+            }
+            await terminal.PollDelayAsync(TimeSpan.FromMilliseconds(250), cancellationToken);
+        }
+        return screen;
     }
 
     public async Task InterruptAsync(InteractiveLaunch launch, CancellationToken cancellationToken)
@@ -463,8 +471,10 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
         var lines = screen.Split('\n').Select(line => line.Trim()).ToArray();
         return kind switch
         {
+            // Codex removes footer hints in a narrow pane, so the empty editor is proof too.
             InteractiveAgentKind.Codex => lines.Any(line => line.StartsWith('›'))
-                && (screen.Contains("? for shortcuts", StringComparison.Ordinal) || screen.Contains("context left", StringComparison.Ordinal))
+                && (screen.Contains("? for shortcuts", StringComparison.Ordinal) || screen.Contains("context left", StringComparison.Ordinal)
+                    || lines.Any(line => line.StartsWith("› Ask Codex", StringComparison.Ordinal)))
                 && !lines.Any(line => line.StartsWith("│ model:", StringComparison.Ordinal) && line.Contains("loading", StringComparison.OrdinalIgnoreCase)),
             InteractiveAgentKind.Claude => lines.Any(IsClaudeEditorLine)
                 && screen.Contains("bypass permissions", StringComparison.OrdinalIgnoreCase),

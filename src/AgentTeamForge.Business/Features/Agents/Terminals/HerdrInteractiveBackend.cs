@@ -60,9 +60,11 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             var (model, effort) = InteractiveLaunch.Selection(request.Options);
             if (live.Model == model && live.Effort == effort)
             {
-                var reused = live with { StartupProgress = request.StartupProgress, LiveReuse = true, JobId = request.JobId };
+                var reusedSubmission = new Submission();
+                var reused = live with { StartupProgress = reusedSubmission.Track(request.StartupProgress), LiveReuse = true, JobId = request.JobId };
                 if (_control is HerdrAgentControl control) { control.TransferOwnership(reused); }
-                return new Run(_control, _transcripts, request, reused, started, _settleTimeout, _startupTimeout, _backgroundWaitLimit, RememberSession, BindNativeSession, StopLaunch);
+                return new Run(_control, _transcripts, request, reused, started, _settleTimeout, _startupTimeout, _backgroundWaitLimit, RememberSession, BindNativeSession, StopLaunch,
+                    reusedSubmission);
             }
             StopLaunch(live);
         }
@@ -70,10 +72,11 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
         if (request.ResumeSessionId is { } resumed) { RetireReleasedPane(resumed); }
         var agentName = "atf" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(10));
         var piDirectory = _kind == InteractiveAgentKind.Pi ? PiDirectory(request) : null;
+        var submission = new Submission();
         var launch = new InteractiveLaunch(_kind, agentName, cwd, request.ResumeSessionId, piDirectory,
             Path.Combine(_stateRoot, "herdr", agentName + ".bootstrap"))
         {
-            StartupProgress = request.StartupProgress,
+            StartupProgress = submission.Track(request.StartupProgress),
             JobId = request.JobId,
             TabLabel = TabLabel(_kind, request.DisplayName, request.JobId),
             Sandbox = request.Sandbox,
@@ -89,7 +92,8 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
         {
             throw new InvalidOperationException("interactive agent launch is uncertain: " + e.Message, e);
         }
-        return new Run(_control, _transcripts, request, launch, started, _settleTimeout, _startupTimeout, _backgroundWaitLimit, RememberSession, BindNativeSession, StopLaunch);
+        return new Run(_control, _transcripts, request, launch, started, _settleTimeout, _startupTimeout, _backgroundWaitLimit, RememberSession, BindNativeSession, StopLaunch,
+            submission);
     }
 
     /// <summary>
@@ -120,7 +124,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             WorkingDirectory = JobWorktree.WorkingDirectory(job),
         };
         return new Run(_control, _transcripts, request, launch, started, _settleTimeout, _startupTimeout, _backgroundWaitLimit,
-            RememberSession, BindNativeSession, StopLaunch, recovered: true);
+            RememberSession, BindNativeSession, StopLaunch, new Submission { Sent = true }, recovered: true);
     }
 
     /// <summary>
@@ -474,10 +478,23 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
         return Path.Combine(root, Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(12)));
     }
 
+    // What this run did with its task. Kept off InteractiveLaunch: a retained pane copies that record to its next job.
+    sealed class Submission
+    {
+        public bool Sent { get; set; }
+
+        public Action<string> Track(Action<string>? progress) => phase =>
+        {
+            Sent |= phase == "submitted";
+            progress?.Invoke(phase);
+        };
+    }
+
     sealed class Run(IHerdrAgentControl control, IInteractiveTranscriptReader transcripts, BackendRequest request,
         InteractiveLaunch launch, DateTimeOffset started, TimeSpan settleTimeout, TimeSpan startupTimeout, TimeSpan backgroundWaitLimit, Action<string, InteractiveLaunch, bool> rememberSession,
-        Action<string, InteractiveLaunch> bindNativeSession, Action<InteractiveLaunch> stopLaunch, bool recovered = false) : IBackendRun
+        Action<string, InteractiveLaunch> bindNativeSession, Action<InteractiveLaunch> stopLaunch, Submission submission, bool recovered = false) : IBackendRun
     {
+        string? _sendError;
         bool _agentExited;
         // The turn expired on a background task that may still run: keep the pane out of idle close.
         bool _backgroundExpired;
@@ -515,6 +532,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             }
             catch (HerdrLaunchException e)
             {
+                _sendError = e.Message;
                 Console.Error.WriteLine($"[atf-daemon] prompt not sent for job {request.JobId}: {e.Message}");
                 // Delivery is uncertain: report it as evidence (needs reconciliation) instead of
                 // letting a Herdr control fault halt the whole dispatcher.
@@ -522,6 +540,16 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             }
             // Submitted exactly once. A missing transcript never proves non-delivery, so the
             // prompt is never resent; an unproven turn ends as needs_reconciliation instead.
+        }
+
+        // For Codex, the text also says if ATF sent the task, which only the daemon log showed before.
+        string UnconfirmedDelivery()
+        {
+            if (launch.Kind != InteractiveAgentKind.Codex) { return transcripts.MissingDelivery(launch); }
+            var error = _sendError is null ? null : FailureText.Clean(_sendError);
+            if (!submission.Sent) { return $"ATF did not send the task: {error}."; }
+            var reported = error is null ? "" : $" (Herdr reported: {error})";
+            return $"ATF sent the task one time without confirmation{reported}. {transcripts.MissingDelivery(launch)}";
         }
 
         public async IAsyncEnumerable<BackendEvidence> ReadEvidenceAsync([EnumeratorCancellation] CancellationToken cancellationToken)
@@ -668,7 +696,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                     }
                     else if (DateTimeOffset.UtcNow >= confirmationDeadline)
                     {
-                        yield return new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", transcripts.MissingDelivery(launch));
+                        yield return new BackendEvidence.ProtocolError("interactive_delivery_not_confirmed", UnconfirmedDelivery());
                         yield break;
                     }
                     await Task.Delay(250, cancellationToken);
