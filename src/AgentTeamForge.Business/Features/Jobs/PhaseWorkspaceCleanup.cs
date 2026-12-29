@@ -89,6 +89,7 @@ internal partial class DeletingJson : JsonSerializerContext;
 /// <summary>
 /// Removes the checkouts of one finished phase when nothing of value would be lost: all checkouts of the workspace, or none.
 /// Each checkout moves to a private path before ATF deletes it, so an interrupted deletion is not mistaken for a user's change.
+/// Git cannot move a checkout with submodules, so ATF renames its directory.
 /// </summary>
 public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore workspaces, PRFactoryTeamStore teams,
     PRFactoryAuthorityStore authorities, PRFactoryHandoverStore handovers, PRFactoryPublicationStore publications,
@@ -119,11 +120,13 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         public string Private { get; } = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path)!, Removing + System.IO.Path.GetFileName(path));
         public Place Place { get; set; }
         public string? Head { get; set; }
+        /// <summary>Git refuses to move or remove a checkout with submodules.</summary>
+        public bool Submodules { get; set; }
         /// <summary>The ignored build-output directories: each one is a single entry of the file list.</summary>
         public HashSet<string> Trees { get; } = new(StringComparer.Ordinal);
     }
 
-    sealed record Block(string Reason, IReadOnlyList<string>? Details = null);
+    sealed record Block(string Reason, IReadOnlyList<string>? Details = null, bool Submodule = false);
 
     /// <summary>Secondary workspaces come before their primary, which can only go after them.</summary>
     public IReadOnlyList<PhaseWorkspaceTarget> List()
@@ -181,9 +184,9 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         await gate.WaitAsync(ct);
         try
         {
-            var result = await Examine(target, dryRun, remotes, ct);
-            // An earlier removal that failed can be the cause of what this examination sees.
-            if (result.Outcome != "kept" || target.Key is null || workspaces.Removal(target.Key)?.Error is not { } error) { return result; }
+            var (result, submodule) = await Examine(target, dryRun, remotes, ct);
+            // An earlier removal that failed can be the cause of what this examination sees, but not of what is in a submodule.
+            if (submodule || result.Outcome != "kept" || target.Key is null || workspaces.Removal(target.Key)?.Error is not { } error) { return result; }
             var reason = result.Reason is NotOwnedPath or GitUnknown ? RemoveFailed : result.Reason;
             var details = result.Details ?? [];
             if (!details.Contains(error)) { details = reason == RemoveFailed ? [error, .. details] : [.. details, error]; }
@@ -192,10 +195,14 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         finally { gate.Release(); }
     }
 
-    async Task<WorktreeCleanupResult> Examine(PhaseWorkspaceTarget target, bool dryRun, RemoteCache remotes, CancellationToken ct)
+    /// <summary>The result, and whether a submodule is the reason for it.</summary>
+    async Task<(WorktreeCleanupResult Result, bool Submodule)> Examine(PhaseWorkspaceTarget target, bool dryRun, RemoteCache remotes,
+        CancellationToken ct)
     {
-        WorktreeCleanupResult Kept(string reason, IReadOnlyList<string>? details = null) =>
-            new(target.Path, null, "kept", reason, details is null ? null : [.. details.Take(20)]);
+        (WorktreeCleanupResult, bool) Done(WorktreeCleanupResult result) => (result, false);
+        (WorktreeCleanupResult, bool) Kept(string reason, IReadOnlyList<string>? details = null) =>
+            Done(new(target.Path, null, "kept", reason, details is null ? null : [.. details.Take(20)]));
+        (WorktreeCleanupResult, bool) Stopped(Block block) => (Kept(block.Reason, block.Details).Item1, block.Submodule);
 
         // 1. The records. These checks start no git process.
         if (target.Error is not null) { return Kept(ExaminationFailed, [target.Error]); }
@@ -237,7 +244,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         {
             if (await Inspect(checkout, key, repository, staging, evidence, removal, dryRun, ct) is { } block)
             {
-                return Kept(block.Reason, block.Details);
+                return Stopped(block);
             }
         }
 
@@ -256,13 +263,18 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         string[] own = evidence.ApprovedMockup && !IsLink(mockup) ? [Path.Combine(root, Manifest), mockup] : [Path.Combine(root, Manifest)];
         if (dryRun)
         {
-            if (removal is not null) { return Kept(RemoveFailed, [removal.Error ?? "A real run will complete the removal."]); }
+            // A refusal of git to move a checkout with submodules leaves a record, and a real run now removes such a checkout.
+            if (removal is not null && (checkouts.Any(c => c.Place is Place.Moved or Place.Deleting or Place.Deleted)
+                || !checkouts.Any(c => c.Submodules)))
+            {
+                return Kept(RemoveFailed, [removal.Error ?? "A real run will complete the removal."]);
+            }
             if (present.Length != 0)
             {
-                return new(target.Path, null, "would_remove", stagedStays ? StagedDocuments : null, stagedStays ? [staging] : null);
+                return Done(new(target.Path, null, "would_remove", stagedStays ? StagedDocuments : null, stagedStays ? [staging] : null));
             }
             var (rest, restDetails) = Remainder(root, staging, stagedStays, own);
-            return rest is null ? new(target.Path, null, "would_remove") : Kept(rest, restDetails);
+            return rest is null ? Done(new(target.Path, null, "would_remove")) : Kept(rest, restDetails);
         }
 
         // 7. The removal: children first, the lead last.
@@ -272,7 +284,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
             workspaces.BeginRemoval(key, repository, clock.GetUtcNow());
             foreach (var checkout in checkouts)
             {
-                if (await Remove(checkout, key, repository, staging, evidence, ct) is { } block) { return Kept(block.Reason, block.Details); }
+                if (await Remove(checkout, key, repository, staging, evidence, ct) is { } block) { return Stopped(block); }
             }
         }
 
@@ -284,11 +296,11 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         }
         if (!Directory.EnumerateFileSystemEntries(root).Any()) { Directory.Delete(root); }
         workspaces.EndRemoval(key);
-        if (!Directory.Exists(root)) { return new(target.Path, null, "removed"); }
+        if (!Directory.Exists(root)) { return Done(new(target.Path, null, "removed")); }
         var (reason, details) = Remainder(root, staging, stagedStays, own);
         // A secondary workspace that stays keeps the root; it is not an unknown file.
         if (present.Length != 0 && reason == UnknownFiles && !stagedStays && OnlyWorkspaces(root, own)) { reason = null; details = null; }
-        return new(target.Path, null, present.Length != 0 ? "removed" : "kept", reason, details);
+        return Done(new(target.Path, null, present.Length != 0 ? "removed" : "kept", reason, details));
     }
 
     /// <summary>Why the root stays after its checkouts are gone; a null reason when it can go.</summary>
@@ -371,10 +383,15 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         var toplevel = await JobWorktree.GitAsync(path, Timeout, ct, "rev-parse", "--show-toplevel");
         if (toplevel is not { Length: > 0 }) { return Unknown(); }
         if (PhysicalPath.Resolve(path) is not { } physical || Path.GetFullPath(toplevel) != physical) { return new(NotOwnedPath, [path]); }
+        // First: git status in the checkout runs git in its submodules.
+        if (await SubmoduleCheck.ExamineAsync(path, ct) is not { } submodules) { return Unknown(); }
+        checkout.Submodules = submodules.Present;
+        if (submodules.Block(NotDelivered, force: false) is { } stopped) { return new(stopped.Reason, stopped.Details, Submodule: true); }
+        checkout.Trees.UnionWith(submodules.Trees);
         checkout.Head = await JobWorktree.GitAsync(path, Timeout, ct, "rev-parse", "--verify", "HEAD");
         var hidden = await HiddenEdits(path, ct);
         if (hidden is null) { return Unknown(); }
-        var status = await Listed(path, ct, "status", "--porcelain", "-z", "--untracked-files=all");
+        var status = await Listed(path, ct, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=dirty");
         var ignored = await WorktreeCleanup.IgnoredEntriesAsync(path, ct);
         if (checkout.Head is null || status is null || ignored is null) { return Unknown(); }
 
@@ -441,7 +458,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
     /// The edits of files with the index flag assume-unchanged or skip-worktree, which git status does not show. Git compares these files
     /// again with a copy of the index, so the user's index does not change. Null when git could not compare them.
     /// </summary>
-    static async Task<string[]?> HiddenEdits(string path, CancellationToken ct)
+    internal static async Task<string[]?> HiddenEdits(string path, CancellationToken ct)
     {
         // The list has each tracked file, so it can be larger than the usual cap.
         const int listCap = 64 * 1024 * 1024;
@@ -493,7 +510,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
     }
 
     /// <summary>The NUL-separated entries of a git command; null when git gave no complete answer.</summary>
-    static async Task<string[]?> Listed(string path, CancellationToken ct, params string[] args)
+    internal static async Task<string[]?> Listed(string path, CancellationToken ct, params string[] args)
     {
         var output = await JobWorktree.GitRawAsync(path, Timeout, ct, args);
         return output is null || Encoding.UTF8.GetByteCount(output) >= JobWorktree.OutputCap ? null
@@ -736,9 +753,31 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         {
             return (await Worktree(repository, ct, "worktree", "move", "--", checkout.Private, checkout.Path)).Error;
         }
-        try { Directory.Move(checkout.Private, checkout.Path); }
+        return MoveDirectory(checkout.Private, checkout.Path);
+    }
+
+    static string? MoveDirectory(string from, string to)
+    {
+        try { Directory.Move(from, to); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Text(ex.Message); }
         return null;
+    }
+
+    /// <summary>The move of a checkout with submodules, which git refuses. It keeps the lock protection of git.</summary>
+    static async Task<(string Reason, string Error)?> Rename(string repository, Checkout checkout, CancellationToken ct)
+    {
+        var common = await JobWorktree.GitAsync(repository, Timeout, ct, "rev-parse", "--path-format=absolute", "--git-common-dir");
+        if (string.IsNullOrEmpty(common)) { return (GitUnknown, $"git gave no answer for {repository}"); }
+        IDisposable held;
+        try { held = await WorktreeLock.AcquireAsync(common, ct); }
+        catch (TimeoutException ex) { return (WorktreeLocked, ex.Message); }
+        using (held)
+        {
+            var locked = await JobWorktree.GitAsync(checkout.Path, Timeout, ct, "rev-parse", "--git-path", "locked");
+            if (locked is null) { return (GitUnknown, $"git gave no answer for {checkout.Path}"); }
+            if (File.Exists(Path.Combine(checkout.Path, locked))) { return (WorktreeLocked, $"{checkout.Path} is locked"); }
+            return MoveDirectory(checkout.Path, checkout.Private) is { } error ? (RemoveFailed, error) : null;
+        }
     }
 
     async Task<Block?> Remove(Checkout checkout, string key, string repository, string staging, PhaseUploads evidence, CancellationToken ct)
@@ -758,12 +797,21 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
             // The list is older than these checks: a file that changes from here on differs after the move.
             if (await Files(checkout, staging, evidence, ct) is { } changedSince) { return changedSince; }
             if (head is not null && checkout.Head != head) { return new(NotDelivered, [checkout.Head!]); }
-            var (refused, locked) = await Worktree(repository, ct, "worktree", "move", "--", checkout.Path, checkout.Private);
-            if (refused is not null) { return Fail(locked ? WorktreeLocked : GitRefused, refused, checkout.Path); }
+            if (checkout.Submodules)
+            {
+                if (await Rename(repository, checkout, ct) is { } failed) { return Fail(failed.Reason, failed.Error, checkout.Path); }
+            }
+            else
+            {
+                var (refused, locked) = await Worktree(repository, ct, "worktree", "move", "--", checkout.Path, checkout.Private);
+                if (refused is not null) { return Fail(locked ? WorktreeLocked : GitRefused, refused, checkout.Path); }
+            }
             var changed = Changed(checkout.Private, entries);
             if (changed.Length != 0)
             {
-                if ((await Worktree(repository, ct, "worktree", "move", "--", checkout.Private, checkout.Path)).Error is { } stuck)
+                var back = checkout.Submodules ? MoveDirectory(checkout.Private, checkout.Path)
+                    : (await Worktree(repository, ct, "worktree", "move", "--", checkout.Private, checkout.Path)).Error;
+                if (back is { } stuck)
                 {
                     return Fail(RemoveFailed, stuck, checkout.Private);
                 }
@@ -776,7 +824,8 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         var registered = checkout.Path;
         if (checkout.Place is Place.Deleting or Place.Deleted)
         {
-            registered = checkout.Private;
+            // A renamed checkout is still registered at its recorded path.
+            if ((await RegisteredAsync(repository, ct))?.Contains(Physical(checkout.Private)) == true) { registered = checkout.Private; }
             if (checkout.Place == Place.Deleting)
             {
                 try { Delete(checkout.Private); }
