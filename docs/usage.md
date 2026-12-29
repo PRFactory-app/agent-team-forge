@@ -403,6 +403,8 @@ accepts `--worktree`; follow-ups reuse the parent's worktree.
 
 ## Prepare a machine for a stop
 
+For the full setup of a rented machine, see [Run ATF on a cloud machine](cloud-machines.md).
+
 Use this command before you restart, stop or delete a machine:
 
 ```sh
