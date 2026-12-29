@@ -49,6 +49,7 @@ public sealed class CommandLineTests
     [InlineData("setup --dry-run", "--dry-run")]
     [InlineData("uninstall --purge -f", "-f")]
     [InlineData("prfactory disconnect --yes", "--yes")]
+    [InlineData("prfactory status --wait-seconds -1", "-1")]
     [InlineData("uninstall --purge typo", "typo")]
     [InlineData("worktrees prune --force typo --job ID", "typo")]
     [InlineData("setup --apply typo --mode headless", "typo")]

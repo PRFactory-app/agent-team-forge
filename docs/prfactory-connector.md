@@ -60,12 +60,13 @@ server rejects the token (revoked), run `atf login` again.
    replaces the members of that repository. To remove a mapping or the CA
    file, run `atf prfactory disconnect` and connect again.
 3. `atf prfactory status` shows the URL, the CA file, mappings, pending join prompts and
-   whether the token was rejected. It also lists every fenced work item, with its
+   whether the machine is connected to PRFactory now
+   (see [Check the connection](#check-the-connection)). It also lists every fenced work item, with its
    release command, including items of a server that is not connected (with that
    server's address, and without the fence reason), also when PRFactory is
    disabled. The running daemon answers this list from its database; if it cannot
-   (for example when the daemon is not running), `status` says so and exits
-   non-zero. `atf prfactory disconnect` removes the settings and token, and keeps
+   (for example when the daemon is not running), `status` says so. The list does
+   not change the exit code. `atf prfactory disconnect` removes the settings and token, and keeps
    the [machine identity](#machine-identity).
 4. A work item the connector fenced (`reconciliation needed` in the status
    output) is never re-claimed on its own. `atf prfactory release WORK_ITEM_ID`
@@ -101,6 +102,40 @@ Null or omitted repository IDs use TeamWorkspace's private scratch directory,
 retained across follow-ups and restarts. They never run Git preparation,
 plan-basis discovery or publication and complete with null branch/SHA. Text
 artefacts, human questions, cancellation and attachments work in scratch too.
+
+## Check the connection
+
+```
+atf prfactory status [--wait-seconds SECONDS] [--state-dir DIR]
+```
+
+The command tells if this machine is connected to PRFactory now. It reads the result of the latest registration or
+heartbeat from the running daemon. It does not contact PRFactory and it does not start the daemon.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The daemon runs, and PRFactory accepted this machine recently. |
+| 1 | Each other connection state. One line on stderr gives the reason. |
+| 64 | An argument is wrong. |
+| 78 | ATF refuses the state directory, or the settings are invalid. |
+
+A machine without a connection or with a rejected token no longer gives 0. The line for a rejected token is on stderr.
+
+"Recently" means that PRFactory accepted the latest registration or heartbeat, and its age is at most two heartbeat
+intervals. The limit is never less than 3 minutes. A failed latest attempt gives 1, also when an earlier one is in the
+limit. An earlier result does not count after a daemon restart, `atf login` or `atf prfactory connect`.
+
+`--wait-seconds` waits for the connection. It takes a whole number, 0 or more; the default 0 checks one time. The command
+ends as soon as the machine is connected. It also ends at once for a problem that a wait cannot correct: no connection to
+a workspace, a rejected token or a daemon that is older than the command. A call can take up to 10 seconds more than the
+wait time.
+
+The private join prompts go to stdout. A script that saves its output must use `>/dev/null`:
+
+```sh
+atf start
+atf prfactory status --wait-seconds 120 >/dev/null || { echo 'the machine is not online in PRFactory' >&2; exit 1; }
+```
 
 ## Machine identity
 

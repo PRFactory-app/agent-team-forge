@@ -1,6 +1,4 @@
-using AgentTeamForge.Business;
 using AgentTeamForge.DAL.Files;
-using AgentTeamForge.Host.Transport;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -30,8 +28,8 @@ public static class PRFactoryConnection
     const string SettingsName = "prfactory.json";
     const string TokenName = "prfactory.token";
     const string RejectedName = "prfactory.rejected";
-    const string JoinsName = "prfactory-joins.json";
-    const string LimitName = "prfactory-limit.json";
+    internal const string JoinsName = "prfactory-joins.json";
+    internal const string LimitName = "prfactory-limit.json";
     // Who approved the `atf login` device link; not secret. Its presence marks the token file as a linked credential.
     const string LinkName = "prfactory-link.json";
     const string IntakeOffName = "prfactory-intake-off";
@@ -60,102 +58,11 @@ public static class PRFactoryConnection
             case "release":
                 return Release(state, args);
             case "status":
-                var settings = LoadSettings(state);
-                if (settings is null)
-                {
-                    Console.WriteLine("PRFactory disabled.");
-                    return PrintFences(state);
-                }
-                Console.WriteLine($"PRFactory enabled: {settings.Url}");
-                if (IntakeIsOff(state))
-                {
-                    Console.WriteLine("Intake: off (atf drain prepared this machine for a stop). Run atf start to turn it on.");
-                }
-                try { PRFactoryMachineIdentity.Read(state); }
-                catch (StateDirectoryException ex) { Console.WriteLine($"Machine identity unusable; this machine is not registered: {ex.Message}"); }
-                if (LoadLink(state) is { } link)
-                {
-                    Console.WriteLine($"Linked with atf login: {link.TenantName} as {link.ApprovedBy}");
-                }
-                Console.WriteLine($"Repo-less intake: {(settings.TenantWideToken && settings.RepoLess ? "enabled (declared tenant-wide token)" : "disabled")}");
-                if (settings.CaFile is not null)
-                {
-                    Console.WriteLine($"Extra CA file: {settings.CaFile}");
-                }
-                if (settings.GitHubUser is not null)
-                {
-                    Console.WriteLine($"GitHub user for pull requests: {settings.GitHubUser}");
-                }
-                foreach (var repository in settings.Repositories)
-                {
-                    Console.WriteLine($"{repository.Id:D}={repository.Directory}");
-                    if (repository.ExternalMembers is { Length: > 0 })
-                    {
-                        Console.WriteLine($"  external members: {string.Join(", ", repository.ExternalMembers)}");
-                    }
-                }
-                var limitPath = Path.Combine(state.Path, LimitName);
-                if (File.Exists(limitPath)
-                    && JsonSerializer.Deserialize(StateDirectory.ReadPrivateFile(limitPath), PRFactorySettingsJson.Default.PRFactoryServerLimit) is { } limit)
-                {
-                    Console.WriteLine($"Server limit: {limit.Active}/{limit.Max} active work items"
-                        + (limit.AtCap ? " (intake paused)" : "") + $", seen {limit.At:u}");
-                }
-                var joinsPath = Path.Combine(state.Path, JoinsName);
-                if (File.Exists(joinsPath))
-                {
-                    var prompts = JsonSerializer.Deserialize(StateDirectory.ReadPrivateFile(joinsPath), PRFactorySettingsJson.Default.StringArray) ?? [];
-                    // An older version also saved fence lines here; the daemon's current fences replace them.
-                    foreach (var prompt in prompts.Where(p => !p.Contains(": reconciliation needed", StringComparison.Ordinal)))
-                    {
-                        Console.WriteLine(prompt);
-                    }
-                }
-                var listed = PrintFences(state);
-                if (File.Exists(Path.Combine(state.Path, RejectedName)))
-                {
-                    Console.WriteLine("Worker token rejected; run atf login again, or reconnect with a valid token.");
-                }
-                return listed;
+                return PRFactoryStatus.Run(state, options);
             default:
                 Console.Error.WriteLine("usage: atf prfactory connect|disconnect|status|release [options]");
                 return 64;
         }
-    }
-
-    /// <summary>
-    /// Prints the daemon's current fenced items and returns the status exit code. The daemon owns the database, and a
-    /// read command must not start it: that would start queued agent work.
-    /// </summary>
-    static int PrintFences(StateDirectory state)
-    {
-        if (!File.Exists(state.Database))
-        {
-            return 0;
-        }
-        string reason;
-        try
-        {
-            var response = new IpcClient(state, new SpikeLimits(), TimeSpan.FromSeconds(10))
-                .SendAsync(new IpcRequest { Op = IpcProtocol.PRFactoryFences }, CancellationToken.None).GetAwaiter().GetResult();
-            if (response is { Ok: true, Fences: { } lines })
-            {
-                foreach (var line in lines)
-                {
-                    Console.WriteLine(line);
-                }
-                return 0;
-            }
-            reason = response.Error == IpcProtocol.DaemonUnavailable
-                ? "the ATF daemon is not running; run atf start"
-                : response.Error ?? "no list in the daemon's answer";
-        }
-        catch (Exception ex) when (ex is IOException or StateDirectoryException)
-        {
-            reason = ex.Message;
-        }
-        Console.Error.WriteLine($"error: the fenced work items could not be listed ({reason})");
-        return 1;
     }
 
     /// <summary>Reads a line without echo; Ctrl+C aborts (null). Keys come from <paramref name="readKey"/> so tests can fake them.</summary>
@@ -465,6 +372,9 @@ public static class PRFactoryConnection
 
     /// <summary>A connection is saved, whether or not its settings are still valid.</summary>
     internal static bool HasSettings(StateDirectory state) => File.Exists(Path.Combine(state.Path, SettingsName));
+
+    /// <summary>Changes with each <c>connect</c> and <c>login</c>, also with the same server and token.</summary>
+    internal static DateTime SettingsVersion(StateDirectory state) => File.GetLastWriteTimeUtc(Path.Combine(state.Path, SettingsName));
 
     public static PRFactorySettings? LoadSettings(StateDirectory state)
     {

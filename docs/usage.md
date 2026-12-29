@@ -437,6 +437,8 @@ fi
 
 The intake of PRFactory work stays off until you run `atf start`. A client command or the login autostart can start
 the daemon, but they do not turn the intake on. `atf prfactory status` shows that the intake is off.
+It also tells if the machine is connected, with an exit code and an optional wait: see
+[Check the connection](prfactory-connector.md#check-the-connection).
 
 After a drain handover, another machine can continue the ticket. This machine can also continue it, after you run
 `atf start`. The first machine that claims the ticket starts from the WIP commit. After a handover that PRFactory
