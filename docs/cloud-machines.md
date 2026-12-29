@@ -189,12 +189,24 @@ PRFactory does not give the work of an offline machine to another machine at onc
 pinned waits.
 
 **The disk is gone.** You lose the commits that ATF did not publish, the uncommitted files, the local jobs, the logs
-and the machine identity. Do these steps in PRFactory:
+and the machine identity.
 
-1. Stop each ticket that the lost machine had.
-2. Start the step again with Retry.
-3. CAUTION: Do not revoke a token that another machine uses, because that machine stops its PRFactory work.
-4. Under Connections, Workers, revoke the token of the lost machine.
+If a step ran on the lost machine, it does not fail by itself soon. After 60 minutes, PRFactory moves it only if the
+ticket has an automatic pin and a current published WIP commit. Do not use `Release from <machine>` on a step that
+still runs, because that machine must answer. Do these steps on the ticket page in PRFactory:
+
+1. If the step still runs on the lost machine, select `Cancel team`, and confirm with `Cancel team`. Do this in less
+   than 7 days, because PRFactory refuses it later.
+2. After a cancel, select `Retry`. The pin stays.
+3. If the ticket waits for the lost machine, select `Release from <machine>`. Write a reason in `Why`. Select
+   `Push and release`. If PRFactory refuses, select the check box and then `Release anyway`.
+4. If a person pinned the ticket, select `Unpin (any machine)` instead of step 3.
+
+A step that did not start needs only step 3 or 4. With an automatic pin and no unpublished commits, PRFactory also
+releases it after 60 minutes.
+
+CAUTION: Do not revoke a token that another machine uses, because that machine stops its PRFactory work. Under
+Connections, Workers, revoke the token of the lost machine.
 
 A new machine with a new connection is a new machine in PRFactory. Pins stay on the lost machine.
 

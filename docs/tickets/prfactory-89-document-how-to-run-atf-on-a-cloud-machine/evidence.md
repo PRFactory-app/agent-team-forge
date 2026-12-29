@@ -57,12 +57,13 @@ The job in the drain and restart runs used a substitute `codex` that only waits.
 | Continuation of an interrupted PRFactory agent | Source only |
 | Release to another machine after 60 minutes | Source only (default in the PRFactory source) |
 | `atf prfactory disconnect` keeps the identity | Source only |
-| Stop and Retry of a ticket after a lost disk | Not confirmed. See "Findings". |
+| `Cancel team`, `Retry`, `Release from <machine>` and `Unpin (any machine)` after a lost disk | Source only |
 
 ## Findings
 
-1. The PRFactory source has `Retry` for a failed run, but no action to stop a ticket was found. For a ticket that waits
-   for an offline machine, it has the button `Release from <machine>`. The page keeps the recorded answer
-   ("stop the ticket, then Retry"). A person must decide if the page changes.
+1. PRFactory has no action with the name Stop for a ticket. The page now names these actions (source only, PRFactory
+   commit `4b5b91994`): `Cancel team`, `Retry`, `Release from <machine>` and `Unpin (any machine)`. A step that ATF
+   accepted does not fail when its machine disappears. After 7 days it needs reconciliation, and `Cancel team` is
+   refused. No page action for that state was found. A step of a custom process was not checked.
 2. The PRFactory image does not build at commit `e3099fd`: `YamlDotNet` 16.2.0 has a high-severity advisory
    (`GHSA-r5w3-c3gf-w53h`), and NuGet stops the restore.
