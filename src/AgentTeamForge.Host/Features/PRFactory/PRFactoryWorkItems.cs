@@ -562,7 +562,7 @@ public sealed partial class PRFactoryWorkItems(
             var queued = teams.MemberJob(server, item.Id, "lead", 0) is not { } submitted || getJob(submitted)?.Status == JobStatus.Queued;
             if (queued && accounts is not null && BlockedBackend(item) is { } limited)
             {
-                await FinishAsync(team, item, false, $"{limited} default account is blocked by a usage limit", repo?.Directory, ct);
+                await FinishAsync(team, item, false, $"The default account of {limited} is blocked by a usage limit", repo?.Directory, ct);
                 return;
             }
         }
@@ -1074,6 +1074,7 @@ public sealed partial class PRFactoryWorkItems(
                 SafetyMode = item.AtfReportedSafetyMode == SafetyMode.FullAccess ? SafetyMode.FullAccess : RequestedSafetyMode(item),
                 Model = model,
                 Effort = effort?.ToString().ToLowerInvariant(),
+                UnattendedGit = IsConflictWork(item),
                 TargetAgent = JobName(item, member),
                 LeadSessionId = leadSessionFor?.Invoke(cwd),
             });
@@ -1843,14 +1844,20 @@ public sealed partial class PRFactoryWorkItems(
                     }
                     (receipt, repositoryResults) = await PublishSetAsync(team, item, set, ct);
                 }
-                else if (IsConflictWork(item)) { receipt = await PublishConflictWorkAsync(team, item, workspace, approved, ct); }
+                else if (IsConflictWork(item))
+                {
+                    // A resolution that its agent calls failed is not published: PRFactory reads the reason in the text.
+                    receipt = ReportsFailure(job?.ResultText) ? null : await PublishConflictWorkAsync(team, item, workspace, approved, ct);
+                }
                 else { receipt = await PublishAsync(team, item, workspace, ct); }
             }
             catch (InvalidOperationException ex)
             {
+                agentFailure = false; // The agent finished; the publication is what failed.
                 var row = item.RepositoryId is { } repositoryId ? PublicationOf(item.Id, repositoryId) : null;
                 var unverified = row is { VerifiedAt: null };
-                (success, error) = (false, $"Publication of {workspace?.PublishBranch ?? row?.Intent.PublishBranch} failed: {ex.Message}"
+                (success, error) = (false, IsConflictWork(item) ? $"The resolved commit was not published. {ex.Message}"
+                    : $"Publication of {workspace?.PublishBranch ?? row?.Intent.PublishBranch} failed: {ex.Message}"
                     + (unverified ? $" Finished commit {row!.Intent.HeadSha}." : "")
                     + $" Local output retained in {workspace?.LeadPath ?? row?.Intent.LeadPath}");
                 // The row exists only for a clean, committed branch. PRFactory already knows the source of a publish retry.
@@ -1865,7 +1872,12 @@ public sealed partial class PRFactoryWorkItems(
         if (delivery is null)
         {
             string? payload = null;
-            if (!success && leadId is not null)
+            if (!success && IsConflictWork(item))
+            {
+                log?.Invoke($"PRFactory work item {item.Id:D} failed: {error}; lead job {leadId ?? "none"}; worktree {cwd ?? "none"}");
+                error = ConflictReason(error, agentFailure);
+            }
+            else if (!success && leadId is not null)
             {
                 var suffix = $". Lead job: {leadId}; worktree: {cwd ?? "none"}; inspect local job results and logs";
                 if (agentFailure)

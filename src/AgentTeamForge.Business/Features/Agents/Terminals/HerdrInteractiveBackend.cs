@@ -80,6 +80,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             JobId = request.JobId,
             TabLabel = TabLabel(_kind, request.DisplayName, request.JobId),
             Sandbox = request.Sandbox,
+            GitOptions = request.Options,
             HerdrPlacement = AgentTeamForge.Business.Features.Jobs.JobOptions.Read(request.Options, "herdr_placement")
         }.WithSelection(request.Options);
         try
@@ -835,6 +836,8 @@ internal sealed record InteractiveLaunch(InteractiveAgentKind Kind, string Agent
     public SandboxLaunch? Sandbox { get; init; }
     /// <summary>The Windows Terminal wrapper turns on core.longpaths for the agent's git commands.</summary>
     public bool LongPaths { get; init; }
+    /// <summary>The job options, when they ask for <see cref="Jobs.UnattendedGit"/>.</summary>
+    public string GitOptions { get; init; } = "";
 
     public InteractiveLaunch WithSelection(string options)
     {

@@ -266,8 +266,7 @@ public sealed partial class PublicationChainTests
         Assert.True(w.H.Store.Complete(run, "done"));
         await w.Ticks(2);
 
-        var error = w.ErrorOfTheOneFailure();
-        Assert.True(error.Contains("Canonical lead branch changed.", StringComparison.Ordinal), error);
+        w.ErrorOfTheOneFailure();
         Assert.Equal(refs, w.RemoteRefs());
     }
 
@@ -372,11 +371,8 @@ public sealed partial class PublicationChainTests
 
         var error = w.ErrorOfTheOneFailure();
         Assert.NotEmpty(error);
-        if (row.EndsWith("limit", StringComparison.Ordinal))
-        {
-            Assert.True(error.Contains("agent_rate_limited", StringComparison.Ordinal) || error.Contains(Limit, StringComparison.Ordinal), error);
-        }
-        if (row is "dead agent" or "pi crash") { Assert.Contains("agent_gone", error); }
+        Assert.DoesNotContain("agent_", error);
+        Assert.DoesNotContain("daemon_", error);
         Assert.Single(w.H.Teams.MemberJobs(ChainServer.Url, w.Item.Id));
         Assert.Null(accounts.Park(lead.JobId));
         Assert.Empty(w.H.Server.Releases);
@@ -413,7 +409,7 @@ public sealed partial class PublicationChainTests
 
         await w.Ticks(2);
 
-        Assert.Contains(limited ? "blocked by a usage limit" : "backend_unavailable", w.ErrorOfTheOneFailure());
+        Assert.DoesNotContain("_", w.ErrorOfTheOneFailure());
         Assert.Single(w.H.Server.ClaimBodies);
         Assert.Null(w.H.Store.BeginNextAttempt());
     }
@@ -527,6 +523,114 @@ public sealed partial class PublicationChainTests
         var first = JsonElement.Parse(lost!).GetProperty("errorMessage").GetString();
         Assert.Equal(first, w.ErrorOfTheOneFailure());
         Assert.Empty(w.H.Teams.MemberJobs(ChainServer.Url, w.Item.Id));
+    }
+
+    /// <summary>A repository with rerere on, which already holds a resolution of the conflict of <c>base.txt</c>.</summary>
+    static string StoreResolution(Work w)
+    {
+        var repo = w.H.Repo;
+        ChainHarness.Git(repo, "config", "rerere.enabled", "true");
+        ChainHarness.Git(repo, "config", "rerere.autoupdate", "true");
+        ChainHarness.Git(repo, "checkout", "-b", "scratch", "prfactory/start");
+        Work.TryGit(repo, "rebase", "main");
+        File.WriteAllText(Path.Combine(repo, "base.txt"), "never reviewed");
+        ChainHarness.Git(repo, "add", "base.txt");
+        Work.GitIdentity(repo, "rebase", "--continue");
+        ChainHarness.Git(repo, "checkout", "main");
+        ChainHarness.Git(repo, "branch", "-D", "scratch");
+        return RerereCache(w);
+    }
+
+    static string RerereCache(Work w) => string.Join('\n', Directory
+        .EnumerateFiles(Path.Combine(w.H.Repo, ".git", "rr-cache"), "*", SearchOption.AllDirectories)
+        .Order(StringComparer.Ordinal).Select(file => file + "=" + File.ReadAllText(file)));
+
+    /// <summary>The claim of an implementation whose base check starts at <paramref name="branch"/>.</summary>
+    static void DescribeStoppedPhase(Work w, string branch, string commit)
+    {
+        w.H.Server.BaseWipSupported = true;
+        (w.Item.Type, w.Item.ContextJson, w.Item.Continuation) = ("Implementation", null, new(branch, commit));
+    }
+
+    [Fact]
+    public async Task A_stored_resolution_is_not_used_and_the_base_check_reports_the_conflict()
+    {
+        using var w = Work.Create();
+        var cache = StoreResolution(w);
+        DescribeStoppedPhase(w, "prfactory/start", w.S);
+
+        await BaseWipTick(w, 3);
+
+        Assert.Single(w.H.Server.BaseConflicts);
+        Assert.DoesNotContain(w.H.Logs, line => line.Contains("deferred", StringComparison.Ordinal));
+        Assert.Equal(cache, RerereCache(w));
+    }
+
+    [Fact]
+    public async Task A_rebase_that_stops_without_an_unmerged_file_is_reported_as_a_conflict()
+    {
+        using var w = Work.Create();
+        ChainHarness.Git(w.H.Repo, "checkout", "-b", "prfactory/other", w.H.BaseSha);
+        var other = ChainHarness.Commit(w.H.Repo, "other.txt", "no conflict");
+        ChainHarness.Git(w.H.Repo, "push", "origin", "prfactory/other");
+        ChainHarness.Git(w.H.Repo, "checkout", "main");
+        FakeExecutable.Write(Path.Combine(w.H.Repo, ".git", "hooks", "prepare-commit-msg"), "#!/bin/sh\nexit 1\n");
+        DescribeStoppedPhase(w, "prfactory/other", other);
+
+        await BaseWipTick(w, 3);
+
+        Assert.Single(w.H.Server.BaseConflicts);
+        Assert.DoesNotContain(w.H.Logs, line => line.Contains("deferred", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_agent_finishes_its_rebase_with_the_job_environment_and_stores_no_resolution()
+    {
+        using var w = Work.Create();
+        var cache = StoreResolution(w);
+        await w.Ticks();
+        var (lead, _) = w.H.StartOne();
+        var environment = new Dictionary<string, string?>();
+        UnattendedGit.Apply(environment, lead.Options);
+        Assert.Equal("true", environment["GIT_EDITOR"]);
+        Assert.Equal("true", environment["GIT_SEQUENCE_EDITOR"]);
+
+        Git(["rebase", w.B]);
+        Assert.Equal("base.txt", ChainHarness.Git(lead.Cwd!, "diff", "--name-only", "--diff-filter=U"));
+        File.WriteAllText(Path.Combine(lead.Cwd!, "base.txt"), "resolved by the agent");
+        ChainHarness.Git(lead.Cwd!, "add", "base.txt");
+        Git(["rebase", "--continue"]);
+
+        Assert.False(Directory.Exists(ChainHarness.Git(lead.Cwd!, "rev-parse", "--path-format=absolute", "--git-path", "rebase-merge")));
+        Assert.Equal(cache, RerereCache(w));
+
+        // Git as the agent runs it: only the job environment says which editor and which rerere.
+        void Git(string[] args)
+        {
+            var start = new System.Diagnostics.ProcessStartInfo("git") { WorkingDirectory = lead.Cwd!, RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var (name, value) in environment) { start.Environment[name] = value; }
+            (start.Environment["GIT_COMMITTER_NAME"], start.Environment["GIT_COMMITTER_EMAIL"]) = ("Test", "test@localhost");
+            foreach (var arg in args) { start.ArgumentList.Add(arg); }
+            using var process = System.Diagnostics.Process.Start(start)!;
+            process.StandardOutput.ReadToEnd();
+            process.StandardError.ReadToEnd();
+            process.WaitForExit();
+        }
+    }
+
+    [Fact]
+    public async Task A_resolution_that_its_agent_calls_failed_is_not_published_and_keeps_the_reason()
+    {
+        using var w = Work.Create();
+        const string Text = "I stopped.\n\n```conflict-result\n{\"outcome\": \"failed\", \"reason\": \"The rule is not clear.\"}\n```";
+        var refs = w.RemoteRefs();
+        await w.Ticks();
+        var (lead, run) = w.H.StartOne();
+        Work.TryGit(lead.Cwd!, "rebase", w.B);
+        Assert.True(w.H.Store.Complete(run, Text));
+        await w.Ticks(2);
+
+        AssertCompletedWithoutPublication(w, Text, refs);
     }
 
     const string Draft = "prfactory/draft";

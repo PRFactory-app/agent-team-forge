@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 
@@ -162,6 +163,45 @@ public sealed partial class PRFactoryWorkItems
         await FinishAsync(team, item, true, "", repo?.Directory, ct, approved: approved);
     }
 
+    /// <summary>True when the last result block of the agent says <c>outcome: failed</c>.</summary>
+    static bool ReportsFailure(string? text)
+    {
+        const string Fence = "```conflict-result";
+        var start = text?.LastIndexOf(Fence, StringComparison.Ordinal) ?? -1;
+        if (start < 0) { return false; }
+        var body = text![(start + Fence.Length)..];
+        var end = body.IndexOf("\n```", StringComparison.Ordinal);
+        if (end < 0) { return false; }
+        try
+        {
+            using var json = JsonDocument.Parse(body[..end]);
+            return json.RootElement.ValueKind == JsonValueKind.Object && json.RootElement.TryGetProperty("outcome", out var outcome)
+                && outcome.ValueKind == JsonValueKind.String && outcome.GetString() == "failed";
+        }
+        catch (JsonException) { return false; }
+    }
+
+    /// <summary>The reason that a person reads on the ticket: sentences without a local path, a job id or an internal code.</summary>
+    static string ConflictReason(string error, bool agentFailure)
+    {
+        if (error.StartsWith("agent_rate_limited", StringComparison.Ordinal)) { return "The usage limit of the AI account was reached while the agent worked."; }
+        if (error.Contains("daemon_restart", StringComparison.Ordinal)) { return "The worker restarted while the agent worked."; }
+        if (error.StartsWith("agent_gone", StringComparison.Ordinal)) { return "The agent stopped before it finished."; }
+        if (error.Contains("backend_unavailable", StringComparison.Ordinal)) { return "The AI tool of this task is not available on the worker."; }
+        if (error.StartsWith("PRFactory job submit", StringComparison.Ordinal)) { return "The worker could not start the agent."; }
+        if (agentFailure)
+        {
+            // The text before the colon is the internal code of the failure.
+            var colon = error.IndexOf(": ", StringComparison.Ordinal);
+            error = "The agent stopped with an error. " + (colon < 0 ? "" : error[(colon + 2)..]);
+        }
+        var text = LocalPath().Replace(error, "(local path)").Trim();
+        return text.EndsWith('.') || text.EndsWith('?') || text.EndsWith('!') ? text : text + ".";
+    }
+
+    [GeneratedRegex(@"(?<![\w.\-])(?:[A-Za-z]:\\|\\\\|/)[^\s'""`;,)]*[\\/][^\s'""`;:,)]*")]
+    private static partial Regex LocalPath();
+
     /// <summary>Publishes a resolution only when <c>HEAD</c> left the start commit and contains the base commit.</summary>
     async Task<PublicationReceipt?> PublishConflictWorkAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item,
         WorkspaceSnapshot? workspace, ConflictStart? approved, CancellationToken ct)
@@ -182,7 +222,7 @@ public sealed partial class PRFactoryWorkItems
         // A rebase that is still open leaves HEAD detached.
         if (JobWorktree.Branch(workspace.LeadPath) != workspace.InternalBranch)
         {
-            throw new InvalidOperationException("Canonical lead branch changed.");
+            throw new InvalidOperationException("The agent did not finish its rebase or changed the branch of its checkout.");
         }
         return await PublishAsync(team, item, workspace, ct);
     }

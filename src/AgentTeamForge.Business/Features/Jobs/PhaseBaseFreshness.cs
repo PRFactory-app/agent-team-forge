@@ -135,9 +135,7 @@ public sealed class PhaseBaseFreshness(PRFactoryHandoverStore store, TeamWorkspa
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var conflicts = (await JobWorktree.GitAsync(cwd, Timeout, CancellationToken.None,
-                "diff", "--name-only", "--diff-filter=U") ?? "")
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var conflicts = await StoppedPathsAsync(cwd, from, original);
             await RecoverAsync(workspace.Key);
             if (conflicts.Length == 0)
             {
@@ -148,6 +146,17 @@ public sealed class PhaseBaseFreshness(PRFactoryHandoverStore store, TeamWorkspa
             store.FinishRefresh(workspace.Key, "conflict");
             return new(recorded, current, behind, "ConflictStopped", original, conflicts, false);
         }
+    }
+
+    /// <summary>The unmerged files. A rebase can also stop with none (a hook, a staged result): that is a conflict too.</summary>
+    static async Task<string[]> StoppedPathsAsync(string cwd, string from, string original)
+    {
+        async Task<string[]> Names(params string[] args) =>
+            (await JobWorktree.GitAsync(cwd, Timeout, CancellationToken.None, args) ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var unmerged = await Names("diff", "--name-only", "--diff-filter=U");
+        if (unmerged.Length > 0) { return unmerged; }
+        var state = await Names("rev-parse", "--path-format=absolute", "--git-path", "rebase-merge");
+        return state is [var directory] && Directory.Exists(directory) ? await Names("diff", "--name-only", from, original) : [];
     }
 
     static async Task RequireBranch(string cwd, string branch)

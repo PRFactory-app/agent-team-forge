@@ -132,7 +132,11 @@ sealed record ConflictWork(ChainHarness H, PRFactoryWorkItem Item, string S, str
     {
         var failure = System.Text.Json.JsonElement.Parse(Assert.Single(H.Server.Failures));
         Assert.Equal(shouldRetry, failure.GetProperty("shouldRetry").GetBoolean());
-        return failure.GetProperty("errorMessage").GetString()!;
+        var error = failure.GetProperty("errorMessage").GetString()!;
+        // A person reads the reason on the ticket: it names no local path and no job.
+        Assert.DoesNotContain(Path.GetTempPath(), error);
+        Assert.All(H.Teams.MemberJobs(ChainServer.Url, Item.Id), job => Assert.DoesNotContain(job, error));
+        return error;
     }
 
     public JobRecord Lead() => H.Store.GetJob(Assert.Single(H.Teams.MemberJobs(ChainServer.Url, Item.Id)))!;

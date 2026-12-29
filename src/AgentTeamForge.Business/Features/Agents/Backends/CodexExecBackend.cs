@@ -35,6 +35,7 @@ public sealed class CodexExecBackend(string executable = "codex") : IJobBackend
         ManagedChildContext.ClearInheritedIdentity(info);
         if (request.Sandbox is not null) { SandboxEnvironment.Restrict(info.Environment); }
         if (request.LongPaths) { GitLongPaths.Apply(info.Environment); }
+        UnattendedGit.Apply(info.Environment, request.Options);
         OrphanedBackendProcess.Mark(info, request.Correlation);
 
         foreach (var argument in BuildArguments(request))
@@ -84,6 +85,7 @@ public sealed class CodexExecBackend(string executable = "codex") : IJobBackend
         }
 
         args.AddRange(["-c", OrphanedBackendProcess.CodexShellMarker(request.Correlation), "-c", NoUpdateCheck]);
+        args.AddRange(UnattendedGit.CodexArguments(request.Options));
         if (request.ResumeSessionId is { } id)
         {
             args.Add(id);

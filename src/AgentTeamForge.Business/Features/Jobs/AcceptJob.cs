@@ -88,6 +88,7 @@ public sealed class AcceptJob(JobStore store, BoundPrincipal principal, SpikeLim
         var requestedMode = request.InheritedSafetyMode == SafetyMode.Sandboxed ? SafetyMode.Sandboxed
             : request.SafetyMode ?? defaultSafetyMode ?? SafetyMode.FullAccess;
         options += JobSafety.Decide(requestedMode, backend, cwd, launchMode, Probe(request)).ToOptions();
+        if (request.UnattendedGit) { options += ";" + UnattendedGit.Option; }
         if (request.ExpectedOutputs is { Length: > 0 } paths)
         {
             options += ";expected_outputs=" + string.Join(",", paths.Select(p => Convert.ToBase64String(Encoding.UTF8.GetBytes(p))));

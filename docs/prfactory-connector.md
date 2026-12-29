@@ -607,6 +607,14 @@ server lists it. PRFactory then offers `ConflictResolution` and
   already is the resolved commit, it completes without a push.
 - **Result.** The completion carries the full final text. ATF sends no
   artefacts or attachments.
+  If the last `conflict-result` block says `outcome: failed`, ATF publishes
+  nothing, so that PRFactory shows the reason of the agent.
+- **Git without a person.** The jobs of both types get `GIT_EDITOR=true`,
+  `GIT_SEQUENCE_EDITOR=true` and rerere off, only in their environment. The git
+  commands of the daemon also run without rerere. A rebase that stops in the base
+  check counts as a conflict, also when no file is unmerged.
+- **Reasons.** A failure reason is made of sentences without a local path, a job
+  id or an internal code. The daemon log keeps the technical text.
 - **Failures.** ATF does not park, revive, retry or hand over these items, and
   it publishes no WIP branch. It claims an item whose AI is blocked by a usage
   limit, and then reports the failure with `shouldRetry: false`.
