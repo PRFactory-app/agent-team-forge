@@ -96,3 +96,26 @@
 - The document map is in [CONTRIBUTING.md](CONTRIBUTING.md#documentation-map);
   decisions are in [docs/adr](docs/adr/README.md). Planning docs are not
   evidence of working software.
+
+## Versions
+
+- A release goes out when a change is ready and tested. There is no limit on
+  how often.
+- The last number goes up for each release, also when it has a new feature.
+- The middle number goes up only when the goal of that number is reached. The
+  next number is 0.3.0.
+- Goal of 0.3.0: ATF runs on a machine with no person at it. The goal is
+  reached when all of these conditions are true:
+  1. A machine can be stopped without loss of work (`atf drain`, in 0.2.22).
+  2. A machine keeps its identity when its host name changes (in 0.2.22).
+  3. `docs/cloud-machines.md` is published, and its script ran from the start
+     to the end on a new Linux machine.
+  4. One command shows with its exit code if the machine is connected to
+     PRFactory.
+  5. A released version did a real ticket on Linux, on Windows and on a Mac.
+- If one or more conditions are not true, the goal is not reached. The release
+  stays in 0.2.x.
+- When all five conditions are true, the next release is 0.3.0. The same change
+  writes the goal of 0.4.0 in this section.
+- 1.0.0: the commands, the settings and the upgrade path become a promise to
+  users. The product owner decides.
