@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.Business.Features.Recovery;
@@ -749,17 +750,14 @@ public sealed class FollowUpJobTests
     public void Queue_adds_only_one_member_to_the_job_json()
     {
         var view = new JobView("job_2", JobStatus.Queued, null, null, 0) { ParentJobId = "job_1", SessionId = "s" };
-        static Dictionary<string, string> Members(JobView job)
-        {
-            using var json = JsonDocument.Parse(JsonSerializer.Serialize(job, IpcJson.Default.JobView));
-            return json.RootElement.EnumerateObject().ToDictionary(m => m.Name, m => m.Value.GetRawText());
-        }
+        static JsonObject Members(JobView job) => JsonSerializer.SerializeToNode(job, IpcJson.Default.JobView)!.AsObject();
 
         var with = Members(view with { Queue = new JobQueue("waiting", 1, "job_1") });
         var without = Members(view);
 
-        Assert.True(with.Remove("queue", out var queue));
-        Assert.Equal("""{"state":"waiting","position":1,"job_in_front":"job_1"}""", queue);
-        Assert.Equal(without, with);
+        var expected = JsonNode.Parse("""{"state":"waiting","position":1,"job_in_front":"job_1"}""");
+        Assert.True(JsonNode.DeepEquals(expected, with["queue"]), with.ToJsonString());
+        Assert.True(with.Remove("queue"));
+        Assert.True(JsonNode.DeepEquals(without, with), with.ToJsonString());
     }
 }
