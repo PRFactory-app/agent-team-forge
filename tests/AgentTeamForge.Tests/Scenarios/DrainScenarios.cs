@@ -62,7 +62,10 @@ public sealed class DrainScenarios
         {
             var options = new Dictionary<string, string>
             {
-                ["url"] = Url, ["token-scope"] = "tenant-wide", ["repo-less"] = "true", ["ca-file"] = CaFile
+                ["url"] = Url,
+                ["token-scope"] = "tenant-wide",
+                ["repo-less"] = "true",
+                ["ca-file"] = CaFile
             };
             Assert.Equal(0, PRFactoryConnection.Run(StateDirectory.Open(stateDir), "connect", options, [], new StringReader(Token)));
         }
@@ -188,7 +191,10 @@ public sealed class DrainScenarios
         using var processes = new OwnedProcesses();
         var info = new ProcessStartInfo(SpikeRig.Binary)
         {
-            UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
         };
         foreach (var arg in (string[])["drain", "--state-dir", rig.StateDir, "--timeout-seconds", "0"]) { info.ArgumentList.Add(arg); }
 
