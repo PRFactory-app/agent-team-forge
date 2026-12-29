@@ -143,6 +143,18 @@ public static class JobWaiting
         };
 }
 
+/// <summary>Why a queued job waits behind other turns of its agent; "unknown" when its place could not be read.</summary>
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1711", Justification = "The type is the public queue member of a job.")]
+public sealed record JobQueue(string State, int? Position, string? JobInFront)
+{
+    public static JobQueue? From(QueuePlace? place) => place switch
+    {
+        null => null,
+        { Position: null } => new("unknown", null, null),
+        _ => new("waiting", place.Position, place.JobInFront),
+    };
+}
+
 /// <summary>The public view of a job. Never a raw storage record.</summary>
 public sealed record JobView(string JobId, string Status, string? Result, string? ReasonCode, int Attempts)
 {
@@ -151,6 +163,8 @@ public sealed record JobView(string JobId, string Status, string? Result, string
     public string[]? ExpectedOutputs { get; init; }
     /// <summary>"background_task" while a running turn waits on its agent's background task; otherwise null.</summary>
     public string? Waiting => JobWaiting.From(Status, ReasonCode);
+    /// <summary>Set for a follow-up or a single-job read while turns of the same agent are in front; never in lists.</summary>
+    public JobQueue? Queue { get; init; }
     public bool? AgentLive { get; init; }
     public bool ReleaseAvailable { get; init; }
     public JobDelivery? Delivery { get; init; }
