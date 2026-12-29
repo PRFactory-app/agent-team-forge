@@ -322,6 +322,8 @@ public sealed partial class PublicationChainTests
     [InlineData("live limit", Work.Review)]
     [InlineData("dead agent", Work.Resolution)]
     [InlineData("dead agent", Work.Review)]
+    [InlineData("pi crash", Work.Resolution)]
+    [InlineData("pi crash", Work.Review)]
     [InlineData("daemon restart", Work.Resolution)]
     [InlineData("daemon restart", Work.Review)]
     public async Task A_crash_or_a_limit_fails_conflict_work_one_time(string row, string type)
@@ -348,7 +350,10 @@ public sealed partial class PublicationChainTests
                 Record("agent_rate_limited");
                 break;
             case "dead agent":
-                Assert.True(w.H.Store.EndUnsuccessfully(run, JobStatus.NeedsReconciliation, "interactive_agent_exited"));
+            case "pi crash":
+                // A headless Pi that exits before agent_settled reports pi_not_settled, not backend_eof.
+                var reason = row == "pi crash" ? "pi_not_settled" : "interactive_agent_exited";
+                Assert.True(w.H.Store.EndUnsuccessfully(run, JobStatus.NeedsReconciliation, reason));
                 await w.Ticks();
                 Assert.Empty(w.H.Server.Failures);
                 w.H.Reconcile = ReconcileStop.NoRecord;
@@ -372,7 +377,7 @@ public sealed partial class PublicationChainTests
         {
             Assert.True(error.Contains("agent_rate_limited", StringComparison.Ordinal) || error.Contains(Limit, StringComparison.Ordinal), error);
         }
-        if (row == "dead agent") { Assert.Contains("agent_gone", error); }
+        if (row is "dead agent" or "pi crash") { Assert.Contains("agent_gone", error); }
         Assert.Single(w.H.Teams.MemberJobs(ChainServer.Url, w.Item.Id));
         Assert.Null(accounts.Park(lead.JobId));
         Assert.Empty(w.H.Server.Releases);

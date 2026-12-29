@@ -112,7 +112,9 @@ public sealed partial class PRFactoryWorkItems
             await FinishAsync(team, item, false, $"{lead.ReasonCode}: {client.Mask(lead.ResultText ?? "usage limit reached")}", cwd, ct);
             return true;
         }
-        if (lead.Status != JobStatus.NeedsReconciliation || !DeadAgentReasons.Contains(lead.ReasonCode)) { return false; }
+        // Pi reports an exit during a turn as pi_not_settled and returns before the generic end of output.
+        if (lead.Status != JobStatus.NeedsReconciliation
+            || lead.ReasonCode != "pi_not_settled" && !DeadAgentReasons.Contains(lead.ReasonCode)) { return false; }
         // Ownership that is not proven stays with the operator.
         if (stopJob?.Invoke(lead.JobId) is not { Error: null }) { return false; }
         await FinishAsync(team, item, false, $"agent_gone: the agent exited ({lead.ReasonCode}); conflict work is not started again", cwd, ct);
