@@ -8,6 +8,7 @@ using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
 using AgentTeamForge.Host.Hosting;
 using AgentTeamForge.Host.Transport;
+using AgentTeamForge.Tests.PRFactory;
 using AgentTeamForge.Tests.Support;
 using static AgentTeamForge.Tests.PRFactory.ChainHarness;
 
@@ -69,6 +70,15 @@ public sealed class WorkspacePruneScenarios
                 repository, Git(repository, "remote", "get-url", "origin"), "main", "prfactory/" + id, false, []));
             Team(id, state, age);
             return snapshot;
+        }
+
+        /// <summary>A finished workspace whose lead has a delivered submodule; returns the submodule directory too.</summary>
+        public async Task<(WorkspaceSnapshot Workspace, string Module)> AddWithSubmodule()
+        {
+            var workspace = await Add();
+            var module = WorkspaceCleanupTests.AddSubmodule(workspace.LeadPath, Directory.CreateDirectory(dir.File(Guid.NewGuid().ToString("N"))).FullName);
+            Git(workspace.LeadPath, "push", "origin", "HEAD:refs/heads/" + workspace.PublishBranch);
+            return (workspace, module);
         }
 
         public void Team(Guid id, string state, int age)
@@ -159,6 +169,50 @@ public sealed class WorkspacePruneScenarios
         Assert.DoesNotContain("MARKER", output);
         Assert.DoesNotContain(site.Rig.DaemonLog, l => l.Contains("MARKER", StringComparison.Ordinal));
         Assert.Equal(before, Snapshot());
+    }
+
+    [Fact]
+    public async Task Dry_run_with_submodules_changes_nothing_and_agrees_with_the_real_run()
+    {
+        using var site = await Site.Create();
+        var (clean, _) = await site.AddWithSubmodule();
+        var (dirty, module) = await site.AddWithSubmodule();
+        File.WriteAllText(Path.Combine(module, "new.txt"), "x");
+        await site.Rig.StartDaemonAsync();
+        string Snapshot() => string.Join('\n', Directory.EnumerateFiles(site.Workspaces, "*", SearchOption.AllDirectories)
+            .Concat(Directory.EnumerateFiles(Path.Combine(site.Repo, ".git", "worktrees"), "*", SearchOption.AllDirectories))
+            .Order(StringComparer.Ordinal).Select(f => $"{f} {File.GetLastWriteTimeUtc(f).Ticks}"));
+        var before = Snapshot();
+
+        var (dry, _, _) = await site.Prune("--dry-run");
+        Assert.Equal(before, Snapshot());
+        var (real, total, _) = await site.Prune();
+
+        Assert.Equal("would_remove", dry.Single(r => r.Path == clean.Root).Outcome);
+        Assert.Equal("removed", real.Single(r => r.Path == clean.Root).Outcome);
+        foreach (var results in new[] { dry, real })
+        {
+            var kept = results.Single(r => r.Path == dirty.Root);
+            Assert.Equal(("kept", PhaseWorkspaceReasons.Dirty), (kept.Outcome, kept.Reason));
+            Assert.Equal(["libs/module: new.txt"], kept.Details!);
+        }
+        Assert.Equal("worktrees: removed 1, kept 1", total);
+    }
+
+    [Fact]
+    public async Task Dry_run_after_the_daily_prune_names_the_submodule()
+    {
+        using var site = await Site.Create(autoPrune: true);
+        var (workspace, module) = await site.AddWithSubmodule();
+        File.WriteAllText(Path.Combine(module, "new.txt"), "x");
+        await site.Rig.StartDaemonAsync();
+        await Bounded.Until(() => site.Rig.DaemonLog.Any(l => l.Contains("prfactory workspaces: removed 0, kept 1", StringComparison.Ordinal)), "the daily prune");
+
+        var (results, _, _) = await site.Prune("--dry-run");
+
+        var result = Assert.Single(results, r => r.Path == workspace.Root);
+        Assert.Equal(PhaseWorkspaceReasons.Dirty, result.Reason);
+        Assert.Equal(["libs/module: new.txt"], result.Details!);
     }
 
     // T14

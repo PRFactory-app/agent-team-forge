@@ -145,6 +145,9 @@ public static class SandboxedWorktrees
     /// <summary>Whether an agent of the registered worktree containing <paramref name="directory"/> runs now (daemon git refuses there).</summary>
     public static bool IsLive(string directory) => Find(directory) is { NoGit: false } entry && Live.TryGetValue(entry.Root, out var live) && live > 0;
 
+    /// <summary>Whether <paramref name="directory"/> is inside a registered sandboxed worktree with a git layout.</summary>
+    internal static bool IsRegistered(string directory) => Find(directory) is { NoGit: false };
+
     static Entry? Find(string directory)
     {
         var start = Canonical(directory);

@@ -54,13 +54,24 @@ public sealed class WorktreeCleanup(JobStore store, BackendCatalog backends)
         var (use, _) = InUse(store.GetJobsByWorktreePath(path));
         if (use is not null) { return Kept(use, use == "agent_live" ? ["stop_agent first"] : null); }
 
-        var status = await JobWorktree.GitAsync(path, Timeout, ct, "status", "--porcelain", "--untracked-files=all");
-        if (status is null) { return Kept("git_unknown"); }
-        if (status.Length != 0 && !force) { return Kept("dirty", [.. Lines(status).Take(20)]); }
+        var submodules = false;
+        // The work that the removal can lose: in the submodules first, then in the checkout itself.
+        async Task<WorktreeCleanupResult?> Examine()
+        {
+            if (await SubmoduleCheck.ExamineAsync(path, ct) is not { } state) { return Kept("git_unknown"); }
+            submodules = state.Present;
+            if (state.Block("unmerged_commits", force) is { } stopped) { return Kept(stopped.Reason, stopped.Details); }
 
-        var ignored = await NonDisposableIgnoredAsync(path, ct);
-        if (ignored is null) { return Kept("git_unknown"); }
-        if (ignored.Count != 0 && !force) { return Kept("ignored_files", [.. ignored.Take(20)]); }
+            var status = await JobWorktree.GitAsync(path, Timeout, ct, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=dirty");
+            if (status is null) { return Kept("git_unknown"); }
+            if (status.Length != 0 && !force) { return Kept("dirty", [.. Lines(status).Take(20)]); }
+
+            var ignored = await NonDisposableIgnoredAsync(path, ct);
+            if (ignored is null) { return Kept("git_unknown"); }
+            return ignored.Count != 0 && !force ? Kept("ignored_files", [.. ignored.Take(20)]) : null;
+        }
+
+        if (await Examine() is { } block) { return block; }
 
         var branch = $"refs/heads/atf/job-{id}";
         var tip = await JobWorktree.GitAsync(path, Timeout, ct, "rev-parse", "--verify", "--quiet", branch);
@@ -89,11 +100,17 @@ public sealed class WorktreeCleanup(JobStore store, BackendCatalog backends)
         }
         using (held)
         {
-            var args = force ? new[] { "worktree", "remove", "--force", "--", path } : ["worktree", "remove", "--", path];
-            var removal = await JobWorktree.RunAsync(repo, TimeSpan.FromMinutes(5), ct, args);
+            // The wait for the lock can take minutes, and --force disables the last check of git.
+            if (submodules && await Examine() is { } late) { return late; }
+            // Git removes a worktree with submodules only with force. Use it one time: two override the lock of a worktree.
+            var args = force || submodules ? new[] { "worktree", "remove", "--force", "--", path } : ["worktree", "remove", "--", path];
+            var outcome = await JobWorktree.RunCoreAsync(repo, TimeSpan.FromMinutes(5), ct, args);
+            var removal = outcome.Result;
             if (removal is not { ExitCode: 0 })
             {
-                return Kept("git_refused", removal is not null && JobWorktree.ErrorText(removal) is { } error ? [.. Lines(error).Take(20)] : null);
+                return Kept("git_refused", removal is null
+                    ? submodules ? [GitReason.Describe(args, outcome)] : null
+                    : JobWorktree.ErrorText(removal) is { } error ? [.. Lines(error).Take(20)] : null);
             }
 
             if (!string.IsNullOrEmpty(tip))
