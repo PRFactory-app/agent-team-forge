@@ -168,9 +168,15 @@ public sealed class SpikeRig : IDisposable
 
     public string SocketPath => Path.Combine(StateDir, "daemon.sock");
 
-    public async Task<(int Exit, string Stdout, string Stderr)> RunToExitAsync(IReadOnlyList<string> args)
+    public async Task<(int Exit, string Stdout, string Stderr)> RunToExitAsync(IReadOnlyList<string> args,
+        IReadOnlyDictionary<string, string>? environment = null)
     {
-        var process = _processes.Start(Info(args, redirectInput: false));
+        var info = Info(args, redirectInput: false);
+        if (environment is not null)
+        {
+            foreach (var (key, value) in environment) { info.Environment[key] = value; }
+        }
+        var process = _processes.Start(info);
         var stdout = process.StandardOutput.ReadToEndAsync();
         var stderr = process.StandardError.ReadToEndAsync();
         using var deadline = new CancellationTokenSource(Bounded.ScenarioDeadline);
