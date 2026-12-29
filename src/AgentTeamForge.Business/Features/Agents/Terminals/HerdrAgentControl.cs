@@ -6,7 +6,7 @@ using AgentTeamForge.Business.Features.Agents.Backends;
 namespace AgentTeamForge.Business.Features.Agents.Terminals;
 
 /// <summary>Herdr's native agent commands keep input and lifecycle tied to the owned pane.</summary>
-internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readinessTimeout = null) : IHerdrAgentControl
+internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readinessTimeout = null, TextWriter? log = null) : IHerdrAgentControl
 {
     // A resumed agent replays its transcript before it is ready, so it gets a longer `agent start` wait.
     internal const int FreshStartTimeoutMs = 15_000;
@@ -21,6 +21,8 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
     // Serializes the final prompt submission against Escape, so an interrupted job's prompt is never sent after it.
     readonly ConcurrentDictionary<string, SemaphoreSlim> _submitGates = [];
     SemaphoreSlim SubmitGate(InteractiveLaunch launch) => _submitGates.GetOrAdd(launch.AgentName, _ => new SemaphoreSlim(1, 1));
+
+    public TimeProvider Clock => terminal.PollTimeProvider;
 
     public async Task StartAsync(InteractiveLaunch launch, CancellationToken cancellationToken)
     {
@@ -63,6 +65,9 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
             var startTimeoutMs = launch.ResumeSessionId is null ? FreshStartTimeoutMs : ResumeStartTimeoutMs;
             var args = new List<string> { "agent", "start", launch.AgentName, "--kind", Kind(launch.Kind), "--pane", binding.PaneId, "--timeout", startTimeoutMs.ToString(), "--" };
             args.AddRange(AgentArguments(launch));
+            var timeoutValue = args.IndexOf("--timeout") + 1;
+            // Outside the try below: with no time left nothing is typed, and the cleanup closes the new tab.
+            if (Remaining(launch) is { } none && none <= TimeSpan.Zero) { throw new HerdrLaunchException("no startup time remains to start the agent"); }
             try
             {
                 // Herdr samples a pane's foreground lazily: right after the macOS shell proof ran in it, `agent start`
@@ -70,12 +75,23 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
                 var busyUntil = terminal.PollTimeProvider.GetUtcNow() + PaneBusyGrace;
                 while (true)
                 {
+                    var timeout = TimeSpan.FromMilliseconds(startTimeoutMs);
+                    var processLimit = timeout + TimeSpan.FromSeconds(15);
+                    if (Remaining(launch) is { } remaining)
+                    {
+                        // A replacement tab has only what is left of the one startup limit.
+                        if (remaining < TimeSpan.FromMilliseconds(1)) { remaining = TimeSpan.FromMilliseconds(1); }
+                        timeout = TimeSpan.FromMilliseconds((long)Math.Min(timeout.TotalMilliseconds, remaining.TotalMilliseconds));
+                        processLimit = TimeSpan.FromTicks(Math.Min((timeout + TimeSpan.FromSeconds(15)).Ticks, remaining.Ticks));
+                        args[timeoutValue] = ((long)timeout.TotalMilliseconds).ToString();
+                    }
                     try
                     {
-                        await terminal.RunOwnedAsync(session, TimeSpan.FromMilliseconds(startTimeoutMs) + TimeSpan.FromSeconds(15), cancellationToken, [.. args]);
+                        await terminal.RunOwnedAsync(session, processLimit, cancellationToken, [.. args]);
                         break;
                     }
-                    catch (HerdrLaunchException e) when (e.Message.Contains("agent_pane_busy", StringComparison.Ordinal) && terminal.PollTimeProvider.GetUtcNow() < busyUntil)
+                    catch (HerdrLaunchException e) when (e.Message.Contains("agent_pane_busy", StringComparison.Ordinal) && terminal.PollTimeProvider.GetUtcNow() < busyUntil
+                        && Remaining(launch) is not { Ticks: <= 0 })
                     {
                         await terminal.PollDelayAsync(TimeSpan.FromMilliseconds(250), cancellationToken);
                     }
@@ -109,6 +125,8 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
             throw;
         }
     }
+
+    TimeSpan? Remaining(InteractiveLaunch launch) => launch.ReadyBy - terminal.PollTimeProvider.GetUtcNow();
 
     internal async Task<bool> RebindAsync(InteractiveLaunch launch, OwnedHerdrSession session, CancellationToken cancellationToken)
     {
@@ -144,11 +162,17 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
     public async Task PromptAsync(InteractiveLaunch launch, string prompt, CancellationToken cancellationToken)
     {
         var (session, binding) = Binding(launch);
-        if (await terminal.VerifyBindingAsync(binding, cancellationToken) is { } problem)
+        var total = readinessTimeout ?? InteractiveStartup.Timeout;
+        var start = terminal.PollTimeProvider.GetUtcNow();
+        var (state, problem) = await terminal.CheckBindingAsync(binding, cancellationToken);
+        if (state != HerdrTerminal.BindingState.Intact)
         {
-            throw new HerdrLaunchException("refusing prompt: " + problem);
+            throw new HerdrLaunchException("refusing prompt: " + problem)
+            {
+                Refusal = state == HerdrTerminal.BindingState.Gone ? new(PromptRefusalKind.NotReady, launch.ReadyBy ?? start + total) : null,
+            };
         }
-        var screen = await WaitForInputEditorAsync(launch, session, binding, cancellationToken);
+        var screen = await WaitForInputEditorAsync(launch, session, binding, start, total, cancellationToken);
         var gate = SubmitGate(launch);
         await gate.WaitAsync(cancellationToken);
         try
@@ -178,50 +202,85 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
         finally { gate.Release(); }
     }
 
+    /// <summary>
+    /// An open tab gets half of the startup limit, so that a new tab can use the rest of it; a replacement tab ends at
+    /// <see cref="InteractiveLaunch.ReadyBy"/>. A working agent moves neither limit. All other launches start their
+    /// limit again while the agent works.
+    /// </summary>
     async Task<string> WaitForInputEditorAsync(InteractiveLaunch launch, OwnedHerdrSession session, HerdrTabBinding binding,
-        CancellationToken cancellationToken)
+        DateTimeOffset start, TimeSpan total, CancellationToken cancellationToken)
     {
         // Agent detection can precede the first rendered input editor. Require a
         // settled ready state before sending any bytes, including on resumed panes.
-        var readiness = readinessTimeout ?? InteractiveStartup.Timeout;
         var clock = terminal.PollTimeProvider;
-        var deadline = clock.GetUtcNow().Add(readiness);
+        var openTab = launch.LiveReuse && launch.Kind != InteractiveAgentKind.Pi;
+        var totalDeadline = launch.ReadyBy ?? start + total;
+        var deadline = openTab ? start + total / 2 : totalDeadline;
         // A resumed agent can be busy with its own wake turn: queue behind it and submit once it is idle.
         // The wait is bounded by BusyWaitLimit, the turn deadline and stop (the cancellation token).
         var busyLimit = clock.GetUtcNow() + BusyWaitLimit;
         var busyLogged = false;
         DateTimeOffset? readySince = null;
-        string screen;
         while (true)
         {
             var status = await StatusAsync(launch, cancellationToken);
-            screen = await terminal.ReadAgentAsync(session, binding.PaneId, cancellationToken);
+            string screen;
+            try { screen = await terminal.ReadAgentAsync(session, binding.PaneId, cancellationToken); }
+            catch (HerdrLaunchException e) when (status == InteractiveAgentStatus.Gone || e.Message.Contains("agent_not_found", StringComparison.Ordinal))
+            {
+                throw Refused(launch, PromptRefusalKind.NotReady, totalDeadline);
+            }
             // A retained live pane already passed startup; its scrollback is agent output.
             if (!launch.LiveReuse && StartupBlocker(launch.Kind, screen, launch.ResumeSessionId is not null) is { } blocker) { throw blocker; }
-            if (status is InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done
-                && HasInputEditor(launch.Kind, screen))
+            if (status == InteractiveAgentStatus.Blocked) { throw Refused(launch, PromptRefusalKind.Blocked, totalDeadline); }
+            if (status == InteractiveAgentStatus.Gone) { throw Refused(launch, PromptRefusalKind.NotReady, totalDeadline); }
+            var working = status == InteractiveAgentStatus.Working;
+            var now = clock.GetUtcNow();
+            // A replacement tab gets no prompt after its limit, also when this sample looks ready.
+            if (launch.ReadyBy is { } readyBy && now >= readyBy) { throw AtLimit(launch, status, totalDeadline); }
+            if (status is InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done && HasInputEditor(launch.Kind, screen))
             {
-                readySince ??= clock.GetUtcNow();
-                if (clock.GetUtcNow() - readySince >= TimeSpan.FromSeconds(1)) { break; }
+                readySince ??= now;
+                if (now - readySince >= TimeSpan.FromSeconds(1)) { return screen; }
             }
             else { readySince = null; }
-            if (status is InteractiveAgentStatus.Working && clock.GetUtcNow() < busyLimit)
+            if (working && now < busyLimit)
             {
-                deadline = clock.GetUtcNow().Add(readiness);
+                if (!openTab && launch.ReadyBy is null) { deadline = now + total; }
                 if (!busyLogged)
                 {
                     busyLogged = true;
-                    Console.Error.WriteLine($"[atf-daemon] prompt deferred: agent busy ({launch.AgentName})");
+                    Jobs.DaemonLog.Write($"prompt deferred for job {launch.JobId}: agent busy ({launch.AgentName})", log);
                 }
             }
-            if (status is InteractiveAgentStatus.Blocked or InteractiveAgentStatus.Gone || clock.GetUtcNow() >= deadline)
+            if (launch.ReadyBy is null)
             {
-                throw new HerdrLaunchException("interactive agent not ready before prompt delivery");
+                // Past its limit an open tab goes on only while the ready editor stays visible.
+                if (openTab ? working ? now >= busyLimit : readySince is null && now >= deadline : now >= deadline)
+                {
+                    throw AtLimit(launch, status, totalDeadline);
+                }
             }
             await terminal.PollDelayAsync(TimeSpan.FromMilliseconds(250), cancellationToken);
         }
-        return screen;
     }
+
+    // An unverified pane identity proves nothing about the tab, so it must not be closed for it.
+    static HerdrLaunchException AtLimit(InteractiveLaunch launch, InteractiveAgentStatus status, DateTimeOffset totalDeadline) =>
+        status == InteractiveAgentStatus.Unverified ? new HerdrLaunchException(NotReadyMessage)
+            : Refused(launch, status == InteractiveAgentStatus.Working ? PromptRefusalKind.Busy : PromptRefusalKind.NotReady, totalDeadline);
+
+    const string NotReadyMessage = "interactive agent not ready before prompt delivery";
+
+    // Only the lead of a follow-up can act on "send the follow-up again"; a first job keeps the plain text.
+    static HerdrLaunchException Refused(InteractiveLaunch launch, PromptRefusalKind kind, DateTimeOffset totalDeadline) =>
+        new((launch.LiveReuse || launch.ResumeSessionId is not null) && kind != PromptRefusalKind.NotReady
+            ? kind == PromptRefusalKind.Blocked ? BlockedReason : BusyReason
+            : NotReadyMessage)
+        { Refusal = new(kind, totalDeadline) };
+
+    internal const string BlockedReason = "the agent waits for an answer in its tab. Answer it there, then send the follow-up again.";
+    internal const string BusyReason = "the agent is still busy in its open tab. ATF kept the tab open.";
 
     public async Task InterruptAsync(InteractiveLaunch launch, CancellationToken cancellationToken)
     {

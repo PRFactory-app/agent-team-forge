@@ -56,6 +56,7 @@ is claimed once. Repeating the same idempotency key recovers that job;
 changing its prompt or options returns `idempotency_conflict`.
 
 `get_job.delivery.state` is `pending`, `not_started`, `unconfirmed`,
+`not_sent` (ATF proved that it did not send the prompt),
 `acknowledged` (backend acknowledgement), or `result_observed`.
 Acknowledgement does not mean the task completed successfully.
 

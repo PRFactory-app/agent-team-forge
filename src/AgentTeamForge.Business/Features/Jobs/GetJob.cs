@@ -57,7 +57,8 @@ public sealed class GetJob(JobStore store, BoundPrincipal principal, bool intera
     {
         var runs = store.GetRuns(job.JobId);
         var run = runs.Count == 0 ? null : runs[^1];
-        var state = run?.Acked == true ? "acknowledged"
+        var state = run is not null && store.PromptNotSent(run.RunId) ? "not_sent"
+            : run?.Acked == true ? "acknowledged"
             : job.Status == JobStatus.Completed ? "result_observed"
             : run is not null ? "unconfirmed"
             : job.Status == JobStatus.Queued ? "pending" : "not_started";
