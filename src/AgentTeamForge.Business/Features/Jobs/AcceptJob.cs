@@ -247,8 +247,8 @@ public sealed class AcceptJob(JobStore store, BoundPrincipal principal, SpikeLim
 
             return outcome switch
             {
-                Accepted accepted => JobResult.Ok(GetJob.ToView(accepted.Job), "accepted"),
-                Existing existing => JobResult.Ok(GetJob.ToView(existing.Job), "existing"),
+                Accepted accepted => JobResult.Ok(GetJob.ToView(accepted.Job) with { Queue = JobQueue.From(accepted.Queue) }, "accepted"),
+                Existing existing => JobResult.Ok(GetJob.ToView(existing.Job) with { Queue = JobQueue.From(existing.Queue) }, "existing"),
                 Conflict => JobResult.Fail(JobErrors.IdempotencyConflict),
                 ParentNotReady => parentJobId is null ? JobResult.Fail(JobErrors.ParentNotReady) : JobErrors.ParentNotReadyResult(store, parentJobId),
                 ParentNotFound => JobResult.Fail(JobErrors.NotFound),

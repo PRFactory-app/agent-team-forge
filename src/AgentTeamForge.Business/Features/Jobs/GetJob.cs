@@ -20,7 +20,10 @@ public sealed class GetJob(JobStore store, BoundPrincipal principal, bool intera
             // Another principal's job is indistinguishable from an unknown ID.
             return job is null || job.Principal != principal.Principal || job.Team != principal.Team
                 ? JobResult.Fail(JobErrors.NotFound)
-                : JobResult.Ok(View(job), "found");
+                : JobResult.Ok(View(job) with
+                {
+                    Queue = job.Status == JobStatus.Queued ? JobQueue.From(store.ReadQueuePlace(job.JobId)) : null,
+                }, "found");
         }
         catch (StorageException ex)
         {

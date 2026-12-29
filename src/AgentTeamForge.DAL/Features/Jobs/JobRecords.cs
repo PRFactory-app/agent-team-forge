@@ -85,8 +85,14 @@ public sealed record JobRecord(
     public long Revision { get; init; }
 }
 
-public sealed record Accepted(JobRecord Job, string? InterruptedJobId = null);
-public sealed record Existing(JobRecord Job);
+/// <summary>The turns in front of a queued job. Null values: the place could not be read.</summary>
+public sealed record QueuePlace(int? Position, string? JobInFront)
+{
+    public static readonly QueuePlace Unknown = new(null, null);
+}
+
+public sealed record Accepted(JobRecord Job, string? InterruptedJobId = null, QueuePlace? Queue = null);
+public sealed record Existing(JobRecord Job, QueuePlace? Queue = null);
 public sealed record Conflict;
 public sealed record QueueFull;
 public sealed record ParentNotReady;

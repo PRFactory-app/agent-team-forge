@@ -85,6 +85,71 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         ORDER BY i.created_at, i.rowid
         """;
 
+    /// <summary>The turns of one session that run, hold the session or wait; the running ones first.</summary>
+    internal const string QueuePlaceSql = $"""
+        SELECT j.job_id, j.status, j.parent_job_id
+        FROM jobs j JOIN dispatch_intents i ON i.job_id=j.job_id
+        WHERE j.job_id IN ({SessionPeers})
+          AND (j.status IN ('queued','running') OR (j.status='needs_reconciliation' AND j.session_fenced=1))
+        ORDER BY j.status='queued', i.created_at, i.rowid
+        """;
+
+    /// <summary>Null: no turn of the same agent is in front of the job, or the job is not queued.</summary>
+    public QueuePlace? ReadQueuePlace(string jobId)
+    {
+        try
+        {
+            return Read(connection => ReadQueuePlace(connection, null, jobId));
+        }
+        catch (StorageException)
+        {
+            return QueuePlace.Unknown;
+        }
+    }
+
+    // A failed read returns Unknown and does not throw: it must not cancel an acceptance in the same transaction.
+    QueuePlace? ReadQueuePlace(SqliteConnection connection, SqliteTransaction? tx, string jobId)
+    {
+        var inFront = new List<string>();
+        var queued = new List<(string JobId, string? Parent)>();
+        try
+        {
+            checkpoints.Hit(DurabilityCheckpoints.QueuePlaceRead);
+            using var command = Command(connection, tx, QueuePlaceSql, ("$id", jobId));
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (reader.GetString(1) == JobStatus.Queued) { queued.Add((reader.GetString(0), NullableText(reader, 2))); }
+                else { inFront.Add(reader.GetString(0)); }
+            }
+        }
+        catch (SqliteException)
+        {
+            return QueuePlace.Unknown;
+        }
+
+        if (!queued.Exists(turn => turn.JobId == jobId))
+        {
+            return null;
+        }
+
+        // The dispatcher's rule: the oldest queued turn whose parent does not wait runs next.
+        while (true)
+        {
+            var next = queued.FindIndex(turn => !queued.Exists(parent => parent.JobId == turn.Parent));
+            if (next < 0)
+            {
+                return QueuePlace.Unknown;
+            }
+            if (queued[next].JobId == jobId)
+            {
+                return inFront.Count == 0 ? null : new QueuePlace(inFront.Count, inFront[^1]);
+            }
+            inFront.Add(queued[next].JobId);
+            queued.RemoveAt(next);
+        }
+    }
+
     static bool SessionFenced(SqliteConnection connection, SqliteTransaction? tx, string jobId) =>
         Scalar(connection, tx, SessionFencedSql, ("$id", jobId)) > 0;
 
@@ -376,9 +441,13 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
             ("$p", job.Principal), ("$t", job.Team), ("$o", job.Operation), ("$k", job.IdempotencyKey));
         if (existing is not null)
         {
-            return existing.Value.Fingerprint == job.Fingerprint
-                ? new Existing(existing.Value.Job)
-                : new Conflict();
+            if (existing.Value.Fingerprint != job.Fingerprint)
+            {
+                return new Conflict();
+            }
+            var found = existing.Value.Job;
+            return new Existing(found, found is { Status: JobStatus.Queued, ParentJobId: not null }
+                ? ReadQueuePlace(connection, tx, found.JobId) : null);
         }
 
         // Exempt only this session's durable queue. Other agents' uncertain native
@@ -526,6 +595,8 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
             // racing completion wins before this transaction or is fenced out.
             CancelInTransaction(connection, tx, parent!, "interrupted");
         }
+        // After the cancellation, so an interrupted turn is not counted.
+        var queue = job.ParentJobId is null ? null : ReadQueuePlace(connection, tx, jobId);
         checkpoints.Hit(DurabilityCheckpoints.AcceptBeforeCommit);
         tx.Commit();
 
@@ -540,7 +611,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
             WorktreeBase = job.WorktreeBase,
             WorktreeCommonDir = job.WorktreeCommonDir,
             TimeoutSeconds = job.TimeoutSeconds,
-        }, interrupted);
+        }, interrupted, queue);
     });
 
     /// <summary>

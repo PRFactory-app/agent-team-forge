@@ -12,6 +12,8 @@ public sealed class DurabilityCheckpoints(Action<string>? onCheckpoint)
     public const string CompleteBeforeCommit = "complete.before-commit";
     public const string NativeReconcileBeforeSettlement = "native-reconcile.before-settlement";
 
+    public const string QueuePlaceRead = "queue-place.read";
+
     public static readonly DurabilityCheckpoints None = new(null);
 
     public void Hit(string name) => onCheckpoint?.Invoke(name);
