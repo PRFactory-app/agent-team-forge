@@ -6,7 +6,7 @@ using AgentTeamForge.Host.Features.PRFactory;
 namespace AgentTeamForge.Tests.PRFactory;
 
 /// <summary>
-/// <c>main</c> has base → B, <c>prfactory/start</c> has base → S, and B and S change the same line. The candidate C and the
+/// <c>main</c> has base → B (<see cref="ChainHarness.BaseSha"/> is the base before the check), <c>prfactory/start</c> has base → S, and B and S change the same line. The candidate C and the
 /// resolved commit R are S with B merged.
 /// </summary>
 sealed record ConflictWork(ChainHarness H, PRFactoryWorkItem Item, string S, string B, string C, string R) : IDisposable
@@ -60,29 +60,39 @@ sealed record ConflictWork(ChainHarness H, PRFactoryWorkItem Item, string S, str
         }
     }
 
-    /// <summary>Sets the type, the revisions of the claim and the literal context.</summary>
+    /// <summary>
+    /// Sets the type, the claim fields and the literal context as PRFactory sends them. The first resolution has the base
+    /// before the check as <c>baseSnapshot</c>; a correction and a review have <c>baseCommitSha</c>.
+    /// </summary>
     public void Describe(string type, string purpose = "conflict")
     {
         Item.Type = type;
         var review = type == Review;
         var correction = purpose == "correction";
         var (branch, commit) = review ? ("prfactory/resolved", R) : correction ? ("prfactory/candidate", C) : ("prfactory/start", S);
+        var snapshot = review || correction ? B : H.BaseSha;
         Item.Continuation = new(branch, commit);
-        Item.BaseSnapshot = new("main", B);
-        var task = review ? $"\"resolvedCommitSha\": \"{R}\","
-            : $"\"purpose\": \"{purpose}\", \"startBranch\": \"prfactory/start\", \"baseBranch\": \"main\", \"candidate\": "
-                + (correction ? $"{{ \"branch\": \"prfactory/candidate\", \"commitSha\": \"{C}\" }}," : "null,")
-                + (correction ? "\"finding\": \"Order.Total is wrong\"," : "");
+        Item.BaseSnapshot = new("main", snapshot);
+        // A review reads only, and its claim names no publish branch.
+        Item.ReadOnly = review;
+        if (review) { Item.PublishBranch = null; }
+        var head = $"""
+              "stoppedWorkItemId": "{Guid.NewGuid()}", "repositoryId": "{Item.RepositoryId}",
+              "round": {(correction ? 2 : 1)}, "startCommitSha": "{S}", "baseCommitSha": "{B}",
+              "files": ["base.txt"], "methods": [], "answers": [],
+            """;
+        var task = review ? $"\"kind\": \"conflict-review\", \"version\": 1, \"resolvedCommitSha\": \"{R}\","
+            : $"\"kind\": \"conflict-resolution\", \"version\": 1, \"purpose\": \"{purpose}\", \"moreFiles\": 0, "
+                + "\"startBranch\": \"prfactory/start\", \"baseBranch\": \"main\", "
+                + (correction ? $"\"candidate\": {{ \"branch\": \"prfactory/candidate\", \"commitSha\": \"{C}\" }}, \"finding\": \"Order.Total is wrong\","
+                    : "\"candidate\": null, \"finding\": null,");
         Item.ContextJson = $$"""
             {
-              "kind": "{{(review ? "conflict-review" : "conflict-resolution")}}", "version": 1,
-              "stoppedWorkItemId": "{{Guid.NewGuid()}}", "repositoryId": "{{Item.RepositoryId}}",
-              "round": {{(correction ? 2 : 1)}}, {{task}}
-              "startCommitSha": "{{S}}", "baseCommitSha": "{{B}}",
-              "files": ["base.txt"], "moreFiles": 0, "methods": [], "answers": [],
+              {{task}}
+            {{head}}
               "workspaceContinuity": {
                 "continuation": { "branch": "{{branch}}", "commitSha": "{{commit}}" },
-                "baseSnapshot": { "branch": "main", "commitSha": "{{B}}" }
+                "baseSnapshot": { "branch": "main", "commitSha": "{{snapshot}}" }
               }
             }
             """;

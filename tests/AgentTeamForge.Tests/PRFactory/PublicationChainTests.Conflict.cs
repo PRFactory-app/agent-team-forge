@@ -93,7 +93,6 @@ public sealed partial class PublicationChainTests
         var commit = name switch { "start" => w.S, "candidate" => w.C, "resolved" => w.R, _ => w.B };
         w.Item.ContextJson = w.Item.ContextJson!.Replace(commit, Work.Missing, StringComparison.Ordinal);
         if (w.Item.Continuation!.CommitSha == commit) { w.Item.Continuation = w.Item.Continuation with { CommitSha = Work.Missing }; }
-        if (name == "base") { w.Item.BaseSnapshot = new("main", Work.Missing); }
         var refs = w.RemoteRefs();
 
         await w.Ticks(2);
@@ -538,12 +537,17 @@ public sealed partial class PublicationChainTests
         ChainHarness.Git(w.H.Repo, "push", "origin", draftHead + ":refs/heads/" + Draft);
         w.Item.PublishBranch = Draft;
         w.Item.Continuation = new("prfactory/resolved", w.R);
+        w.Item.BaseSnapshot = new("main", w.B);
         w.Item.ContextJson = $$"""
             {
               "kind": "conflict-publish", "version": 1, "stoppedWorkItemId": "{{Guid.NewGuid()}}",
               "repositoryId": "{{w.Item.RepositoryId}}", "round": 1, "baseBranch": "main", "baseCommitSha": "{{w.B}}",
               "startCommitSha": "{{w.S}}", "resolvedBranch": "prfactory/resolved", "resolvedCommitSha": "{{w.R}}",
-              "publishBranch": "{{Draft}}"
+              "publishBranch": "{{Draft}}",
+              "workspaceContinuity": {
+                "continuation": { "branch": "prfactory/resolved", "commitSha": "{{w.R}}" },
+                "baseSnapshot": { "branch": "main", "commitSha": "{{w.B}}" }
+              }
             }
             """;
     }

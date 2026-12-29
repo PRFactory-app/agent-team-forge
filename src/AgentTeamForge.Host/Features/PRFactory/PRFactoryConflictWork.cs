@@ -44,11 +44,12 @@ public sealed record ConflictStart(PRFactoryWorkspaceRevision Continuation, stri
                 if (Text(named, "branch") is not { Length: > 0 } branch || Sha(named, "commitSha") is not { } commit) { return null; }
                 candidate = new("candidate", branch, commit);
             }
+            // The snapshot of a first resolution is the base before the check: baseCommitSha alone is the base of this work.
             var startAt = review ? Sha(root, "resolvedCommitSha") : candidate?.Sha ?? start;
             var startBranch = review ? continuation?.Branch : Text(root, "startBranch");
             var baseBranch = snapshot?.Branch ?? Text(root, "baseBranch");
             if (startAt is null || startBranch is not { Length: > 0 } || continuation is not { Branch.Length: > 0 }
-                || !Same(continuation.CommitSha, startAt) || snapshot is not null && !Same(snapshot.CommitSha, baseSha)
+                || !Same(continuation.CommitSha, startAt)
                 || !review && Text(root, "baseBranch") is not { Length: > 0 })
             {
                 return null;
