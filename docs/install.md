@@ -63,6 +63,7 @@ manual command; setup still completes (`atf setup --check` verifies). Reload
 installed clients afterward. Run
 `"$HOME/.local/bin/atf" doctor` to check the result. The daemon starts on first
 use; `atf start` is optional.
+For a rented Linux machine, see [Run ATF on a cloud machine](cloud-machines.md).
 
 The Unix installer does not edit your shell startup files. The absolute command above
 works even when `~/.local/bin` is absent from PATH. To use `atf` directly, add

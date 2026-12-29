@@ -199,6 +199,7 @@ The licences of redistributed third-party components are in
 ## Learn more
 
 - [Usage guide](docs/usage.md) and [install, upgrade, uninstall](docs/install.md)
+- [Run ATF on a cloud machine](docs/cloud-machines.md)
 - [Launch modes](docs/terminal-modes.md), [web console and model tiers](docs/web-console.md)
 - [Architecture](docs/architecture.md) and [platform status](docs/platform-status.md)
 - [Contributing](CONTRIBUTING.md) — building from source, tests and how changes are made
