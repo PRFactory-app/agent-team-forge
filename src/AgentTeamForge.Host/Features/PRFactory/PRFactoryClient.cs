@@ -91,13 +91,13 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
         return client;
     }
 
-    public async Task<RegisterMachineResponse> RegisterMachineAsync(CancellationToken ct)
+    public async Task<RegisterMachineResponse> RegisterMachineAsync(string machineName, string fingerprint, CancellationToken ct)
     {
         var supported = await ServerCapabilitiesAsync(ct, legacyOnServerError: true);
         var advertised = Capabilities.Where(capability => capability is not ("base-wip-v1" or "multi-repo-v1" or "pull-request-v1" or SandboxV1 or ConflictResolutionV1)
             || supported.Contains(capability, StringComparer.Ordinal)).ToArray();
-        var request = new RegisterMachineRequest(Environment.MachineName,
-            $"{Environment.MachineName}:{Environment.UserName}",
+        var request = new RegisterMachineRequest(machineName,
+            fingerprint,
             System.Runtime.InteropServices.RuntimeInformation.OSDescription,
             workerVersion, advertised);
         using var response = await httpClient.PostAsJsonAsync("api/worker/machines/register", request,

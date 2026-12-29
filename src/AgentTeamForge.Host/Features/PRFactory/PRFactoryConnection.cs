@@ -43,6 +43,12 @@ public static class PRFactoryConnection
             case "connect":
                 return Connect(state, options, args, tokenInput);
             case "disconnect":
+                // An upgraded installation loses the proof of its old fingerprint with the settings, so it is saved first.
+                if (HasSettings(state))
+                {
+                    try { PRFactoryMachineIdentity.Ensure(state); }
+                    catch (StateDirectoryException ex) { Console.Error.WriteLine($"warning: {ex.Message}"); }
+                }
                 File.Delete(Path.Combine(state.Path, SettingsName));
                 File.Delete(Path.Combine(state.Path, TokenName));
                 File.Delete(Path.Combine(state.Path, RejectedName));
@@ -65,6 +71,8 @@ public static class PRFactoryConnection
                 {
                     Console.WriteLine("Intake: off (atf drain prepared this machine for a stop). Run atf start to turn it on.");
                 }
+                try { PRFactoryMachineIdentity.Read(state); }
+                catch (StateDirectoryException ex) { Console.WriteLine($"Machine identity unusable; this machine is not registered: {ex.Message}"); }
                 if (LoadLink(state) is { } link)
                 {
                     Console.WriteLine($"Linked with atf login: {link.TenantName} as {link.ApprovedBy}");
@@ -315,6 +323,8 @@ public static class PRFactoryConnection
         }
 
         var settings = new PRFactorySettings(url, [.. mappings], tenantWide, repoLess, caFile, gitHubUser);
+        // Before the settings: without an identity, saved settings mean a connection that an older version made.
+        PRFactoryMachineIdentity.Ensure(state);
         // Publish the token first; a daemon racing this write sees either the old
         // configuration or the new token, and never a partial private file.
         WritePrivate(Path.Combine(state.Path, TokenName), BoundToken(url, token));
@@ -453,6 +463,9 @@ public static class PRFactoryConnection
         return 64;
     }
 
+    /// <summary>A connection is saved, whether or not its settings are still valid.</summary>
+    internal static bool HasSettings(StateDirectory state) => File.Exists(Path.Combine(state.Path, SettingsName));
+
     public static PRFactorySettings? LoadSettings(StateDirectory state)
     {
         var path = Path.Combine(state.Path, SettingsName);
@@ -540,7 +553,7 @@ public static class PRFactoryConnection
 
     public static void TurnIntakeOn(StateDirectory state) => File.Delete(Path.Combine(state.Path, IntakeOffName));
 
-    public static void WritePrivate(string path, byte[] content)
+    public static void WritePrivate(string path, byte[] content, bool overwrite = true)
     {
         var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
@@ -550,7 +563,9 @@ public static class PRFactoryConnection
                 stream.Write(content);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, path, overwrite: true);
+            if (overwrite) { File.Move(temporary, path, overwrite: true); }
+            // A link fails atomically when the file exists; File.Move checks first and then renames on Unix.
+            else { File.CreateHardLink(path, temporary); }
         }
         finally { File.Delete(temporary); }
     }

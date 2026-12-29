@@ -183,6 +183,7 @@ left for manual cleanup.
 | `tier-map.json` | Tier overrides from the web console |
 | `herdr-placement.json` | Herdr placement setting from the web console |
 | `prfactory.json` | PRFactory connector settings, when connected |
+| `prfactory-machine.json` | The fingerprint PRFactory knows this installation by; kept on disconnect ([Machine identity](prfactory-connector.md#machine-identity)) |
 | `daemon.sock`, `daemon.lock` | IPC socket (named pipe on Windows) and single-instance lock |
 | `daemon.log`, `logs/<job-id>.log` | Daemon and per-job output |
 | `worktrees/<job-id>` | Per-job git worktrees |

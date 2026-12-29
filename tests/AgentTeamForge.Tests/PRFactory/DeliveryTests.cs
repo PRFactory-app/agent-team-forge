@@ -46,7 +46,7 @@ public sealed class DeliveryTests
     public async Task Registration_poll_and_claim_advertise_single_repository_contract_version()
     {
         using var f = new Fixture();
-        await f.Client.RegisterMachineAsync(CancellationToken.None);
+        await f.Client.RegisterMachineAsync("test-host", "test-host:test-user", CancellationToken.None);
         await f.Adapter().TickAsync(null, CancellationToken.None);
         Assert.Equal(["1.0.0", "1.0.0", "1.0.0"], f.Versions);
     }
