@@ -92,6 +92,7 @@ public sealed record IpcResponse(bool Ok, string? Error = null, string? Outcome 
     public JobRecovery? Recovery { get; init; }
     public string? OwnerLead { get; init; }
     public IReadOnlyList<string>? Fences { get; init; }
+    public AgentTeamForge.Host.Features.PRFactory.PRFactoryContactState? Connection { get; init; }
     public AgentTeamForge.Host.Features.Drain.DrainState? Drain { get; init; }
     public DateTimeOffset? ReachExpiresAt { get; init; }
 
@@ -178,6 +179,7 @@ public static class IpcProtocol
     public const string ExternalLeadRead = "external_lead_read";
     public const string HumanInputRequest = "human_input_request";
     public const string PRFactoryFences = "prfactory_fences";
+    public const string PRFactoryConnection = "prfactory_connection";
     public const string DrainStatus = "drain_status";
     public const string DrainHandover = "drain_handover";
     /// <summary>A handover was asked for, but atf start has turned the intake on.</summary>

@@ -15,7 +15,8 @@ public static class PRFactoryHeartbeat
         Action<string>? log = null,
         Func<PRFactoryClient, PRFactorySettings, Guid, bool, CancellationToken, Task>? onConnected = null,
         Func<CancellationToken, Task>? onTokenRejected = null, Func<bool>? activeWork = null,
-        Func<CancellationToken, Task>? onUnavailable = null, string? machineName = null)
+        Func<CancellationToken, Task>? onUnavailable = null, string? machineName = null,
+        PRFactoryContact? contact = null)
     {
         machineName ??= Environment.MachineName;
         // Every connector step runs in this flow or in one started from it.
@@ -34,8 +35,12 @@ public static class PRFactoryHeartbeat
         {
             while (!ct.IsCancellationRequested)
             {
+                var accepted = false;
+                var version = default(DateTime);
                 try
                 {
+                    // Before the settings are read: a result of an attempt that a connect overtakes must not count.
+                    version = PRFactoryConnection.SettingsVersion(state);
                     // Before the settings are checked: an upgraded installation saves its old fingerprint even when
                     // its settings or token no longer work.
                     if (machineId is null && PRFactoryConnection.HasSettings(state))
@@ -57,6 +62,7 @@ public static class PRFactoryHeartbeat
                     // A token bound to another server (a relink in progress) is never sent; the next pass reads a coherent pair.
                     if (PRFactoryConnection.ReadToken(state, settings.Url) is not { } token)
                     {
+                        contact?.Failed(version, "the saved token belongs to another server; connect again");
                         await delay(TimeSpan.FromSeconds(5), ct);
                         continue;
                     }
@@ -72,6 +78,7 @@ public static class PRFactoryHeartbeat
                             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.Cryptography.CryptographicException or FormatException)
                             {
                                 // Fail closed: never fall back to the system store alone or to insecure validation.
+                                contact?.Failed(version, PRFactoryClient.Mask($"the CA file {settings.CaFile} is unusable ({ex.GetType().Name})", []));
                                 if (!caLogged)
                                 {
                                     caLogged = true;
@@ -113,6 +120,8 @@ public static class PRFactoryHeartbeat
                         throw new HttpRequestException("PRFactory machine registration expired");
                     }
                     failures = 0;
+                    contact?.Accepted(version, interval);
+                    accepted = true;
                     if (onConnected is not null)
                     {
                         await onConnected(client!, settings, machineId!.Value, true, ct);
@@ -160,6 +169,11 @@ public static class PRFactoryHeartbeat
                 catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
+                    // A failed work-item tick after an accepted heartbeat leaves the machine connected.
+                    if (!accepted)
+                    {
+                        contact?.Failed(version, ex, text => client?.Mask(text) ?? PRFactoryClient.Mask(text, []));
+                    }
                     try
                     {
                         if (onUnavailable is not null) { await onUnavailable(ct); }

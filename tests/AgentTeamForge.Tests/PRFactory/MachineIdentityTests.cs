@@ -277,7 +277,7 @@ public sealed class MachineIdentityTests
             logs.Add);
 
         Assert.Equal(0, requestsBeforeRepair);
-        Assert.Equal(0, status.Exit);
+        Assert.Equal(1, status.Exit); // The test runs no daemon process.
         Assert.Contains(path, status.Output, StringComparison.Ordinal);
         Assert.Contains("atf prfactory disconnect", status.Output, StringComparison.Ordinal);
         Assert.Contains("pins", status.Output, StringComparison.Ordinal);

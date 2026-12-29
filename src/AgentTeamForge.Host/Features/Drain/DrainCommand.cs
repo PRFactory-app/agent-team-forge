@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Globalization;
 using System.Text.Json;
 using AgentTeamForge.Business;
 using AgentTeamForge.Host.Features.Setup;
@@ -42,17 +41,8 @@ internal static class DrainCommand
         Func<StateDirectory, IReadOnlyDictionary<string, string>, DrainPorts> connect, TextWriter stdout, TextWriter stderr,
         CancellationToken ct = default)
     {
-        TimeSpan? limit = null;
-        if (options.TryGetValue("timeout-seconds", out var text))
-        {
-            if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
-            {
-                stderr.WriteLine("error: --timeout-seconds needs a whole number of seconds, 0 or more");
-                stderr.WriteLine("usage: atf " + CommandLine.UsageOf("drain"));
-                return 64;
-            }
-            limit = TimeSpan.FromSeconds(seconds);
-        }
+        if (!CommandLine.TryReadSeconds(options, "timeout-seconds", "drain", stderr, out var seconds)) { return 64; }
+        TimeSpan? limit = seconds is { } value ? TimeSpan.FromSeconds(value) : null;
         var state = StateDirectory.Open(SetupCommand.ResolveStateDir(options));
         PRFactory.PRFactoryConnection.TurnIntakeOff(state);
         var ports = connect(state, options);

@@ -223,6 +223,7 @@ public static class DaemonCommand
             ? SandboxSelfTest.Run(SandboxSelfTest.Find, SandboxSelfTest.RunProcess) : SandboxSelfTest.None;
         foreach (var line in selfTest.Report()) { Log("sandbox self-test: " + line); }
         var sandboxProbe = selfTest.Probe();
+        var contact = new PRFactoryContact();
         var accept = new AcceptJob(store, profile.Bound, limits, profile.TestProfile, admission, backends.Names, modelDiscovery.GetModels, tierMap,
             herdrPlacement, checkHerdrSession, launchMode, profile.SafetyMode, sandboxProbe, stateRoot: state.Path);
         // Remote claims have their own lead identity and cannot borrow the local MCP lead.
@@ -274,7 +275,7 @@ public static class DaemonCommand
                 var settings = PRFactoryConnection.LoadSettings(state);
                 return PRFactoryConnection.FenceLines(connectorTeams, settings?.Url,
                     settings is null ? null : PRFactoryConnection.ReadToken(state, settings.Url));
-            }, workspacePrune);
+            }, workspacePrune, () => contact.Read(PRFactoryConnection.SettingsVersion(state)));
 
         var credential = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(StateDirectory.ReadPrivateFile(state.CredentialFile)).Trim());
         // The socket serves before dispatch resolves restart candidates; a request must not
@@ -406,7 +407,7 @@ public static class DaemonCommand
             dispatcher.ExecutionStopped, ConnectForDrain, () => PRFactoryConnection.LoadSettings(state)?.Url,
             id => authority?.MayLaunch(id) == true, Log);
         endpoint.Drain = drain.Handle;
-        var prfactory = PRFactoryHeartbeat.RunAsync(state, lifetime.Token, log: Log,
+        var prfactory = PRFactoryHeartbeat.RunAsync(state, lifetime.Token, log: Log, contact: contact,
             onConnected: (client, settings, machineId, intake, ct) => drain.TickAsync(async (claim, token) =>
             {
                 await AdapterFor(client, settings).TickAsync(machineId, token, claim);
