@@ -538,21 +538,21 @@ public sealed partial class PRFactoryWorkItems(
             await FinishAsync(team, item, true, "", null, ct);
             return;
         }
-        if (IsConflictPublish(item))
-        {
-            await PublishApprovedAsync(team, item, repo, ct);
-            return;
-        }
         ConflictStart? conflict = null;
         if (IsConflictWork(item))
         {
+            conflict = ConflictStart.Parse(item);
+            if (conflict is { Publish: true })
+            {
+                await PublishApprovedAsync(team, item, repo, conflict, ct);
+                return;
+            }
             // A frozen failure is only sent again: no agent starts after it.
             if (teams.ArtefactDelivery(server, item.Id)?.Failure is not null)
             {
                 await FinishAsync(team, item, false, "", repo?.Directory, ct);
                 return;
             }
-            conflict = ConflictStart.Parse(item);
             if (conflict is null)
             {
                 await FinishAsync(team, item, false, "The conflict task is not valid", repo?.Directory, ct);
@@ -1798,7 +1798,8 @@ public sealed partial class PRFactoryWorkItems(
     }
 
     async Task FinishAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item, bool success, string error,
-        string? cwd, CancellationToken ct, string? result = null, bool retryable = false, bool agentFailure = false)
+        string? cwd, CancellationToken ct, string? result = null, bool retryable = false, bool agentFailure = false,
+        ConflictStart? approved = null)
     {
         var retry = IsPublishRetry(item);
         // A publish retry has no agent: the result text and the documents are those of the source item's lead.
@@ -1842,7 +1843,7 @@ public sealed partial class PRFactoryWorkItems(
                     }
                     (receipt, repositoryResults) = await PublishSetAsync(team, item, set, ct);
                 }
-                else if (IsConflictWork(item)) { receipt = await PublishConflictWorkAsync(team, item, workspace, ct); }
+                else if (IsConflictWork(item)) { receipt = await PublishConflictWorkAsync(team, item, workspace, approved, ct); }
                 else { receipt = await PublishAsync(team, item, workspace, ct); }
             }
             catch (InvalidOperationException ex)

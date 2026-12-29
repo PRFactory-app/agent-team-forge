@@ -136,10 +136,9 @@ public sealed partial class PRFactoryWorkItems
         return true;
     }
 
-    static bool IsConflictPublish(PRFactoryWorkItem item) => ConflictStart.Parse(item) is { Publish: true };
-
     /// <summary>Fetches the approved commit into an owned checkout and publishes it to the branch of the pull request.</summary>
-    async Task PublishApprovedAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item, RepositoryMapping? repo, CancellationToken ct)
+    async Task PublishApprovedAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item, RepositoryMapping? repo, ConflictStart approved,
+        CancellationToken ct)
     {
         // A frozen failure is only sent again.
         if (teams.ArtefactDelivery(server, item.Id)?.Failure is null)
@@ -151,7 +150,7 @@ public sealed partial class PRFactoryWorkItems
             }
             try
             {
-                await Guard(item.Id, async () => _ = await PrepareWorkspaceAsync(item, repo, [], false, ConflictStart.Parse(item), ct), ct);
+                await Guard(item.Id, async () => _ = await PrepareWorkspaceAsync(item, repo, [], false, approved, ct), ct);
             }
             catch (InvalidOperationException ex)
             {
@@ -159,14 +158,14 @@ public sealed partial class PRFactoryWorkItems
                 return;
             }
         }
-        await FinishAsync(team, item, true, "", repo?.Directory, ct);
+        await FinishAsync(team, item, true, "", repo?.Directory, ct, approved: approved);
     }
 
     /// <summary>Publishes a resolution only when <c>HEAD</c> left the start commit and contains the base commit.</summary>
     async Task<PublicationReceipt?> PublishConflictWorkAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item,
-        WorkspaceSnapshot? workspace, CancellationToken ct)
+        WorkspaceSnapshot? workspace, ConflictStart? approved, CancellationToken ct)
     {
-        if (ConflictStart.Parse(item) is { Publish: true } approved)
+        if (approved is not null)
         {
             return await PublishAsync(team, item, workspace, ct, approved.StartCommitSha);
         }
