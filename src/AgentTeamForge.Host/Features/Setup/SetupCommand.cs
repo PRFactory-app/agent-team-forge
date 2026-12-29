@@ -149,7 +149,7 @@ public static class SetupCommand
         {
             Console.Out.WriteLine($"Login autostart: {(LoginAutostart.IsInstalled(home) ? "on" : "off")}");
             var configured = new[] { BackendCatalog.Claude, BackendCatalog.Codex, BackendCatalog.Pi,
-                BackendCatalog.Cursor, BackendCatalog.Droid };
+                BackendCatalog.Cursor, BackendCatalog.Droid, BackendCatalog.Antigravity };
             var installed = BackendAvailability.ReadInstalled(configured);
             var available = BackendAvailability.Read(configured, mode);
             var signIn = BackendAvailability.ReadSignIn(installed);
