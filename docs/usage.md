@@ -403,6 +403,8 @@ accepts `--worktree`; follow-ups reuse the parent's worktree.
 
 ## Prepare a machine for a stop
 
+For the full setup of a rented machine, see [Run ATF on a cloud machine](cloud-machines.md).
+
 Use this command before you restart, stop or delete a machine:
 
 ```sh
@@ -499,6 +501,8 @@ Antigravity (`agy`) runs one headless turn for a PRFactory step, in every launch
 mode. Follow-ups are not supported. A failed turn has the reason
 `antigravity_error` and the CLI's own text. Run `agy login` once as the user of
 the daemon. The daemon must find `agy` on its `PATH`.
+`atf doctor` shows if `agy` is on the `PATH` of your shell; it does not check
+the sign-in or the `PATH` of the daemon.
 
 An interactive turn that waits on the agent's own background task shows
 `waiting: background_task`. In Herdr, if the agent stays idle on that wait, with no
