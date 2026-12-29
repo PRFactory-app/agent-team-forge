@@ -72,6 +72,7 @@ export DOTNET_ROOT="$(dirname "$DOTNET")"
 
 A `vX.Y.Z` tag runs `.github/workflows/release.yml`. The version in the
 package and in `atf --version` comes from the tag.
+[Versions](AGENTS.md#versions) in AGENTS.md says which number a release gets.
 
 - `scripts/release-build.sh` publishes Native AOT on the matching host
   (linux-x64 or osx-arm64, the bundles `install.sh` supports) and produces

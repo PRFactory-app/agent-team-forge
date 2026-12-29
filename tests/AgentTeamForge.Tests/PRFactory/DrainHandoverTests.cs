@@ -123,6 +123,8 @@ public sealed class DrainHandoverTests
     static PRFactoryWorkItem Offer(ChainHarness h)
     {
         var item = Item();
+        // A key of its own: the WIP branch has the ticket key in its name.
+        item.TicketKey = "PRF-43";
         item.RepositoryId = h.Server.Item.RepositoryId;
         return h.Server.Second = item;
     }
