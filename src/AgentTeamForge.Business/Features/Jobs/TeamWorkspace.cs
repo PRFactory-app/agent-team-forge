@@ -375,10 +375,18 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
     public static async Task<bool> IsAncestorAsync(string path, string commit, string head) =>
         await JobWorktree.RunAsync(path, GitTimeout, CancellationToken.None, "merge-base", "--is-ancestor", commit, head) is { ExitCode: 0 };
 
-    /// <summary>The commit of a local branch; null when the branch does not exist.</summary>
-    public static async Task<string?> BranchTipAsync(string path, string branch) =>
-        await JobWorktree.RunAsync(path, GitTimeout, CancellationToken.None, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch)
-            is { ExitCode: 0 } tip ? tip.Output.Trim() : null;
+    /// <summary>The commit of a local branch; null when the branch does not exist. A failed lookup throws.</summary>
+    public static async Task<string?> BranchTipAsync(string path, string branch)
+    {
+        string[] args = ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch];
+        var outcome = await Run(path, args);
+        return outcome.Result switch
+        {
+            { ExitCode: 0 } tip => tip.Output.Trim(),
+            { ExitCode: 1 } => null,
+            _ => throw new InvalidOperationException(GitReason.Describe(args, outcome)),
+        };
+    }
 
     static async Task CommitAllAsync(string path, string branch)
     {
@@ -398,14 +406,20 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
         {
             throw new InvalidOperationException($"Untracked nested repository {nested[3..]} in {path} cannot be committed.");
         }
-        await HandoverGit(path, "add", "-A");
         var head = await Git(path, "rev-parse", "HEAD");
+        var headTree = await Git(path, "rev-parse", "HEAD^{tree}");
+        // The index can hold a version that the working copy does not have, so it gets its own commit first.
+        var staged = await HandoverGit(path, "write-tree");
+        await HandoverGit(path, "add", "-A");
         var tree = await HandoverGit(path, "write-tree");
-        if (tree == await Git(path, "rev-parse", "HEAD^{tree}")) { return; }
+        var tip = head;
+        if (staged != headTree) { tip = await SaveTree(staged, "chore: save staged work before the machine stops"); }
+        if (tree != (tip == head ? headTree : staged)) { tip = await SaveTree(tree, "chore: save unfinished work before the machine stops"); }
+        if (tip != head) { await Git(path, "update-ref", "HEAD", tip, head); }
+
         // commit-tree runs no hook and needs no signature.
-        var commit = await HandoverGit(path, "-c", "user.name=ATF", "-c", "user.email=atf@localhost",
-            "commit-tree", tree, "-p", head, "-m", "chore: save unfinished work before the machine stops");
-        await Git(path, "update-ref", "HEAD", commit, head);
+        Task<string> SaveTree(string content, string message) => HandoverGit(path, "-c", "user.name=ATF",
+            "-c", "user.email=atf@localhost", "commit-tree", content, "-p", tip, "-m", message);
     }
 
     // The reason reaches the operator, so a failure keeps the text of Git, such as a left index.lock.

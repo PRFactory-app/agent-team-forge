@@ -314,6 +314,8 @@ public sealed class DrainHandoverTests
     [InlineData("lead uncommitted", null)]
     [InlineData("child uncommitted", null)]
     [InlineData("child commit", null)]
+    [InlineData("lead staged then restored", null)]
+    [InlineData("child staged addition then removed", null)]
     [InlineData("conflict", "clash.txt")]
     [InlineData("nested repository", "nested")]
     [InlineData("index lock", "index.lock")]
@@ -332,6 +334,16 @@ public sealed class DrainHandoverTests
             case "lead uncommitted": File.WriteAllText(Path.Combine(lead, "lead.txt"), "lead"); break;
             case "child uncommitted": File.WriteAllText(Path.Combine(child, "child.txt"), "child"); break;
             case "child commit": commit = ChainHarness.Commit(child, "child.txt", "child"); break;
+            case "lead staged then restored":
+                File.WriteAllText(Path.Combine(lead, "base.txt"), "staged");
+                ChainHarness.Git(lead, "add", "--", "base.txt");
+                ChainHarness.Git(lead, "restore", "--source=HEAD", "--worktree", "--", "base.txt");
+                break;
+            case "child staged addition then removed":
+                File.WriteAllText(Path.Combine(child, "added.txt"), "staged");
+                ChainHarness.Git(child, "add", "--", "added.txt");
+                File.Delete(Path.Combine(child, "added.txt"));
+                break;
             case "conflict":
                 ChainHarness.Commit(lead, "clash.txt", "lead");
                 ChainHarness.Commit(child, "clash.txt", "child");
@@ -356,6 +368,16 @@ public sealed class DrainHandoverTests
         {
             Assert.True(exit == 0, error + string.Join('\n', rig.Messages));
             var wip = Wip(h);
+            if (row.Contains("staged", StringComparison.Ordinal))
+            {
+                // The history has the staged version, and the tip has the version of the working copy.
+                var path = row.StartsWith("lead", StringComparison.Ordinal) ? "base.txt" : "added.txt";
+                Assert.Contains(ChainHarness.Git(h.Remote, "rev-list", wip).Split('\n'), c =>
+                    ChainHarness.Git(h.Remote, "ls-tree", "--name-only", c, "--", path).Length > 0 && Show(h, c, path) == "staged");
+                if (path == "base.txt") { Assert.Equal("base", Show(h, wip, path)); }
+                else { Assert.Empty(ChainHarness.Git(h.Remote, "ls-tree", "--name-only", wip, "--", path)); }
+                return;
+            }
             var file = row.StartsWith("lead", StringComparison.Ordinal) ? "lead" : "child";
             Assert.Equal(file, Show(h, wip, file + ".txt"));
             if (commit.Length > 0) { ChainHarness.Git(h.Remote, "merge-base", "--is-ancestor", commit, wip); }
@@ -395,6 +417,7 @@ public sealed class DrainHandoverTests
             Cwd = path,
             WorktreePath = path,
             WorktreeBranch = branch,
+            WorktreeCommonDir = JobWorktree.CommonDir(path),
             LeadSessionId = session.SessionId
         }, 64);
         var acceptedJob = Assert.IsType<Accepted>(accepted.Value).Job;
@@ -436,6 +459,24 @@ public sealed class DrainHandoverTests
         Assert.Contains(target.Job.JobId, error, StringComparison.Ordinal);
         Assert.Contains(target.Job.WorktreePath!, error, StringComparison.Ordinal);
         Assert.DoesNotContain("local job", error, StringComparison.Ordinal);
+        Assert.Empty(h.Server.Releases);
+    }
+
+    [Fact]
+    public async Task Unmerged_branch_of_a_removed_descendant_checkout_keeps_the_ticket()
+    {
+        using var h = Harness();
+        var (lead, run) = await RunningTurn(h);
+        Assert.True(h.Store.Complete(run, "done"));
+        var (job, _) = Nested(h, lead.JobId, 1, commit: true);
+        ChainHarness.Git(Workspace(h).LeadPath, "worktree", "remove", job.WorktreePath!);
+        await using var rig = new Rig(h);
+
+        var (exit, _, error) = await rig.CommandAsync(0).WaitAsync(Bounded.ScenarioDeadline, Ct);
+
+        Assert.Equal(1, exit);
+        Assert.Contains(job.JobId, error, StringComparison.Ordinal);
+        Assert.Contains(job.WorktreePath!, error, StringComparison.Ordinal);
         Assert.Empty(h.Server.Releases);
     }
 

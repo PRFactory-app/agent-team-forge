@@ -79,9 +79,9 @@ public sealed partial class PRFactoryWorkItems
             .Select(Path.GetFullPath).ToHashSet(StringComparer.Ordinal);
         var members = teams.MemberJobs(server, id).ToHashSet(StringComparer.Ordinal);
         var descendants = run.TicketJobs().Where(j => !members.Contains(j)).Select(getJob).OfType<JobRecord>()
-            .Where(j => j.WorktreePath is { } path && !checkouts.Contains(Path.GetFullPath(path)) && Directory.Exists(path))
-            .DistinctBy(j => j.WorktreePath).ToList();
-        foreach (var job in descendants)
+            .Where(j => j.WorktreePath is { } path && !checkouts.Contains(Path.GetFullPath(path)))
+            .DistinctBy(j => (j.WorktreePath, j.WorktreeBranch)).ToList();
+        foreach (var job in descendants.Where(j => Directory.Exists(j.WorktreePath)))
         {
             if ((await TeamWorkspace.Git(job.WorktreePath!, "status", "--porcelain", "--untracked-files=all")).Length != 0)
             {
@@ -100,8 +100,15 @@ public sealed partial class PRFactoryWorkItems
         var leadHead = await TeamWorkspace.Git(workspace.LeadPath, "rev-parse", "HEAD");
         foreach (var job in descendants)
         {
-            List<string> commits = [await TeamWorkspace.Git(job.WorktreePath!, "rev-parse", "HEAD")];
-            if (job.WorktreeBranch is { } branch && await TeamWorkspace.BranchTipAsync(job.WorktreePath!, branch) is { } tip)
+            List<string> commits = [];
+            if (Directory.Exists(job.WorktreePath))
+            {
+                commits.Add(await TeamWorkspace.Git(job.WorktreePath!, "rev-parse", "HEAD"));
+            }
+            // The branch survives a removed checkout, in the repository that all its worktrees share.
+            var repository = job.WorktreeCommonDir ?? workspace.LeadPath;
+            if (job.WorktreeBranch is { } branch && Directory.Exists(repository)
+                && await TeamWorkspace.BranchTipAsync(repository, branch) is { } tip)
             {
                 commits.Add(tip);
             }

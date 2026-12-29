@@ -442,6 +442,7 @@ The handover pushes a WIP branch:
 
 - All untracked files that Git does not ignore are in the branch. This includes build output.
 - Files that Git ignores are not in the branch.
+- If a staged version differs from the file on disk, the history of the branch has both versions.
 - Unfinished local jobs are stopped. They have no handover.
 
 A step can stay because its stopped turn has no saved session. To hand it over, run `atf drain --timeout-seconds 0`
