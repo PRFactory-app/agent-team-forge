@@ -401,6 +401,62 @@ atf client stop JOB_ID --state-dir "$STATE"
 Submit and follow-up also accept `--timeout S` and `--queue-ttl S`. Submit
 accepts `--worktree`; follow-ups reuse the parent's worktree.
 
+## Prepare a machine for a stop
+
+Use this command before you restart, stop or delete a machine:
+
+```sh
+atf drain [--timeout-seconds SECONDS] [--state-dir DIR]
+```
+
+ATF then takes no new PRFactory work and waits for the work that runs. This wait includes local jobs that you start
+during the wait. At the end, the daemon stops.
+
+| Option | Meaning |
+|---|---|
+| no `--timeout-seconds` | The default. There is no limit, and ATF hands nothing over. |
+| `--timeout-seconds 600` | After 600 seconds, ATF hands the unfinished work back to PRFactory. |
+| `--timeout-seconds 0` | ATF hands the work over at once. |
+
+`SECONDS` is a whole number, 0 or more. The handover and the daemon stop take at most 5 minutes more.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | No work is left on this machine, and the daemon stopped. |
+| 1 | Work is left, the daemon did not stop, or ATF could not read the stored work. Each line on stderr names a ticket or job and its reason. |
+| 64 | An argument is wrong. ATF changed nothing. |
+| 78 | ATF refuses the state directory. |
+
+The command reads no input, so you can use it in a script:
+
+```sh
+if atf drain --timeout-seconds 600; then
+  systemctl poweroff
+fi
+```
+
+The intake of PRFactory work stays off until you run `atf start`. A client command or the login autostart can start
+the daemon, but they do not turn the intake on. `atf prfactory status` shows that the intake is off.
+
+After a drain handover, another machine can continue the ticket. This machine can also continue it, after you run
+`atf start`. The first machine that claims the ticket starts from the WIP commit. After a handover that PRFactory
+requests, this machine does not take the ticket back. It can claim the ticket again only after another machine also
+handed it over.
+
+The handover pushes a WIP branch:
+
+- All untracked files that Git does not ignore are in the branch. This includes build output.
+- Files that Git ignores are not in the branch.
+- If a staged version differs from the file on disk, the history of the branch has both versions.
+- Unfinished local jobs are stopped. They have no handover.
+
+A step can stay because its stopped turn has no saved session. To hand it over, run `atf drain --timeout-seconds 0`
+again, or stop the ticket in PRFactory.
+
+If you interrupt the command, ATF starts no handover step after the step in progress, and the work continues.
+
+The command is tested on Linux only.
+
 ## Job states
 
 | Status | Meaning |
@@ -489,6 +545,18 @@ worktree) is kept as `git_refused` with git's message in its details. The branch
 `atf/job-<id>` is deleted with the worktree; the job row is kept, so a later
 follow-up fails `worktree_missing`.
 
+A worktree with submodules is removed under the same rules, and only when no
+work in a submodule can be lost. A changed, new or ignored file in a submodule
+keeps it (ignored build output does not). A stash also keeps it, and so does a
+commit on `HEAD` or on a local branch that is not on the remote. "On the remote"
+means that a remote-tracking branch in the local git data of the submodule
+contains the commit; ATF does not contact or fetch the remote of a submodule.
+These rules also cover nested submodules and the git data of a submodule that
+is no longer checked out. `--force` overrides changed, new and ignored files in
+a submodule, never its commits or stashes that are only local, and never
+`git_unknown`. ATF keeps a sandboxed worktree with a submodule as `git_unknown`.
+`details` starts with the path of the submodule.
+
 #### Checkouts of finished PRFactory phases
 
 The daily prune (`auto_prune`) and `atf worktrees prune` also remove the
@@ -506,6 +574,11 @@ workspace, or none. It does so only when all of these are true:
   of the remote, or a stored record proves that it was delivered. If such a
   branch moved on, ATF fetches its history into a temporary directory. It adds
   no object and no ref to your repository.
+- No submodule has work that can be lost: no changed or new file, no ignored
+  file beyond build output, no stash, and no commit on `HEAD` or on a local
+  branch that no remote-tracking branch of the submodule contains. This covers
+  nested submodules and the git data of a submodule that is no longer checked
+  out. ATF does not contact or fetch the remote of a submodule.
 
 The downloaded `approved-mockup.html` in the workspace root goes with the
 workspace, when the work item had an approved mockup.
@@ -516,7 +589,8 @@ workspace with a release follows the release cleanup of the connector instead.
 `--dry-run` changes nothing, also when the command must start the daemon.
 
 Each checkout first moves to `.removing-<name>` beside it, and ATF deletes it
-there. A later run continues an interrupted removal. A new or changed file in
+there. Git cannot move a checkout with submodules, so ATF renames the directory
+itself. A later run continues an interrupted removal. A new or changed file in
 that directory stops the removal.
 
 The command prints one JSON line for each workspace. A kept workspace has one
@@ -525,7 +599,7 @@ of these reasons; `details` names the files, commits or jobs:
 | Reason | Meaning |
 | --- | --- |
 | `phase_unknown` | No record connects the directory to a phase. |
-| `released` | The work was released to another machine. |
+| `released` | The work was handed over, for this machine or another one to continue. |
 | `phase_not_finished` | The phase did not complete successfully: it runs, is held, failed or was cancelled. |
 | `finish_time_unknown` | The stored finish time cannot be read. |
 | `finished_less_than_one_day` | The one-day limit did not end; `details` gives the time. |
@@ -533,15 +607,15 @@ of these reasons; `details` names the files, commits or jobs:
 | `job_active` | A job still uses the workspace. |
 | `agent_live` | An interactive agent is live. Use `stop_agent` first. |
 | `external_member_open` | An external member did not leave. |
-| `remove_failed` | An earlier removal failed; `details` gives the error and the path. |
+| `remove_failed` | A removal failed or was interrupted; `details` gives the error and the path. |
 | `not_owned_path` | A path is a link or is outside the workspace root. |
-| `git_unknown` | Git gave no answer for a checkout. |
-| `dirty` | A checkout has changed or new files. |
-| `ignored_files` | A checkout has ignored files that are not build output. |
+| `git_unknown` | Git gave no answer for a checkout or for a submodule, or a sandboxed checkout has a submodule. |
+| `dirty` | A checkout or a submodule has changed or new files. |
+| `ignored_files` | A checkout or a submodule has ignored files that are not build output. |
 | `worktree_locked` | The git worktree is locked. |
-| `not_delivered` | Commits are not on the remote; `details` gives the SHAs. |
+| `not_delivered` | Commits are not on the remote, or a submodule has a stash; `details` gives the SHAs. |
 | `remote_unreadable` | ATF could not read the remote. |
-| `git_refused` | Git refused to move or remove a worktree, for example with submodules. |
+| `git_refused` | Git refused to move or remove a worktree; `details` gives the message of git. |
 | `staged_documents` | Child documents in the staging folder were not uploaded. The checkouts can be gone. |
 | `unknown_files` | The workspace root has files that ATF does not know. |
 | `examination_failed` | The examination of this workspace failed. |

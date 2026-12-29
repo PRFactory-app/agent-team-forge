@@ -312,16 +312,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
             if (intent is null)
             {
                 await Git(member.Path, "merge-base", "--is-ancestor", workspace.StartingSha!, child);
-                // Compute in Git's object database. A conflict never dirties the canonical checkout.
-                var merged = await JobWorktree.GitOutputAsync(workspace.LeadPath, GitTimeout, true, CancellationToken.None,
-                    "merge-tree", "--write-tree", "--name-only", "--no-messages", head, child) ?? "";
-                var lines = merged.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-                if (lines.Length != 1 || !JobWorktree.IsCommitSha(lines[0]))
-                {
-                    throw new WorkspaceConflictException([.. lines.Skip(1)]);
-                }
-                var after = head == child || child == workspace.StartingSha ? head : await Git(workspace.LeadPath, "-c", "user.name=ATF", "-c", "user.email=atf@localhost",
-                    "commit-tree", lines[0], "-p", head, "-p", child, "-m", $"Integrate child {memberOrder}");
+                var after = await MergeCommitAsync(workspace.LeadPath, head, child, child == workspace.StartingSha, $"Integrate child {memberOrder}");
                 intent = new(memberOrder, child, head, after, false);
                 store.SaveIntent(key, intent);
             }
@@ -336,6 +327,107 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
             return intent with { Applied = true };
         }
         finally { gate.Release(); }
+    }
+
+    /// <summary>The commit that merges <paramref name="child"/> into <paramref name="head"/>. It moves no ref.</summary>
+    static async Task<string> MergeCommitAsync(string leadPath, string head, string child, bool unchanged, string message)
+    {
+        // Compute in Git's object database. A conflict never dirties the canonical checkout.
+        var merged = await JobWorktree.GitOutputAsync(leadPath, GitTimeout, true, CancellationToken.None,
+            "merge-tree", "--write-tree", "--name-only", "--no-messages", head, child) ?? "";
+        var lines = merged.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length != 1 || !JobWorktree.IsCommitSha(lines[0]))
+        {
+            throw new WorkspaceConflictException([.. lines.Skip(1)]);
+        }
+        return head == child || unchanged ? head : await Git(leadPath, "-c", "user.name=ATF", "-c", "user.email=atf@localhost",
+            "commit-tree", lines[0], "-p", head, "-p", child, "-m", message);
+    }
+
+    /// <summary>
+    /// Puts all unfinished work of a team on the lead branch: commits each dirty checkout and merges each member head.
+    /// It creates no integration intent, because the ticket can continue after a failed handover.
+    /// </summary>
+    public async Task CollectForHandoverAsync(string key)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var workspace = store.Get(key) ?? throw new InvalidOperationException("Workspace missing.");
+            if (workspace.RepositoryPath is null || workspace.ReadOnly) { throw new InvalidOperationException("Workspace is not writable Git output."); }
+            foreach (var member in workspace.Members)
+            {
+                await CommitAllAsync(member.Path, member.Branch!);
+            }
+            await CommitAllAsync(workspace.LeadPath, workspace.InternalBranch!);
+            foreach (var member in workspace.Members.OrderBy(m => m.Order))
+            {
+                var child = await Git(member.Path, "rev-parse", "HEAD");
+                var head = await Git(workspace.LeadPath, "rev-parse", "HEAD");
+                if (await IsAncestorAsync(workspace.LeadPath, child, head)) { continue; }
+                var after = await MergeCommitAsync(workspace.LeadPath, head, child, false, $"Integrate child {member.Order}");
+                await Git(workspace.LeadPath, "merge", "--ff-only", after);
+            }
+        }
+        finally { gate.Release(); }
+    }
+
+    public static async Task<bool> IsAncestorAsync(string path, string commit, string head) =>
+        await JobWorktree.RunAsync(path, GitTimeout, CancellationToken.None, "merge-base", "--is-ancestor", commit, head) is { ExitCode: 0 };
+
+    /// <summary>The commit of a local branch; null when the branch does not exist. A failed lookup throws.</summary>
+    public static async Task<string?> BranchTipAsync(string path, string branch)
+    {
+        string[] args = ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch];
+        var outcome = await Run(path, args);
+        return outcome.Result switch
+        {
+            { ExitCode: 0 } tip => tip.Output.Trim(),
+            { ExitCode: 1 } => null,
+            _ => throw new InvalidOperationException(GitReason.Describe(args, outcome)),
+        };
+    }
+
+    static async Task CommitAllAsync(string path, string branch)
+    {
+        if (JobWorktree.Branch(path) != branch) { throw new InvalidOperationException($"Workspace branch changed in {path}."); }
+        foreach (var marker in (string[])["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"])
+        {
+            if (await JobWorktree.RunAsync(path, GitTimeout, CancellationToken.None, "rev-parse", "--verify", "--quiet", marker) is { ExitCode: 0 })
+            {
+                throw new InvalidOperationException($"An open merge, cherry-pick or revert remains in {path} ({marker}).");
+            }
+        }
+        var status = await JobWorktree.GitRawAsync(path, GitTimeout, CancellationToken.None,
+            "status", "--porcelain=v1", "-z", "--untracked-files=all") ?? throw new InvalidOperationException($"Git status failed in {path}.");
+        if (status.Length == 0) { return; }
+        // Git reports a nested repository as one untracked folder, and a commit does not contain its files.
+        if (status.Split('\0').FirstOrDefault(e => e.StartsWith("?? ", StringComparison.Ordinal) && e.EndsWith('/')) is { } nested)
+        {
+            throw new InvalidOperationException($"Untracked nested repository {nested[3..]} in {path} cannot be committed.");
+        }
+        var head = await Git(path, "rev-parse", "HEAD");
+        var headTree = await Git(path, "rev-parse", "HEAD^{tree}");
+        // The index can hold a version that the working copy does not have, so it gets its own commit first.
+        var staged = await HandoverGit(path, "write-tree");
+        await HandoverGit(path, "add", "-A");
+        var tree = await HandoverGit(path, "write-tree");
+        var tip = head;
+        if (staged != headTree) { tip = await SaveTree(staged, "chore: save staged work before the machine stops"); }
+        if (tree != (tip == head ? headTree : staged)) { tip = await SaveTree(tree, "chore: save unfinished work before the machine stops"); }
+        if (tip != head) { await Git(path, "update-ref", "HEAD", tip, head); }
+
+        // commit-tree runs no hook and needs no signature.
+        Task<string> SaveTree(string content, string message) => HandoverGit(path, "-c", "user.name=ATF",
+            "-c", "user.email=atf@localhost", "commit-tree", content, "-p", tip, "-m", message);
+    }
+
+    // The reason reaches the operator, so a failure keeps the text of Git, such as a left index.lock.
+    static async Task<string> HandoverGit(string path, params string[] args)
+    {
+        var outcome = await Run(path, args);
+        return outcome.Result is { ExitCode: 0 } result ? result.Output.Trim()
+            : throw new InvalidOperationException(GitReason.Describe(args, outcome));
     }
 
     static async Task Clean(string path, string? artefactFolder)

@@ -1,3 +1,4 @@
+using AgentTeamForge.Host.Features.Drain;
 using AgentTeamForge.Host.Features.FakeBackend;
 using AgentTeamForge.Host.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
@@ -46,9 +47,13 @@ try
             options["check"] = "true";
             return SetupCommand.Run(options);
         case "start":
+            // Here and not in StartAsync: a client that starts the daemon leaves the intake off.
+            PRFactoryConnection.TurnIntakeOn(StateDirectory.Open(SetupCommand.ResolveStateDir(options)));
             return await SetupCommand.StartAsync(options);
         case "stop":
             return SetupCommand.Stop(options);
+        case "drain":
+            return await DrainCommand.RunAsync(options);
         case "uninstall":
             return InstallCommand.Uninstall(options);
         case "worktrees" when args.Length > 1 && args[1] == "prune":
@@ -59,6 +64,8 @@ try
             return await PRFactoryLogin.RunAsync(StateDirectory.Open(SetupCommand.ResolveStateDir(options)), options, Console.Out, Console.Error);
         case "prfactory" when args.Length > 1:
             return PRFactoryConnection.Run(StateDirectory.Open(SetupCommand.ResolveStateDir(options)), args[1], options, args, Console.In);
+        case "daemon" when options.TryGetValue("state-dir", out var inspectDir) && options.ContainsKey("inspect-work"):
+            return await DaemonCommand.InspectWorkAsync(StateDirectory.Open(inspectDir));
         case "daemon" when options.TryGetValue("state-dir", out var daemonDir):
             return await DaemonCommand.RunAsync(StateDirectory.Open(daemonDir), options.GetValueOrDefault("test-crash-at"), options.GetValueOrDefault("test-fail-at"));
         case "mcp" when options.TryGetValue("state-dir", out var mcpDir):

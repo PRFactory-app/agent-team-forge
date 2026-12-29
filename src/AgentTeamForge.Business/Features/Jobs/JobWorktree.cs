@@ -348,11 +348,31 @@ public static partial class JobWorktree
     internal static Task<GitOutcome> RunCoreAsync(string cwd, TimeSpan timeout, CancellationToken cancellationToken, params string[] args) =>
         RunCoreAsync(cwd, timeout, null, MaxGitOutputBytes, cancellationToken, args);
 
+    static readonly AsyncLocal<CancellationToken> FlowStop = new();
+
+    /// <summary>
+    /// Stops each git command of the current flow when the token is cancelled, also a command whose caller passes no
+    /// token. A drain uses it for a push or a merge that does not end.
+    /// </summary>
+    public static IDisposable StopGitWith(CancellationToken token)
+    {
+        var previous = FlowStop.Value;
+        FlowStop.Value = token;
+        return new RestoreStop(previous);
+    }
+
+    sealed class RestoreStop(CancellationToken previous) : IDisposable
+    {
+        public void Dispose() => FlowStop.Value = previous;
+    }
+
     /// <summary>With extra environment variables, such as a temporary index, and a different output cap.</summary>
     internal static async Task<GitOutcome> RunCoreAsync(string cwd, TimeSpan timeout, IReadOnlyDictionary<string, string>? environment,
         int outputCap, CancellationToken cancellationToken, params string[] args)
     {
         var started = false;
+        using var flow = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, FlowStop.Value);
+        cancellationToken = flow.Token;
         try
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

@@ -25,7 +25,8 @@ public sealed partial class PRFactoryWorkItems(
     Func<JobRecord, TokenUsage?>? sessionUsage = null, Func<string, string?>? sandboxDowngrade = null,
     Func<string, JobResult>? cancelAndClose = null, TimeProvider? clock = null,
     Func<string, JobResult>? interruptJob = null, Func<JobRecord, string?>? interruptBlock = null, DurabilityCheckpoints? checkpoints = null,
-    Func<SubmitJobRequest, bool>? hasAccepted = null)
+    Func<SubmitJobRequest, bool>? hasAccepted = null, Func<bool>? intakeOff = null,
+    Func<string, bool>? isSessionFenced = null)
 {
     readonly TimeProvider clock = clock ?? TimeProvider.System;
 
@@ -81,7 +82,7 @@ public sealed partial class PRFactoryWorkItems(
                 }, ct);
             }
         }
-        if (!intake || authority?.IntakeBlocked == true)
+        if (!intake || authority?.IntakeBlocked == true || intakeOff?.Invoke() == true)
         {
             return;
         }
@@ -117,6 +118,7 @@ public sealed partial class PRFactoryWorkItems(
             {
                 // Worker-native: no team, account or admission slot. A lost completion is retried after lease expiry and is idempotent.
                 if (item.Id == Guid.Empty || pullRequests is null) { continue; }
+                if (intakeOff?.Invoke() == true) { break; }
                 var (claimedPr, prConflict, prRefused) = await client.ClaimAsync(item.Id, machineId, ct);
                 if (prRefused)
                 {
@@ -148,6 +150,7 @@ public sealed partial class PRFactoryWorkItems(
                 log?.Invoke($"PRFactory work item {item.Id:D} not claimed: {blocked} default account is blocked by a usage limit");
                 continue;
             }
+            if (intakeOff?.Invoke() == true) { break; }
             var reservation = accounts?.ReserveClaim(server, maxAcceptedTeams, DateTimeOffset.UtcNow);
             if (accounts is not null && reservation is null)
             {
@@ -203,17 +206,25 @@ public sealed partial class PRFactoryWorkItems(
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> LimitPaused = new();
 
-    // A higher attempt of a failed or cancelled item gets a fresh team and session; any other known team blocks the claim.
+    // A higher attempt of a failed or cancelled item gets a fresh team and session. So does an item that this machine handed
+    // over with a drain, and one that comes back after another machine handed it over. Any other known team blocks the claim;
+    // that includes the offer that directly follows a handover PRFactory requested, which must move the item away.
     bool ReleaseForRetry(PRFactoryTeamRecord known, PRFactoryWorkItem offered)
     {
-        if (known.State != "failed") { return false; }
+        var handedOver = known.State == "completed" && handovers?.Release(WorkspaceKey(offered.Id)) is { ReleaseId: var released }
+            && (released.EndsWith(":" + DrainTag, StringComparison.Ordinal)
+                || offered.HandoverReleaseId is { Length: > 0 } latest && latest != released);
+        if (!handedOver && known.State != "failed") { return false; }
         var previous = JsonSerializer.Deserialize(known.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem);
-        if (previous is null || offered.AttemptCount <= previous.AttemptCount || !teams.ReleaseFailed(server, offered.Id))
+        if (!handedOver && (previous is null || offered.AttemptCount <= previous.AttemptCount)
+            || !teams.ReleaseEnded(server, offered.Id))
         {
             return false;
         }
         lastQuestion.TryRemove(QuestionKey(offered.Id), out _);
-        log?.Invoke($"PRFactory work item {offered.Id:D} attempt {offered.AttemptCount} offered after failed attempt {previous.AttemptCount}; previous team released");
+        log?.Invoke(handedOver
+            ? $"PRFactory work item {offered.Id:D} offered again after a handover; previous team released"
+            : $"PRFactory work item {offered.Id:D} attempt {offered.AttemptCount} offered after failed attempt {previous!.AttemptCount}; previous team released");
         return true;
     }
 
@@ -879,6 +890,8 @@ public sealed partial class PRFactoryWorkItems(
         allJobs = [.. teams.ManagedMembers(server, item.Id).GroupBy(m => m.Member)
             .Select(g => getJob(g.Last().JobId)!)];
         lead = allJobs.First(j => j.JobId == teams.ManagedMembers(server, item.Id).Last(m => m.Member == "lead").JobId);
+        // First, so that no rule below reports a failure for a turn that a drain stopped.
+        if (await ContinueDrainedTurnsAsync(item, ct)) { return; }
         // Conflict work is never parked or revived: a broken turn ends the item.
         if (conflict is not null && await EndBrokenConflictWorkAsync(team, item, lead, repo?.Directory, ct))
         {
@@ -1440,34 +1453,9 @@ public sealed partial class PRFactoryWorkItems(
             {
                 throw new InvalidOperationException("Uncommitted work remains; handover held.");
             }
-            Task Preserve(string[] documents) => UploadDocumentsAsync(item, workspace.LeadPath, documents, ct);
-            await Preserve(leadDocuments);
-            var publisher = new WipPublisher(handovers, async (id, effect, token) =>
-            {
-                await Guard(id, effect, token);
-                return true;
-            });
-            var branch = WipPublisher.BranchName(Environment.MachineName,
-                item.TicketKey ?? throw new InvalidOperationException("WIP ticket key missing."));
-            await publisher.PublishAsync(item.Id, workspace, branch, async (wipBranch, head) =>
-            {
-                var count = await TeamWorkspace.Git(workspace.LeadPath, "rev-list", "--count", workspace.BaseSha + ".." + head);
-                var report = new PRFactoryWipReport(lease, machine, atfJob, repository, workspace.BaseSha!,
-                    wipBranch, head, int.Parse(count, System.Globalization.CultureInfo.InvariantCulture),
-                    true, null, $"{item.Id:D}:{head}:{request.RequestId}");
-                string? receipt = null;
-                await Guard(item.Id, async () => receipt = await client.ReportWipAsync(item.Id, report, ct), ct);
-                return receipt!;
-            }, allowRewrite: handovers.Refresh(workspace.Key)?.Action == "Rebased", forceReport: true, ct: ct);
-
-            var coordinator = new PRFactoryHandover(client, handovers, async (id, effect, token) =>
-            {
-                await Guard(id, effect, token);
-                return true;
-            });
-            await coordinator.ReleaseAsync(item, workspace, machine, atfJob, request.Reason, Quiescent, ct, Preserve);
-            await Observe(item.Id, "revoked", "handover_released", ct);
-            FinishTeam(item.Id, "completed");
+            await UploadDocumentsAsync(item, workspace.LeadPath, leadDocuments, ct);
+            var coordinator = await PublishAndReleaseAsync(item, workspace, lease, repository, machine, atfJob,
+                request.RequestId, request.Reason, Quiescent, ct);
             heldReasons.TryRemove((server, item.Id), out _);
             try
             {
@@ -1490,6 +1478,43 @@ public sealed partial class PRFactoryWorkItems(
             await HeldOnceAsync(item, request.RequestId, ex.Message, ct, (ex as PRFactoryReleaseRefusedException)?.Refusal);
         }
         return true;
+    }
+
+    /// <summary>Publishes the WIP branch, releases the ticket to the server and finishes the local team.</summary>
+    async Task<PRFactoryHandover> PublishAndReleaseAsync(PRFactoryWorkItem item, WorkspaceSnapshot workspace, Guid lease,
+        Guid repository, Guid machine, string atfJob, string publication, string reason, Func<bool> quiescent, CancellationToken ct,
+        Action? beforeRelease = null)
+    {
+        var publisher = new WipPublisher(handovers!, async (id, effect, token) =>
+        {
+            await Guard(id, effect, token);
+            return true;
+        });
+        var branch = WipPublisher.BranchName(Environment.MachineName,
+            item.TicketKey ?? throw new InvalidOperationException("WIP ticket key missing."));
+        await publisher.PublishAsync(item.Id, workspace, branch, async (wipBranch, head) =>
+        {
+            var count = await TeamWorkspace.Git(workspace.LeadPath, "rev-list", "--count", workspace.BaseSha + ".." + head);
+            var report = new PRFactoryWipReport(lease, machine, atfJob, repository, workspace.BaseSha!,
+                wipBranch, head, int.Parse(count, System.Globalization.CultureInfo.InvariantCulture),
+                true, null, $"{item.Id:D}:{head}:{publication}");
+            string? receipt = null;
+            await Guard(item.Id, async () => receipt = await client.ReportWipAsync(item.Id, report, ct), ct);
+            return receipt!;
+        }, allowRewrite: handovers!.Refresh(workspace.Key)?.Action == "Rebased", forceReport: true, ct: ct);
+
+        beforeRelease?.Invoke();
+        var coordinator = new PRFactoryHandover(client, handovers!, async (id, effect, token) =>
+        {
+            await Guard(id, effect, token);
+            return true;
+        });
+        await coordinator.ReleaseAsync(item, workspace, machine, atfJob, reason, quiescent, ct,
+            documents => UploadDocumentsAsync(item, workspace.LeadPath, documents, ct),
+            publication == DrainTag ? ":" + DrainTag : "");
+        await Observe(item.Id, "revoked", "handover_released", ct);
+        FinishTeam(item.Id, "completed");
+        return coordinator;
     }
 
     /// <summary>Upload ticket documents that are not committed, so the receiving machine and the server have them before release.</summary>

@@ -15,8 +15,9 @@ public static class PRFactoryHeartbeat
         Action<string>? log = null,
         Func<PRFactoryClient, PRFactorySettings, Guid, bool, CancellationToken, Task>? onConnected = null,
         Func<CancellationToken, Task>? onTokenRejected = null, Func<bool>? activeWork = null,
-        Func<CancellationToken, Task>? onUnavailable = null)
+        Func<CancellationToken, Task>? onUnavailable = null, string? machineName = null)
     {
+        machineName ??= Environment.MachineName;
         // Every connector step runs in this flow or in one started from it.
         HelperConsole.HideInCurrentFlow();
         delay ??= Task.Delay;
@@ -35,6 +36,12 @@ public static class PRFactoryHeartbeat
             {
                 try
                 {
+                    // Before the settings are checked: an upgraded installation saves its old fingerprint even when
+                    // its settings or token no longer work.
+                    if (machineId is null && PRFactoryConnection.HasSettings(state))
+                    {
+                        PRFactoryMachineIdentity.Ensure(state, machineName);
+                    }
                     var settings = PRFactoryConnection.LoadSettings(state);
                     if (settings is null)
                     {
@@ -94,7 +101,8 @@ public static class PRFactoryHeartbeat
                     }
                     if (machineId is null)
                     {
-                        var registration = await client!.RegisterMachineAsync(ct);
+                        var registration = await client!.RegisterMachineAsync(machineName,
+                            PRFactoryMachineIdentity.Ensure(state, machineName), ct);
                         machineId = registration.MachineId;
                         interval = TimeSpan.FromSeconds(Math.Clamp(registration.HeartbeatIntervalSeconds, 1, 3600));
                         log($"PRFactory machine registered: {machineId}");
@@ -163,7 +171,7 @@ public static class PRFactoryHeartbeat
                     }
                     failures = Math.Min(failures + 1, 6);
                     var wait = TimeSpan.FromSeconds(Math.Min(60, 1 << (failures - 1)));
-                    log($"PRFactory heartbeat failed ({ex.GetType().Name}{(ex is HttpRequestException or StorageException ? ": " + ex.Message : "")}); retry in {wait.TotalSeconds}s");
+                    log($"PRFactory heartbeat failed ({ex.GetType().Name}{(ex is HttpRequestException or StorageException or StateDirectoryException ? ": " + ex.Message : "")}); retry in {wait.TotalSeconds}s");
                     try { await delay(wait, ct); }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
                 }

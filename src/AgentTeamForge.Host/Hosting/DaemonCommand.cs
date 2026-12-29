@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 using AgentTeamForge.Business;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Agents.Terminals;
@@ -13,6 +14,7 @@ using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Features.External;
 using AgentTeamForge.DAL.Features.Wake;
 using AgentTeamForge.DAL.Sqlite;
+using AgentTeamForge.Host.Features.Drain;
 using AgentTeamForge.Host.Features.FakeBackend;
 using AgentTeamForge.Host.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
@@ -107,24 +109,7 @@ public static class DaemonCommand
             }
         });
 
-        JobDatabase database;
-        try
-        {
-            // Verify before the backup: a damaged database must neither serve jobs nor rotate out a good backup.
-            JobDatabase.Verify(state.Database, limits.BusyTimeout);
-            StartupBackup.Run(state, limits.BusyTimeout, Log);
-            database = JobDatabase.Open(state.Database, limits.BusyTimeout);
-        }
-        catch (StorageException ex) when (ex.Failure == StorageFailure.Corrupt)
-        {
-            LogCorruptDatabase(state, ex.Message);
-            return 70;
-        }
-        catch (StorageException ex)
-        {
-            Log($"error: storage_{ex.Failure}: {ex.Message}");
-            return 70;
-        }
+        if (OpenDatabase(state, limits.BusyTimeout) is not { } database) { return 70; }
 
         var store = new JobStore(database, checkpoints);
         var jobLogs = new JobLogs(state.Path, Log, launchMode is "herdr" or "wt");
@@ -352,8 +337,12 @@ public static class DaemonCommand
         // One long-lived authority per connected server; ticks construct the adapter afresh.
         PRFactoryAuthority? authority = null;
         var accounts = new AccountAdmission(new AccountWindowStore(database));
+        MachineDrain? drain = null;
+        using var drainOwner = new Disposer(() => drain?.Dispose());
         dispatcher.LaunchGate = jobId =>
         {
+            // A handover starts no turn of any job.
+            if (drain?.Active == true) { return false; }
             if (store.GetJob(jobId) is not { } job || job.Principal != connectorPrincipal.Principal) { return true; }
             // An exhausted account blocks only its own backend's connector turns; others keep claiming.
             if (!accounts.CanStart(job.Backend, PRFactoryWorkItems.DefaultAccount, DateTimeOffset.UtcNow)) { return false; }
@@ -370,37 +359,63 @@ public static class DaemonCommand
         var connectorFollowUp = new FollowUpJob(store, connectorPrincipal, connectorAccept, dispatcher.InterruptRunning,
             reconcileIdleInteractive: dispatcher.ReconcileIdleInteractive);
         var connectorInteraction = new PRFactoryInteraction(humanWaits, connectorTeams, store, connectorFollowUp.Execute, externalTeam);
-        var prfactory = PRFactoryHeartbeat.RunAsync(state, lifetime.Token, log: Log,
-            onConnected: async (client, settings, machineId, intake, ct) =>
+        PRFactoryAuthority AuthorityFor(string url)
+        {
+            lock (connectorPrincipal)
             {
-                if (authority?.Server != settings.Url)
+                if (authority?.Server != url)
                 {
                     authority?.Dispose();
-                    authority = new PRFactoryAuthority(settings.Url, authorityRows, connectorTeams,
+                    authority = new PRFactoryAuthority(url, authorityRows, connectorTeams,
                         connectorStopAgent.CancelAndClose, externalTeam.RevokeMember, dispatcher.ExecutionStopped);
                 }
-                await new PRFactoryWorkItems(settings.Url, settings.Repositories, connectorTeams, client,
-                    connectorAccept.Execute, store.GetJob, dispatcher.Signal,
-                    cwd => connectorSessions.Start(cwd, "prfactory:" + settings.Url).SessionId, Log, externalTeam,
-                    connectorStop.Execute,
-                    connectorFollowUp.Execute, jobLogs, authority, connectorWorkspaces, workspaceRoot, accounts,
-                        publications: connectorPublications, interaction: connectorInteraction, humanWaits: humanWaits,
-                        allowRepoLess: settings.TenantWideToken && settings.RepoLess,
-                        handovers: connectorHandovers, repositorySets: connectorRepositorySets,
-                        reconcileIdleInteractive: dispatcher.ReconcileIdleInteractive,
-                        onLimit: limit => PRFactoryConnection.PublishLimit(state, limit),
-                        hasAccepted: connectorAccept.HasAccepted,
-                        sessionUsage: job => job.SessionId is null ? null : AgentTeamForge.Business.Features.Usage.SessionTokenUsage.ReadFinal(job.Backend, job.SessionId, null, job.Cwd),
-                        sandboxDowngrade: backend => connectorAccept.SandboxDowngrade(backend, null),
-                        cancelAndClose: connectorStopAgent.CancelAndClose,
-                        interruptJob: id => connectorStop.Execute(id, interrupt: true), interruptBlock: dispatcher.InterruptBlock,
-                        pullRequests: new PRFactoryPullRequests(settings.Url, settings.Repositories, settings.GitHubUser, client,
-                            connectorPublications, Log)).TickAsync(machineId, ct, intake);
+                return authority;
+            }
+        }
+        PRFactoryWorkItems AdapterFor(PRFactoryClient client, PRFactorySettings settings) =>
+            new(settings.Url, settings.Repositories, connectorTeams, client,
+                connectorAccept.Execute, store.GetJob, dispatcher.Signal,
+                cwd => connectorSessions.Start(cwd, "prfactory:" + settings.Url).SessionId, Log, externalTeam,
+                connectorStop.Execute,
+                connectorFollowUp.Execute, jobLogs, AuthorityFor(settings.Url), connectorWorkspaces, workspaceRoot, accounts,
+                publications: connectorPublications, interaction: connectorInteraction, humanWaits: humanWaits,
+                allowRepoLess: settings.TenantWideToken && settings.RepoLess,
+                handovers: connectorHandovers, repositorySets: connectorRepositorySets,
+                reconcileIdleInteractive: dispatcher.ReconcileIdleInteractive,
+                onLimit: limit => PRFactoryConnection.PublishLimit(state, limit),
+                hasAccepted: connectorAccept.HasAccepted,
+                sessionUsage: job => job.SessionId is null ? null : AgentTeamForge.Business.Features.Usage.SessionTokenUsage.ReadFinal(job.Backend, job.SessionId, null, job.Cwd),
+                sandboxDowngrade: backend => connectorAccept.SandboxDowngrade(backend, null),
+                cancelAndClose: connectorStopAgent.CancelAndClose,
+                interruptJob: id => connectorStop.Execute(id, interrupt: true), interruptBlock: dispatcher.InterruptBlock,
+                pullRequests: new PRFactoryPullRequests(settings.Url, settings.Repositories, settings.GitHubUser, client,
+                    connectorPublications, Log),
+                intakeOff: () => PRFactoryConnection.IntakeIsOff(state), isSessionFenced: store.IsSessionFenced);
+        // The handover of a drain uses its own HTTP client, and the same authority as the ticks.
+        DrainConnection? ConnectForDrain()
+        {
+            if (PRFactoryConnection.LoadSettings(state) is not { } settings
+                || PRFactoryConnection.ReadToken(state, settings.Url) is not { } token) { return null; }
+            var http = PRFactoryClient.CreateHttpClient(settings.Url, token,
+                settings.CaFile is null ? null : PRFactoryTrust.CreateHandler(settings.CaFile));
+            return new DrainConnection(settings.Url, () => AdapterFor(new PRFactoryClient(http), settings), http);
+        }
+        drain = new MachineDrain(new MachineWork(database), connectorTeams, humanWaits, store.GetJob,
+            () => PRFactoryConnection.IntakeIsOff(state), dispatcher.PauseClaims, dispatcher.Signal,
+            job => (job.Principal == connectorPrincipal.Principal ? connectorStopAgent : stopAgent).CancelAndClose(job.JobId),
+            dispatcher.ExecutionStopped, ConnectForDrain, () => PRFactoryConnection.LoadSettings(state)?.Url,
+            id => authority?.MayLaunch(id) == true, Log);
+        endpoint.Drain = drain.Handle;
+        var prfactory = PRFactoryHeartbeat.RunAsync(state, lifetime.Token, log: Log,
+            onConnected: (client, settings, machineId, intake, ct) => drain.TickAsync(async (claim, token) =>
+            {
+                await AdapterFor(client, settings).TickAsync(machineId, token, claim);
                 PRFactoryConnection.PublishJoinTickets(state, connectorTeams, settings.Url, client.Bearer);
-            },
+            }, intake, ct),
             onTokenRejected: ct => authority?.TransportFailureAsync(Guid.Empty, System.Net.HttpStatusCode.Unauthorized, ct) ?? Task.CompletedTask,
             activeWork: () => authority is { } current && connectorTeams.Pending(current.Server).Count > 0,
-            onUnavailable: ct => authority?.SuspendAsync(ct) ?? Task.CompletedTask);
+            // A failed heartbeat must not clear the confirmations that a handover uses.
+            onUnavailable: ct => drain.Active ? Task.CompletedTask : authority?.SuspendAsync(ct) ?? Task.CompletedTask);
         var firstStopped = await Task.WhenAny(serving, dispatching);
 
         // Stop admission before tearing down either service. A serving fault
@@ -436,7 +451,8 @@ public static class DaemonCommand
         await workspacePrune.StopAsync();
         await restoreSweep;
         await prfactory;
-        authority?.Dispose(); // Only after connector ticks have stopped.
+        await drain.StopAsync();
+        authority?.Dispose(); // Only after connector ticks and a handover have stopped.
         if (webConsole is not null)
         {
             await webConsole.StopAsync();
@@ -477,6 +493,60 @@ public static class DaemonCommand
         var exitCode = halted ? 70 : 0;
         Log($"stopped reason={(halted ? dispatcher.HaltReason ?? "service_fault" : "requested_shutdown")} code={exitCode}");
         return exitCode;
+    }
+
+    // Verify before the backup: a damaged database must neither serve jobs nor rotate out a good backup. Null = logged.
+    static JobDatabase? OpenDatabase(StateDirectory state, TimeSpan busyTimeout)
+    {
+        try
+        {
+            JobDatabase.Verify(state.Database, busyTimeout);
+            StartupBackup.Run(state, busyTimeout, Log);
+            return JobDatabase.Open(state.Database, busyTimeout);
+        }
+        catch (StorageException ex) when (ex.Failure == StorageFailure.Corrupt)
+        {
+            LogCorruptDatabase(state, ex.Message);
+        }
+        catch (StorageException ex)
+        {
+            Log($"error: storage_{ex.Failure}: {ex.Message}");
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// One-shot mode for <c>atf drain</c>: prints the stored work and exits. It runs no recovery, serves no socket, starts no
+    /// job and takes no work.
+    /// </summary>
+    public static async Task<int> InspectWorkAsync(StateDirectory state)
+    {
+        var daemonLock = DaemonLock.TryAcquire(state.LockFile);
+        for (var attempt = 0; daemonLock is null && attempt < 20; attempt++)
+        {
+            await Task.Delay(25);
+            daemonLock = DaemonLock.TryAcquire(state.LockFile);
+        }
+        using var ownedLock = daemonLock;
+        if (daemonLock is null) { return 75; }
+        daemonLock.WriteOwnerPid();
+        IReadOnlyList<DrainWork> found = [];
+        if (File.Exists(state.Database))
+        {
+            var limits = ProfileFile.Load(state).Limits;
+            if (OpenDatabase(state, limits.BusyTimeout) is not { } database) { return 70; }
+            var jobs = new JobStore(database, new DurabilityCheckpoints(_ => { }));
+            var connected = PRFactoryConnection.LoadSettings(state)?.Url;
+            found = [.. MachineDrain.Snapshot(new MachineWork(database), new PRFactoryTeamStore(database), new HumanWaitStore(database),
+                jobs.GetJob, connected, null).Select(e => e.Work)];
+        }
+        Console.Out.WriteLine(JsonSerializer.Serialize(new DrainState(DrainState.Waiting, null, true, found), IpcJson.Default.DrainState));
+        return 0;
+    }
+
+    sealed class Disposer(Action dispose) : IDisposable
+    {
+        public void Dispose() => dispose();
     }
 
     static readonly string[] CatalogBackends = ["codex", "pi", "cursor"];

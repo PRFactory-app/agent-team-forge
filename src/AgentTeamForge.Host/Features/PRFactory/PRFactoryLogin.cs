@@ -48,6 +48,9 @@ public static class PRFactoryLogin
             return 1;
         }
 
+        // Before the first request: without a usable identity, no code or token is asked for.
+        PRFactoryMachineIdentity.Ensure(state);
+
         using var http = new HttpClient(handler ?? (caFile is null ? new SocketsHttpHandler() : PRFactoryTrust.CreateHandler(caFile)), disposeHandler: true)
         {
             BaseAddress = new Uri(url + "/"),

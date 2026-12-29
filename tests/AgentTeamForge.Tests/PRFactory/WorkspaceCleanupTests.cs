@@ -732,14 +732,12 @@ public sealed class WorkspaceCleanupTests
     // T16
     [Theory]
     [InlineData("locked")]
-    [InlineData("submodule")]
     [InlineData("file")]
     public async Task A_failed_removal_is_shown_as_kept_with_its_reason(string failure)
     {
         if (failure == "file" && (OperatingSystem.IsWindows() || Environment.UserName == "root")) { return; }
         using var f = await Phase.Finish();
         if (failure == "locked") { Git(f.H.Repo, "worktree", "lock", f.Lead); }
-        if (failure == "submodule") { AddSubmodule(f); }
         var held = failure == "file" ? Directory.CreateDirectory(Path.Combine(f.Child, "bin")).FullName : null;
         if (held is not null)
         {
@@ -758,11 +756,6 @@ public sealed class WorkspaceCleanupTests
                 case "locked":
                     Kept(result, PhaseWorkspaceReasons.WorktreeLocked);
                     f.Unchanged(before);
-                    break;
-                case "submodule":
-                    Kept(result, PhaseWorkspaceReasons.GitRefused);
-                    Assert.Contains("submodule", string.Join('\n', result.Details!));
-                    Assert.True(Directory.Exists(f.Lead));
                     break;
                 default:
                     Kept(result, PhaseWorkspaceReasons.RemoveFailed);
@@ -789,12 +782,262 @@ public sealed class WorkspaceCleanupTests
         }
     }
 
-    /// <summary>A clean, delivered submodule in the lead: git refuses to move or remove such a checkout.</summary>
-    static void AddSubmodule(Phase f)
+    const string Module = "libs/module";
+
+    static readonly string[] Identity = ["-c", "user.name=Test", "-c", "user.email=test@localhost"];
+
+    /// <summary>A new submodule remote with one commit; it ignores build output and .env.</summary>
+    static string ModuleRemote(string remotes, string name, string? child)
     {
-        Git(f.Lead, "-c", "protocol.file.allow=always", "submodule", "add", f.H.Remote, "module");
-        Git(f.Lead, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-m", "submodule");
+        var remote = Path.Combine(remotes, name + ".git");
+        var seed = Path.Combine(remotes, name + "-seed");
+        Git(remotes, "init", "--bare", "-b", "main", remote);
+        Git(remotes, "init", "-b", "main", seed);
+        File.WriteAllText(Path.Combine(seed, ".gitignore"), "bin/\nobj/\n.env\n");
+        Git(seed, "add", ".gitignore");
+        if (child is not null) { Git(seed, "-c", "protocol.file.allow=always", "submodule", "add", child, "inner"); }
+        Git(seed, [.. Identity, "commit", "-m", name]);
+        Git(seed, "push", remote, "main");
+        return remote;
+    }
+
+    /// <summary>Commits an initialized submodule without local work in a checkout and returns its directory.</summary>
+    internal static string AddSubmodule(string checkout, string remotes, bool nested = false, string? name = null)
+    {
+        var remote = ModuleRemote(remotes, "module", nested ? ModuleRemote(remotes, "inner", null) : null);
+        Git(checkout, ["-c", "protocol.file.allow=always", "submodule", "add", .. name is null ? Array.Empty<string>() : ["--name", name], remote, Module]);
+        Git(checkout, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive");
+        Git(checkout, [.. Identity, "commit", "-m", "submodule"]);
+        return Path.Combine(checkout, "libs", "module");
+    }
+
+    /// <summary>One kind of local work, or damage, in a submodule.</summary>
+    internal static void Work(string module, string kind)
+    {
+        void CommitFile() { Write(module, "local.txt", "x"); Git(module, "add", "local.txt"); Git(module, [.. Identity, "commit", "-m", "local"]); }
+        switch (kind)
+        {
+            case "changed": File.AppendAllText(Path.Combine(module, ".gitignore"), "more\n"); break;
+            case "new": Write(module, "new.txt", "x"); break;
+            case "ignored": Write(module, ".env", "SECRET"); break;
+            case "commit": CommitFile(); break;
+            case "stash":
+                File.AppendAllText(Path.Combine(module, ".gitignore"), "more\n");
+                Git(module, [.. Identity, "stash"]);
+                break;
+            case "branch":
+                var start = Git(module, "rev-parse", "HEAD");
+                Git(module, "switch", "-c", "side");
+                CommitFile();
+                Git(module, "switch", "--detach", start);
+                break;
+            default: File.WriteAllText(Path.Combine(module, ".git"), "broken"); break;
+        }
+    }
+
+    /// <summary>A clean, delivered submodule in the lead.</summary>
+    static string AddSubmodule(Phase f, bool nested = false, string? name = null)
+    {
+        var remotes = Directory.CreateDirectory(Path.Combine(f.H.WorkspaceRoot + "-modules", Guid.NewGuid().ToString("N"))).FullName;
+        var module = AddSubmodule(f.Lead, remotes, nested, name);
         Git(f.Lead, "push", "-f", "origin", "HEAD:refs/heads/" + f.Workspace.PublishBranch);
+        return module;
+    }
+
+    [Fact]
+    public async Task A_checkout_with_a_clean_submodule_is_removed()
+    {
+        using var f = await Phase.Finish();
+        AddSubmodule(f);
+        var lead = f.Lead;
+
+        Removed(f, await f.One());
+
+        Assert.DoesNotContain(lead, Git(f.H.Repo, "worktree", "list"));
+        Assert.Null(f.Rows.Removal(f.Key));
+    }
+
+    [Theory]
+    [InlineData("changed", "dirty")]
+    [InlineData("new", "dirty")]
+    [InlineData("commit", "not_delivered")]
+    [InlineData("stash", "not_delivered")]
+    [InlineData("branch", "not_delivered")]
+    [InlineData("ignored", "ignored_files")]
+    [InlineData("broken", "git_unknown")]
+    public async Task Local_work_in_a_submodule_keeps_the_checkout_and_names_it(string work, string reason)
+    {
+        using var f = await Phase.Finish();
+        Work(AddSubmodule(f), work);
+        var before = f.Snapshot();
+
+        foreach (var dryRun in new[] { true, false })
+        {
+            var result = await f.One(dryRun);
+            Kept(result, reason);
+            Assert.All(result.Details!, line => Assert.StartsWith(Module + ": ", line));
+        }
+        f.Unchanged(before);
+    }
+
+    [Theory]
+    [InlineData("nested")]
+    [InlineData("absent")]
+    [InlineData("absent-named")]
+    public async Task Work_in_a_nested_or_absent_submodule_keeps_the_checkout(string place)
+    {
+        using var f = await Phase.Finish();
+        // A submodule name can be different from its path. The result must give the path.
+        var module = AddSubmodule(f, nested: place == "nested", name: place == "absent-named" ? "engine" : null);
+        if (place == "nested") { Work(Path.Combine(module, "inner"), "new"); }
+        else
+        {
+            var start = Git(module, "rev-parse", "HEAD");
+            Work(module, "branch");
+            Git(f.Lead, "submodule", "deinit", "-f", Module);
+            Assert.False(File.Exists(Path.Combine(module, ".git")));
+        }
+
+        foreach (var dryRun in new[] { true, false })
+        {
+            var result = await f.One(dryRun);
+            Kept(result, place == "nested" ? PhaseWorkspaceReasons.Dirty : PhaseWorkspaceReasons.NotDelivered);
+            Assert.NotEmpty(result.Details!);
+            Assert.All(result.Details!, line => Assert.StartsWith(place == "nested" ? Module + "/inner: " : Module + ": commit ", line));
+        }
+        Assert.True(Directory.Exists(f.Lead));
+        Assert.True(Directory.Exists(f.Child));
+    }
+
+    [Fact]
+    public async Task Build_output_in_a_submodule_does_not_stop_the_removal()
+    {
+        using var f = await Phase.Finish();
+        var module = AddSubmodule(f);
+        Write(module, "bin/out.dll", "x");
+        Write(module, "obj/out.dll", "x");
+
+        Removed(f, await f.One());
+    }
+
+    [Fact]
+    public async Task Local_work_in_one_submodule_keeps_all_checkouts()
+    {
+        using var f = await Phase.Finish();
+        // Git status does not show a stash, so only the submodule check stops the removal of the child.
+        Work(AddSubmodule(f), "stash");
+        var before = f.Snapshot();
+
+        Kept(await f.One(), PhaseWorkspaceReasons.NotDelivered);
+
+        f.Unchanged(before);
+    }
+
+    static void OldRefusal(Phase f)
+    {
+        f.Rows.BeginRemoval(f.Key, f.H.Repo, DateTimeOffset.UtcNow);
+        f.Rows.FailRemoval(f.Key, "fatal: working trees containing submodules cannot be moved or removed");
+    }
+
+    [Fact]
+    public async Task A_checkout_that_an_earlier_version_refused_is_removed()
+    {
+        using var f = await Phase.Finish();
+        AddSubmodule(f);
+        OldRefusal(f);
+
+        Assert.Equal("would_remove", (await f.One(dryRun: true)).Outcome);
+        Removed(f, await f.One());
+        Assert.Null(f.Rows.Removal(f.Key));
+    }
+
+    /// <summary>The state that a daemon leaves when it stops after it renamed the lead checkout.</summary>
+    static string InterruptRenamed(Phase f, bool recorded)
+    {
+        var removing = Path.Combine(f.Root, ".removing-lead");
+        Directory.Move(f.Lead, removing);
+        f.Rows.BeginRemoval(f.Key, f.H.Repo, DateTimeOffset.UtcNow);
+        if (recorded) { f.Rows.BeginDelete(f.Key, removing, PhaseWorkspaceCleanup.Serialize(PhaseWorkspaceCleanup.Entries(removing, []))); }
+        return removing;
+    }
+
+    [Theory]
+    [InlineData("renamed-only")]
+    [InlineData("files-gone")]
+    [InlineData("directory-gone")]
+    public async Task An_interrupted_removal_with_a_submodule_completes(string interruption)
+    {
+        using var f = await Phase.Finish();
+        AddSubmodule(f);
+        var lead = f.Lead;
+        var removing = InterruptRenamed(f, recorded: interruption != "renamed-only");
+        if (interruption == "files-gone")
+        {
+            File.Delete(Path.Combine(removing, "base.txt"));
+            File.Delete(Path.Combine(removing, "libs", "module", ".git"));
+        }
+        if (interruption == "directory-gone") { Directory.Delete(removing, recursive: true); }
+
+        Removed(f, await f.One());
+
+        Assert.False(Directory.Exists(removing));
+        Assert.DoesNotContain(lead, Git(f.H.Repo, "worktree", "list"));
+        Assert.Null(f.Rows.Removal(f.Key));
+    }
+
+    [Theory]
+    [InlineData("added.txt")]
+    [InlineData(".gitignore")]
+    public async Task A_new_file_in_an_interrupted_submodule_stays(string file)
+    {
+        using var f = await Phase.Finish();
+        AddSubmodule(f);
+        var removing = InterruptRenamed(f, recorded: true);
+        var path = Path.Combine(removing, "libs", "module", file);
+        File.WriteAllText(path, "the user's bytes");
+
+        var result = await f.One();
+
+        Kept(result, PhaseWorkspaceReasons.Dirty);
+        Assert.Contains($"{Module}/{file}", result.Details!);
+        Assert.Equal("the user's bytes", File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task A_failed_removal_with_a_submodule_shows_the_error()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") { return; }
+        using var f = await Phase.Finish();
+        var module = AddSubmodule(f);
+        Write(module, "bin/out.dll", "x");
+        File.SetUnixFileMode(Path.Combine(module, "bin"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        var removing = Path.Combine(f.Root, ".removing-lead");
+        try
+        {
+            var result = await f.One();
+
+            Kept(result, PhaseWorkspaceReasons.RemoveFailed);
+            Assert.Equal(f.Rows.Removal(f.Key)!.Error, result.Details![0]);
+            Assert.Contains(removing, result.Details!);
+        }
+        finally
+        {
+            var held = Path.Combine(removing, "libs", "module", "bin");
+            if (Directory.Exists(held)) { File.SetUnixFileMode(held, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        }
+    }
+
+    [Fact]
+    public async Task A_locked_checkout_with_a_submodule_stays()
+    {
+        using var f = await Phase.Finish();
+        AddSubmodule(f);
+        Git(f.H.Repo, "worktree", "lock", f.Lead);
+        var before = f.Snapshot();
+
+        Kept(await f.One(), PhaseWorkspaceReasons.WorktreeLocked);
+
+        f.Unchanged(before);
     }
 
     /// <summary>The state that a daemon leaves when it stops during the deletion of the lead checkout.</summary>
@@ -891,9 +1134,10 @@ public sealed class WorkspaceCleanupTests
         string path;
         if (setup == "refused")
         {
+            // An earlier version removed the child and then got a refusal for the lead.
             AddSubmodule(f);
-            Kept(await f.One(), PhaseWorkspaceReasons.GitRefused);
-            Assert.False(Directory.Exists(f.Child));
+            OldRefusal(f);
+            Git(f.H.Repo, "worktree", "remove", f.Child);
             path = f.Lead;
         }
         else

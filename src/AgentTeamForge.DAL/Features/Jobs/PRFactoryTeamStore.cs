@@ -233,6 +233,28 @@ public sealed partial class PRFactoryTeamStore(JobDatabase database)
 
     public bool ReviveRefused(string jobId) => HasEvent(jobId, "prf_revive_refused");
 
+    /// <summary>"The drain stops this turn": written before the stop, so that no tick and no restart reports a failure.</summary>
+    public void MarkDrainStop(string jobId)
+    {
+        using var connection = database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "INSERT INTO events(job_id, kind, created_at) SELECT $job, 'prf_drain_stop', $now WHERE NOT EXISTS (SELECT 1 FROM events WHERE job_id=$job AND kind='prf_drain_stop')";
+        command.Parameters.AddWithValue("$job", jobId);
+        command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        command.ExecuteNonQuery();
+    }
+
+    public bool StoppedByDrain(string jobId) => HasEvent(jobId, "prf_drain_stop");
+
+    public void ClearDrainStop(string jobId)
+    {
+        using var connection = database.OpenConnection();
+        using var command = connection.CreateCommand();
+        command.CommandText = "DELETE FROM events WHERE job_id=$job AND kind='prf_drain_stop'";
+        command.Parameters.AddWithValue("$job", jobId);
+        command.ExecuteNonQuery();
+    }
+
     bool HasEvent(string jobId, string kind)
     {
         using var connection = database.OpenConnection();

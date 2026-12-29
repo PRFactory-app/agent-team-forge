@@ -73,6 +73,9 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
         return (models, status);
     }
 
+    /// <summary>Set by the daemon once the machine drain exists.</summary>
+    public Func<IpcRequest, IpcResponse>? Drain { get; set; }
+
     public IpcResponse Handle(IpcRequest request)
     {
         // Relay requests must not acquire WakeRoutingGate: the coordinator holds it while awaiting this receipt.
@@ -255,6 +258,9 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
         }
         switch (request.Op)
         {
+            case IpcProtocol.DrainStatus:
+            case IpcProtocol.DrainHandover:
+                return Drain?.Invoke(request) ?? new IpcResponse(false, JobErrors.DaemonUnhealthy);
             case IpcProtocol.PRFactoryFences:
                 return prfactoryFences is null ? new IpcResponse(false, JobErrors.InvalidRequest)
                     : new IpcResponse(true, Outcome: "prfactory_fences") { Fences = prfactoryFences() };

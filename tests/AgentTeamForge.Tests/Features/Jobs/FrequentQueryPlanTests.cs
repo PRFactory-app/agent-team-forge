@@ -27,6 +27,7 @@ public sealed class FrequentQueryPlanTests
         ["pending parks"] = (WakeStore.PendingParksSql, ["j"]),
         ["codex candidates"] = (JobStore.NativeCandidatesSql("native_codex"), ["j", "e"]),
         ["claude candidates"] = (JobStore.NativeCandidatesSql("native_claude"), ["j", "e"]),
+        ["drain local jobs"] = (MachineWork.LocalJobsSql, ["j", "c", "p", "e", "jobs", "events"]),
     };
 
     public static TheoryData<string> Names => new(Cases.Keys);

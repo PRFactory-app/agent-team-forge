@@ -183,13 +183,13 @@ public sealed class ConnectorTests
             };
         }));
         var client = new PRFactoryClient(http, clock);
-        await client.RegisterMachineAsync(TestContext.Current.CancellationToken);
+        await client.RegisterMachineAsync("test-host", "test-host:test-user", TestContext.Current.CancellationToken);
         Assert.Equal("1.0.0", registrations[0].Version);
         Assert.DoesNotContain("base-wip-v1", registrations[0].Capabilities);
         // An outage is not a legacy server: runtime gating retries instead of caching "unsupported".
         await Assert.ThrowsAsync<HttpRequestException>(() => client.SupportsBaseWipAsync(TestContext.Current.CancellationToken));
         Assert.True(await client.SupportsBaseWipAsync(TestContext.Current.CancellationToken));
-        await client.RegisterMachineAsync(TestContext.Current.CancellationToken);
+        await client.RegisterMachineAsync("test-host", "test-host:test-user", TestContext.Current.CancellationToken);
         Assert.Contains("base-wip-v1", registrations[1].Capabilities);
         Assert.Equal(3, capabilityCalls);
         clock.Advance(TimeSpan.FromSeconds(16));

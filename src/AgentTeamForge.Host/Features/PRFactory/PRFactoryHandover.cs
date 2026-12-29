@@ -215,7 +215,7 @@ public sealed class PRFactoryHandover(PRFactoryClient client, PRFactoryHandoverS
 
     public async Task<PRFactoryReleaseResponse> ReleaseAsync(PRFactoryWorkItem item, WorkspaceSnapshot workspace,
         Guid machineId, string atfJobId, string reason, Func<bool> writersQuiescent, CancellationToken ct,
-        Func<string[], Task>? preserveDocuments = null)
+        Func<string[], Task>? preserveDocuments = null, string releaseTag = "")
     {
         if (!writersQuiescent())
         {
@@ -267,7 +267,7 @@ public sealed class PRFactoryHandover(PRFactoryClient client, PRFactoryHandoverS
             throw new InvalidOperationException("Release refused: remote WIP tip differs from the receipt.");
         }
 
-        var releaseId = $"{item.Id:D}:{lease:D}:{wip.HeadSha}";
+        var releaseId = $"{item.Id:D}:{lease:D}:{wip.HeadSha}{releaseTag}";
         PRFactoryReleaseResponse? acknowledgement = null;
         if (!await authority(item.Id, async () => acknowledgement = await client.ReleaseWipAsync(item.Id,
             new(reason, lease, machineId, atfJobId, repository, workspace.BaseSha, releaseId, wip.Branch, wip.HeadSha), ct), ct))

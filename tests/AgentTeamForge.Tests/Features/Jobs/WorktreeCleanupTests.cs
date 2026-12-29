@@ -4,6 +4,7 @@ using AgentTeamForge.Business.Features.Agents.Terminals;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
+using AgentTeamForge.Tests.PRFactory;
 using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Jobs;
@@ -46,6 +47,28 @@ public sealed class WorktreeCleanupTests
             var path = Path_(id);
             Assert.True(JobWorktree.Prepare(Clone, path, "atf/job-" + id, Git(Clone, "rev-parse", "HEAD")));
             return path;
+        }
+
+        /// <summary>A submodule on the default branch of the origin.</summary>
+        public void AddSubmodule()
+        {
+            WorkspaceCleanupTests.AddSubmodule(Clone, _dir.Path);
+            Git(Clone, "push", "origin", "HEAD:refs/heads/main");
+            Git(Clone, "fetch", "origin");
+        }
+
+        /// <summary>A job worktree with the submodule initialized; returns both directories.</summary>
+        public (string Path, string Module) MakeWithSubmodule(string id)
+        {
+            AddSubmodule();
+            var path = Make(id);
+            return (path, Init(path));
+        }
+
+        public static string Init(string path)
+        {
+            Git(path, "-c", "protocol.file.allow=always", "submodule", "update", "--init");
+            return System.IO.Path.Combine(path, "libs", "module");
         }
 
         public void Dispose() { Fixture.Dispose(); _dir.Dispose(); }
@@ -380,6 +403,138 @@ public sealed class WorktreeCleanupTests
         }
         Assert.Equal(9, Git(e.Clone, "worktree", "list", "--porcelain").Split('\n').Count(l => l.StartsWith("worktree ", StringComparison.Ordinal)));
         Assert.Empty(Git(e.Clone, "worktree", "prune", "--dry-run", "--verbose"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_job_worktree_with_a_clean_submodule_is_removed(bool daily)
+    {
+        using var e = new Env();
+        var (path, _) = e.MakeWithSubmodule("job_module");
+        var ct = TestContext.Current.CancellationToken;
+
+        Assert.Equal("would_remove", (await e.Cleanup.RemoveAsync(path, false, true, daily, ct)).Outcome);
+        var result = await e.Cleanup.RemoveAsync(path, false, false, daily, ct);
+
+        Assert.Equal("removed", result.Outcome);
+        Assert.False(Directory.Exists(path));
+        Assert.DoesNotContain("job_module", Git(e.Clone, "worktree", "list"));
+    }
+
+    [Theory]
+    [InlineData("changed", "dirty")]
+    [InlineData("new", "dirty")]
+    [InlineData("commit", "unmerged_commits")]
+    [InlineData("ignored", "ignored_files")]
+    [InlineData("broken", "git_unknown")]
+    public async Task Local_work_in_a_submodule_keeps_the_job_worktree(string work, string reason)
+    {
+        using var e = new Env();
+        var (path, module) = e.MakeWithSubmodule("job_work");
+        WorkspaceCleanupTests.Work(module, work);
+
+        foreach (var daily in new[] { false, true })
+        {
+            var result = await e.Cleanup.RemoveAsync(path, false, false, daily, TestContext.Current.CancellationToken);
+            Assert.Equal(("kept", reason), (result.Outcome, result.Reason));
+            Assert.All(result.Details!, line => Assert.StartsWith("libs/module: ", line));
+        }
+        Assert.True(Directory.Exists(module));
+    }
+
+    [Theory]
+    [InlineData("commit")]
+    [InlineData("stash")]
+    public async Task Force_keeps_a_submodule_with_an_undelivered_commit_or_stash(string work)
+    {
+        using var e = new Env();
+        var (path, module) = e.MakeWithSubmodule("job_force_keep");
+        WorkspaceCleanupTests.Work(module, work);
+
+        var result = await e.Cleanup.RemoveAsync(path, true, false, false, TestContext.Current.CancellationToken);
+
+        Assert.Equal(("kept", "unmerged_commits"), (result.Outcome, result.Reason));
+        Assert.StartsWith($"libs/module: {work} ", Assert.Single(result.Details!));
+        Assert.True(Directory.Exists(module));
+    }
+
+    [Theory]
+    [InlineData("changed")]
+    [InlineData("new")]
+    [InlineData("ignored")]
+    public async Task Force_removes_a_submodule_with_only_changed_new_or_ignored_files(string work)
+    {
+        using var e = new Env();
+        var (path, module) = e.MakeWithSubmodule("job_force_remove");
+        WorkspaceCleanupTests.Work(module, work);
+
+        var result = await e.Cleanup.RemoveAsync(path, true, false, false, TestContext.Current.CancellationToken);
+
+        Assert.Equal("removed", result.Outcome);
+        Assert.False(Directory.Exists(path));
+    }
+
+    [Fact]
+    public async Task A_failed_forced_removal_reports_gits_error()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root") { return; }
+        using var e = new Env();
+        e.AddSubmodule();
+        var job = e.Fixture.Accept().Execute(new SubmitJobRequest("held", "work", null, false) { Cwd = e.Clone, Worktree = true }).Job!;
+        Assert.Null(JobWorktree.Prepare(e.Fixture.Store.GetJob(job.JobId)!, TestContext.Current.CancellationToken));
+        var claim = e.Fixture.Store.BeginNextAttempt()!;
+        var run = new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation);
+        e.Fixture.Store.Complete(run, "done");
+        var module = Env.Init(job.WorktreePath!);
+        var held = Directory.CreateDirectory(Path.Combine(module, "bin")).FullName;
+        File.WriteAllText(Path.Combine(held, "out.dll"), "x");
+        File.SetUnixFileMode(held, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        try
+        {
+            var remove = new RemoveWorktree(e.Fixture.Store, JobFixture.Operator, e.Cleanup);
+            var (result, error) = await remove.ExecuteAsync(job.JobId, false, false, TestContext.Current.CancellationToken);
+
+            Assert.Null(error);
+            Assert.Equal(("kept", "git_refused"), (result!.Outcome, result.Reason));
+            Assert.Contains(result.Details!, line => line.Contains("failed to delete", StringComparison.Ordinal));
+        }
+        finally
+        {
+            if (Directory.Exists(held)) { File.SetUnixFileMode(held, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_locked_job_worktree_with_a_submodule_stays(bool force)
+    {
+        using var e = new Env();
+        var (path, module) = e.MakeWithSubmodule("job_locked_module");
+        Git(e.Clone, "worktree", "lock", path);
+
+        var result = await e.Cleanup.RemoveAsync(path, force, false, false, TestContext.Current.CancellationToken);
+
+        Assert.Equal(("kept", "git_refused"), (result.Outcome, result.Reason));
+        Assert.True(File.Exists(Path.Combine(module, ".git")));
+    }
+
+    [Fact]
+    public async Task A_submodule_in_a_sandboxed_worktree_keeps_it()
+    {
+        using var e = new Env();
+        var (path, _) = e.MakeWithSubmodule("job_sandboxed");
+        Assert.True(SandboxedWorktrees.RegisterCreated(path, e.Clone));
+        try
+        {
+            var result = await e.Cleanup.RemoveAsync(path, true, false, false, TestContext.Current.CancellationToken);
+
+            Assert.Equal(("kept", "git_unknown"), (result.Outcome, result.Reason));
+            Assert.Contains("libs/module: ATF does not run git in a submodule of a sandboxed worktree", result.Details!);
+            Assert.True(Directory.Exists(path));
+        }
+        finally { SandboxedWorktrees.Forget(path); }
     }
 
     sealed class IdleBackend : IJobBackend, IInteractiveSessionStop

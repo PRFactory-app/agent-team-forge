@@ -51,7 +51,7 @@ public sealed partial class OldServerItemsTests
         var bodies = RecordRegistrations(h.Server);
         var client = h.Server.Client();
 
-        await client.RegisterMachineAsync(TestContext.Current.CancellationToken);
+        await client.RegisterMachineAsync("test-host", "test-host:test-user", TestContext.Current.CancellationToken);
         await h.Adapter(client: client).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
 
         var listed = JsonElement.Parse(Assert.Single(bodies)).GetProperty("capabilities").EnumerateArray().Select(c => c.GetString());
@@ -68,7 +68,7 @@ public sealed partial class OldServerItemsTests
         var bodies = RecordRegistrations(w.H.Server);
         var client = w.H.Server.Client();
 
-        await client.RegisterMachineAsync(TestContext.Current.CancellationToken);
+        await client.RegisterMachineAsync("test-host", "test-host:test-user", TestContext.Current.CancellationToken);
         await Tick(w, client: client);
         await Tick(w, client: client);
 
