@@ -33,6 +33,7 @@ public sealed class BranchPublisherTests
     [InlineData("CodeReview", false)]
     [InlineData("CustomStep", false)]
     [InlineData("Planning", true)]
+    [InlineData("ConflictResolution", false)]
     public async Task Clean_output_publishes_requested_ref(string type, bool init)
     {
         using var rig = await Rig.Create();
@@ -42,6 +43,19 @@ public sealed class BranchPublisherTests
         Assert.NotNull(receipt.VerifiedAt);
         Assert.Equal(rig.Head, await rig.RemoteHead());
         Assert.Equal(receipt, await publisher.PublishAsync(rig.Request with { Type = type, ProjectInit = init }, TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Conflict_review_output_is_never_published(bool init)
+    {
+        using var rig = await Rig.Create();
+        using var publisher = rig.Publisher();
+        var request = rig.Request with { Type = "ConflictReview", ProjectInit = init };
+        Assert.Null(await publisher.PublishAsync(request, TestContext.Current.CancellationToken));
+        Assert.Null(rig.Store.Get(request.PublicationId));
+        Assert.Equal("", await rig.RemoteHead());
     }
 
     [Fact]

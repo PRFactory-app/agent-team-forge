@@ -478,6 +478,57 @@ public sealed class MultiRepositoryTests
         Assert.Equal(1, secondary.GetProperty("pushState").GetInt32());
         Assert.Equal("unchanged repository", secondary.GetProperty("message").GetString());
     }
+
+    [Fact]
+    public async Task A_conflict_in_one_repository_reports_its_files_and_its_checked_head()
+    {
+        var item = new PRFactoryWorkItem
+        {
+            Id = Guid.NewGuid(),
+            TicketKey = "PRF-42",
+            Type = "Implementation",
+            RepositoryId = Guid.NewGuid(),
+            LeaseToken = Guid.NewGuid(),
+            AgentType = PRFactoryAgentType.Codex,
+            Prompt = "Edit both",
+        };
+        using var h = new ChainHarness(item);
+        var secondaryId = Guid.NewGuid();
+        h.AddSecondary(secondaryId);
+        var secondaryBase = ChainHarness.Git(h.SecondaryRepo!, "rev-parse", "HEAD");
+        ChainHarness.Git(h.Repo, "checkout", "-b", "ticket");
+        var primaryTicket = ChainHarness.Commit(h.Repo, "work.txt", "primary ticket");
+        ChainHarness.Git(h.Repo, "push", "origin", "ticket");
+        ChainHarness.Git(h.Repo, "checkout", "main");
+        ChainHarness.Git(h.SecondaryRepo!, "checkout", "-b", "ticket");
+        var secondaryTicket = ChainHarness.Commit(h.SecondaryRepo!, "base.txt", "secondary ticket");
+        ChainHarness.Git(h.SecondaryRepo!, "push", "origin", "ticket");
+        ChainHarness.Git(h.SecondaryRepo!, "checkout", "main");
+        ChainHarness.Commit(h.SecondaryRepo!, "base.txt", "remote edit");
+        ChainHarness.Git(h.SecondaryRepo!, "push", "origin", "main");
+        item.Continuation = new("ticket", primaryTicket);
+        item.BaseSnapshot = new("main", h.BaseSha);
+        item.ContextJson = item.ContextJson!.Replace("\"defaultBranch\":\"main\"", "\"defaultBranch\":\"main\",\"baseCommitSha\":\""
+            + secondaryBase + "\",\"startFromBranch\":\"ticket\",\"startCommitSha\":\"" + secondaryTicket + "\"", StringComparison.Ordinal);
+
+        await h.TickAsync();
+
+        var report = Assert.Single(h.Server.RepositoryResults, r => r.GetProperty("repositoryId").GetGuid() == secondaryId);
+        Assert.Equal(secondaryTicket, report.GetProperty("headCommitSha").GetString());
+        Assert.Equal(3, report.GetProperty("refreshAction").GetInt32());
+        var conflict = Assert.Single(h.Server.BaseConflicts);
+        Assert.Equal(secondaryId, Assert.Single(conflict.GetProperty("repositoryIds").EnumerateArray()).GetGuid());
+        Assert.Equal("base.txt", Assert.Single(conflict.GetProperty("conflictingPaths").EnumerateArray()).GetString());
+        var key = $"{ChainServer.Url}|{item.Id:D}";
+        var store = new PRFactoryRepositorySetStore(h.Database);
+        Assert.Equal("conflict", store.Refresh(key)!.State);
+
+        var sets = new PRFactoryRepositorySet(store, new PRFactoryWorkspace(h.Workspaces), new PRFactoryWorkspaceStore(h.Database),
+            new PRFactoryHandoverStore(h.Database));
+        var moved = await sets.RefreshAsync(sets.Get(key)!, new string('1', 40));
+        Assert.All(moved, result => Assert.False(result.Result.AgentMayRun));
+        Assert.Equal("restored", store.Refresh(key)!.State);
+    }
 }
 
 static class MultiRepositoryTestText

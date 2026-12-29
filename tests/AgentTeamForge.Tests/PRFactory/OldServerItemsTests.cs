@@ -14,7 +14,7 @@ using AgentTeamForge.Tests.Support;
 namespace AgentTeamForge.Tests.PRFactory;
 
 /// <summary>Work items of a server that is not connected use no slot, and can be listed and released.</summary>
-public sealed class OldServerItemsTests
+public sealed partial class OldServerItemsTests
 {
     const string Connected = "https://127.0.0.1:1"; // Closed port: no test calls a real server.
     const string OldB = "https://old-b.test";

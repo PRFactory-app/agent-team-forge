@@ -144,7 +144,9 @@ public sealed class PhaseBaseFreshness(PRFactoryHandoverStore store, TeamWorkspa
                 throw;
             }
 
-            return new(recorded, current, behind, "ConflictStopped", null, conflicts, false);
+            // The state lets the admission count leave out a team that a conflict stops before it has a job.
+            store.FinishRefresh(workspace.Key, "conflict");
+            return new(recorded, current, behind, "ConflictStopped", original, conflicts, false);
         }
     }
 

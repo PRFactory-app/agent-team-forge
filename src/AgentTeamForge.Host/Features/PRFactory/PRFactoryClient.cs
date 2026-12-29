@@ -61,7 +61,8 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     // owned work; completion carries a pushed, ls-remote-verified branch for remote-only PR creation.
     // Not yet: human-wait-v1, readiness-parking-v1 (no auth/model probes),
     // sandbox-v1: reads safetyMode and reports the mode it enforced (Epic 52); whether a job can be sandboxed is decided per job.
-    public static readonly string[] Capabilities = ["authority-disposition-v1", "remote-publication-v1", "workspace-continuity-v1", "blob-attachments-v1", "base-wip-v1", "multi-repo-v1", "pull-request-v1", SandboxV1, "base-branch-v1", MessageInterruptV1];
+    public static readonly string[] Capabilities = ["authority-disposition-v1", "remote-publication-v1", "workspace-continuity-v1", "blob-attachments-v1", "base-wip-v1", "multi-repo-v1", "pull-request-v1", SandboxV1, "base-branch-v1", MessageInterruptV1, ConflictResolutionV1];
+    public const string ConflictResolutionV1 = "conflict-resolution-v1";
     public const string MessageInterruptV1 = "message-interrupt-v1";
     public const string SandboxV1 = "sandbox-v1";
     bool legacyLogged;
@@ -93,7 +94,7 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
     public async Task<RegisterMachineResponse> RegisterMachineAsync(CancellationToken ct)
     {
         var supported = await ServerCapabilitiesAsync(ct, legacyOnServerError: true);
-        var advertised = Capabilities.Where(capability => capability is not ("base-wip-v1" or "multi-repo-v1" or "pull-request-v1" or SandboxV1)
+        var advertised = Capabilities.Where(capability => capability is not ("base-wip-v1" or "multi-repo-v1" or "pull-request-v1" or SandboxV1 or ConflictResolutionV1)
             || supported.Contains(capability, StringComparer.Ordinal)).ToArray();
         var request = new RegisterMachineRequest(Environment.MachineName,
             $"{Environment.MachineName}:{Environment.UserName}",
@@ -136,6 +137,7 @@ public sealed partial class PRFactoryClient(HttpClient httpClient, TimeProvider?
             + $"&workerVersion={workerVersion}" + (machineId is Guid mid ? $"&machineId={mid:D}" : "")
             + (supported.Contains("pull-request-v1", StringComparer.Ordinal) ? "&capabilities=pull-request-v1" : "")
             + (SandboxContract ? "&capabilities=" + SandboxV1 : "")
+            + (supported.Contains(ConflictResolutionV1, StringComparer.Ordinal) ? "&capabilities=" + ConflictResolutionV1 : "")
             // Always sent: without it the server withholds items that name Antigravity, which older workers cannot read.
             + "&capabilities=antigravity-v1"
             // Always sent: without it the server withholds items that have a base branch.

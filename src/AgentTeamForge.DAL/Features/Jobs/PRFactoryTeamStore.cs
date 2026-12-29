@@ -13,6 +13,7 @@ public sealed partial class PRFactoryTeamStore(JobDatabase database)
 {
     // A reconciliation-stalled team retains ownership, but does not consume intake capacity.
     // Latest member turns only: an old uncertain turn must not hide a resumed active turn.
+    // A team that a base conflict stops before it has a job does not consume it either.
     internal const string AdmissionCountSql = """
         SELECT count(*) FROM prfactory_teams t WHERE t.state='claimed' AND NOT (
             EXISTS (SELECT 1 FROM prfactory_members m JOIN jobs j ON j.job_id=m.job_id
@@ -25,6 +26,11 @@ public sealed partial class PRFactoryTeamStore(JobDatabase database)
                     AND newer.work_item_id=m.work_item_id AND newer.member=m.member AND newer.turn>m.turn))
             AND NOT EXISTS (SELECT 1 FROM prfactory_members m JOIN account_parks p ON p.job_id=m.job_id
                 WHERE m.server=t.server AND m.work_item_id=t.work_item_id AND p.state IN ('parked','resuming'))
+        )
+        AND NOT (
+            NOT EXISTS (SELECT 1 FROM prfactory_members m WHERE m.server=t.server AND m.work_item_id=t.work_item_id)
+            AND (EXISTS (SELECT 1 FROM prfactory_base_refresh r WHERE r.workspace_key=t.server||'|'||t.work_item_id AND r.state='conflict')
+                OR EXISTS (SELECT 1 FROM prfactory_multi_refresh r WHERE r.workspace_key=t.server||'|'||t.work_item_id AND r.state='conflict'))
         )
         """;
 

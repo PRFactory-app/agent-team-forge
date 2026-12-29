@@ -24,8 +24,8 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
     public static bool ShouldPublish(PublicationRequest request) =>
         ShouldPublish(request.ReadOnly, request.ProjectInit, request.Type);
 
-    public static bool ShouldPublish(bool readOnly, bool projectInit, string? type) => !readOnly &&
-        (projectInit || type is "Implementation" or "CodeReview" or "CustomStep");
+    public static bool ShouldPublish(bool readOnly, bool projectInit, string? type) => !readOnly && type != "ConflictReview" &&
+        (projectInit || type is "Implementation" or "CodeReview" or "CustomStep" or "ConflictResolution");
 
     /// <summary>Freeze every repository head before a caller starts any push.</summary>
     public async Task<PublicationReceipt?> FreezeAsync(PublicationRequest request, CancellationToken ct = default)

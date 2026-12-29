@@ -7,7 +7,10 @@ public sealed record WorkspaceRequest(string Key, string OwnedRoot, string? Repo
     string? Remote, string? BaseBranch, string? PublishBranch, bool ReadOnly, string[] Members,
     string? PriorBranch = null, string? PriorSha = null, string? StartFromBranch = null,
     string? StartCommitSha = null, bool ProjectInit = false, string? ExpectedBaseSha = null, bool ExactWipTip = false,
-    bool BaseFromItem = false);
+    bool BaseFromItem = false, IReadOnlyList<RequiredCommit>? RequiredCommits = null);
+
+/// <summary>A commit that the preparation must be able to fetch; its failure names it.</summary>
+public sealed record RequiredCommit(string Name, string Branch, string Sha);
 
 /// <summary>One daemon owns these operations. Call only while lead and children are quiescent.</summary>
 public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
@@ -104,6 +107,14 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
                 var repo = request.RepositoryPath ?? throw new InvalidOperationException("Repository mapping missing.");
                 await ValidateRemote(PreparationGit, repo, request.Remote);
                 selected = request.BaseBranch ?? throw new InvalidOperationException("Base branch missing.");
+                foreach (var commit in request.RequiredCommits ?? [])
+                {
+                    try { await FetchRequired(repo, commit.Branch, commit.Sha, false); }
+                    catch (InvalidOperationException ex)
+                    {
+                        throw new WorkspacePreparationException($"Cannot fetch the {commit.Name} commit {commit.Sha}: {ex.Message}");
+                    }
+                }
                 baseSha = await Fetch(repo, selected, request.ExpectedBaseSha, request.BaseFromItem);
                 start = baseSha;
                 if (request.PriorBranch is not null)

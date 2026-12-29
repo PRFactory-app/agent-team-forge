@@ -588,6 +588,27 @@ dispatch. Cleanup of released, inactive worktrees requires both receipts. A
 successfully completed phase without a release follows the removal rules in
 [Workspaces and publication](#workspaces-and-publication).
 
+## Conflict resolution and review (`conflict-resolution-v1`)
+
+The worker sends the capability at registration and in the poll only when the
+server lists it. PRFactory then offers `ConflictResolution` and
+`ConflictReview` items.
+
+- **Start.** The agent starts at the continuation commit of the claim, or of
+  `workspaceContinuity` in `contextJson`. ATF first fetches each named commit
+  and runs no base check. An invalid task or a missing commit fails the item.
+- **Publication.** Only a resolution publishes, on `prfactory/{workItemId}`.
+  `HEAD` must differ from the start commit and contain `baseCommitSha`. A
+  `HEAD` at the start commit completes the item without a publication.
+- **Result.** The completion carries the full final text. ATF sends no
+  artefacts or attachments.
+- **Failures.** ATF does not park, revive, retry or hand over these items, and
+  it publishes no WIP branch. It claims an item whose AI is blocked by a usage
+  limit, and then reports the failure with `shouldRetry: false`.
+- **Slots.** A team that a base conflict stops before it has a job does not
+  count against the accepted-team limit. When its conflict is gone, it starts
+  also if all slots are in use.
+
 ## Phase artefacts
 
 Built-in phases collect top-level Markdown and HTML documents from the latest

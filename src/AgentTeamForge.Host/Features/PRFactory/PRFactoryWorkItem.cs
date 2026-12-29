@@ -10,7 +10,8 @@ public enum PRFactoryEffort { Low, Medium, High, XHigh, Max, Ultra }
 public enum PRFactoryWorkItemType
 {
     TicketRefinement, Planning, TestPlan, Implementation, CodeReview, Discovery, VisualQa,
-    PlanReview, ClarifyingQuestions, Decomposition, HostingNeedsDerivation, HostingResearch, CustomStep, PullRequestCreate
+    PlanReview, ClarifyingQuestions, Decomposition, HostingNeedsDerivation, HostingResearch, CustomStep, PullRequestCreate,
+    ConflictResolution, ConflictReview
 }
 
 public sealed class PRFactoryWorkItem

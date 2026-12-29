@@ -114,7 +114,12 @@ public sealed class PRFactoryRepositorySet(PRFactoryRepositorySetStore store, PR
             originals.Add(new(entry.WorkspaceKey, workspace.BaseSha!, workspace.StartingSha!,
                 JobWorktree.Head(workspace.LeadPath)!, observed[entry.WorkspaceKey]));
         }
-        if (drift.Count > 0) { return drift; }
+        if (drift.Count > 0)
+        {
+            // A moved plan basis replaces an earlier conflict as the cause of the stop.
+            if (store.Refresh(set.WorkspaceKey) is { State: "conflict" }) { store.FinishRefresh(set.WorkspaceKey, "restored"); }
+            return drift;
+        }
         store.BeginRefresh(set.WorkspaceKey, [.. originals]);
         var results = new List<(RepositorySetMember, BaseFreshnessResult)>();
         try
@@ -127,6 +132,7 @@ public sealed class PRFactoryRepositorySet(PRFactoryRepositorySetStore store, PR
                 if (!result.AgentMayRun)
                 {
                     await RecoverRefreshAsync(set.WorkspaceKey);
+                    if (result.ConflictingPaths.Length > 0) { store.FinishRefresh(set.WorkspaceKey, "conflict"); }
                     // Earlier repositories were rolled back to their recorded base; never report their refresh.
                     return [.. results.Select(r => r.Item2.AgentMayRun
                         ? (r.Item1, r.Item2 with { Action = "None",

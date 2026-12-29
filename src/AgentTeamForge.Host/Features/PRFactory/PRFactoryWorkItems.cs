@@ -142,7 +142,8 @@ public sealed partial class PRFactoryWorkItems(
                 continue;
             }
             // A publish retry starts no agent, so a usage limit of its backend does not apply.
-            if (accounts is not null && !IsPublishRetry(item) && BlockedBackend(item) is { } blocked)
+            // Conflict work is claimed too, so that PRFactory gets the reason as a failure.
+            if (accounts is not null && !IsPublishRetry(item) && !IsConflictWork(item) && BlockedBackend(item) is { } blocked)
             {
                 log?.Invoke($"PRFactory work item {item.Id:D} not claimed: {blocked} default account is blocked by a usage limit");
                 continue;
@@ -517,7 +518,8 @@ public sealed partial class PRFactoryWorkItems(
     {
         var item = JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem)
             ?? throw new InvalidDataException("Invalid persisted PRFactory claim");
-        var multiRepo = PRFactoryRepositorySet.HasSecondaries(item);
+        // Conflict work names one repository; its context is not a repository set.
+        var multiRepo = !IsConflictWork(item) && PRFactoryRepositorySet.HasSecondaries(item);
         if (multiRepo && (repositorySets is null || !await client.SupportsMultiRepoAsync(ct)))
         {
             await FinishAsync(team, item, false, "multi-repository work items are unsupported", null, ct);
@@ -535,6 +537,29 @@ public sealed partial class PRFactoryWorkItems(
         {
             await FinishAsync(team, item, true, "", null, ct);
             return;
+        }
+        ConflictStart? conflict = null;
+        if (IsConflictWork(item))
+        {
+            // A frozen failure is only sent again: no agent starts after it.
+            if (teams.ArtefactDelivery(server, item.Id)?.Failure is not null)
+            {
+                await FinishAsync(team, item, false, "", repo?.Directory, ct);
+                return;
+            }
+            conflict = ConflictStart.Parse(item);
+            if (conflict is null)
+            {
+                await FinishAsync(team, item, false, "The conflict task is not valid", repo?.Directory, ct);
+                return;
+            }
+            // Covers an unstarted item and a queued turn that the launch gate would hold until the reset.
+            var queued = teams.MemberJob(server, item.Id, "lead", 0) is not { } submitted || getJob(submitted)?.Status == JobStatus.Queued;
+            if (queued && accounts is not null && BlockedBackend(item) is { } limited)
+            {
+                await FinishAsync(team, item, false, $"{limited} default account is blocked by a usage limit", repo?.Directory, ct);
+                return;
+            }
         }
         var plan = item.TeamPlan;
         var members = (plan?.Members ?? []).Where(m => !m.IsLead).OrderBy(m => m.Order).ToArray();
@@ -568,7 +593,8 @@ public sealed partial class PRFactoryWorkItems(
             return;
         }
         WorkspaceSnapshot? workspace = null;
-        var baseWip = handovers is not null && item.RepositoryId is not null
+        // Conflict work has no base check, WIP branch or handover.
+        var baseWip = conflict is null && handovers is not null && item.RepositoryId is not null
             && await client.SupportsBaseWipAsync(ct);
         if (!baseWip && handovers is not null
             && (handovers.Refresh(WorkspaceKey(item.Id)) is not null || handovers.Wip(WorkspaceKey(item.Id)) is not null))
@@ -589,7 +615,7 @@ public sealed partial class PRFactoryWorkItems(
                 {
                     _ = await PRFactoryRepositorySet.ParseAsync(item, repositories, WorkspaceKey(item.Id));
                 }
-                try { await Guard(item.Id, async () => workspace = await PrepareWorkspaceAsync(item, repo, managedMembers, baseWip, ct), ct); }
+                try { await Guard(item.Id, async () => workspace = await PrepareWorkspaceAsync(item, repo, managedMembers, baseWip, conflict, ct), ct); }
                 catch (WorkspacePreparationException ex) when (multiRepo && repo is not null)
                 {
                     throw PRFactoryRepositorySet.InRepository(null, repo.Directory, repo.Id.ToString("D"), ex);
@@ -622,7 +648,7 @@ public sealed partial class PRFactoryWorkItems(
             if (await HandleHandoverAsync(team, item, workspace, request, ct)) { return; }
             // A phase that publishes no branch, or whose WIP the server refused, cannot hand over: finish normally.
         }
-        if ((baseWip || multiRepo) && workspace is { RepositoryPath: not null }
+        if (conflict is null && (baseWip || multiRepo) && workspace is { RepositoryPath: not null }
             && teams.MemberJob(server, item.Id, "lead", 0) is null)
         {
             var refreshKey = $"{server}|{item.Id:D}";
@@ -848,7 +874,12 @@ public sealed partial class PRFactoryWorkItems(
         allJobs = [.. teams.ManagedMembers(server, item.Id).GroupBy(m => m.Member)
             .Select(g => getJob(g.Last().JobId)!)];
         lead = allJobs.First(j => j.JobId == teams.ManagedMembers(server, item.Id).Last(m => m.Member == "lead").JobId);
-        if (accounts is not null && await ResumeParkedAsync(item, allJobs, ct))
+        // Conflict work is never parked or revived: a broken turn ends the item.
+        if (conflict is not null && await EndBrokenConflictWorkAsync(team, item, lead, repo?.Directory, ct))
+        {
+            return;
+        }
+        if (conflict is null && accounts is not null && await ResumeParkedAsync(item, allJobs, ct))
         {
             return; // An account-parked member holds completion until it resumes in the same session.
         }
@@ -863,7 +894,7 @@ public sealed partial class PRFactoryWorkItems(
             allJobs = [.. allJobs.Select(j => getJob(j.JobId) ?? j)];
             lead = allJobs.First(j => j.JobId == lead.JobId);
         }
-        var (revivedOrStopped, holdForRevive) = await ReviveDeadMembersAsync(item, ct);
+        var (revivedOrStopped, holdForRevive) = conflict is null ? await ReviveDeadMembersAsync(item, ct) : (false, false);
         if (holdForRevive)
         {
             return; // A revive is pending (follow-up not yet accepted): never report failure meanwhile.
@@ -1234,7 +1265,7 @@ public sealed partial class PRFactoryWorkItems(
             }
             // Unconfirmed authority defers (retried next tick), it never fails the phase.
             return await authority.RunAsync(id, effect, token) ? true : throw new PRFactoryFencedException(id);
-        });
+        }, checkpoints);
         return await publisher.PublishAsync(request, ct);
     }
 
@@ -1514,7 +1545,7 @@ public sealed partial class PRFactoryWorkItems(
     }
 
     async Task<WorkspaceSnapshot> PrepareWorkspaceAsync(PRFactoryWorkItem item, RepositoryMapping? repo,
-        PRFactoryTeamMember[] members, bool baseWip, CancellationToken ct)
+        PRFactoryTeamMember[] members, bool baseWip, ConflictStart? conflict, CancellationToken ct)
     {
         var handover = item.HandoverReleaseId is not null || item.HandoverRepositoryId is not null
             || item.HandoverBaseCommitSha is not null;
@@ -1537,6 +1568,11 @@ public sealed partial class PRFactoryWorkItems(
             {
                 throw new InvalidOperationException("Saved workspace differs from the handover release.");
             }
+            // An agent can leave a rebase open or amend its start commit: do not check its checkout again.
+            if (conflict is not null && teams.MemberJob(server, item.Id, "lead", 0) is not null && Directory.Exists(saved.LeadPath))
+            {
+                return saved;
+            }
             // Recorded choices are immutable; recovery only re-materializes the owned checkouts.
             return await workspaces.PrepareAsync(new WorkspaceRequest(key, root, saved.RepositoryId, saved.RepositoryPath,
                 saved.Remote, saved.BaseBranch, saved.PublishBranch, saved.ReadOnly, names));
@@ -1548,6 +1584,16 @@ public sealed partial class PRFactoryWorkItems(
                 item.ReadOnly, names));
         }
         if (repo is null) { throw new InvalidOperationException("Repository mapping missing."); }
+        if (conflict is not null)
+        {
+            var baseBranch = conflict.BaseBranch ?? item.BaseBranch ?? repo.BaseBranch ?? await TeamWorkspace.DefaultBranchAsync(repo.Directory);
+            return await workspaces.PrepareAsync(new WorkspaceRequest(key, root, item.RepositoryId.Value.ToString("D"), repo.Directory,
+                repo.Remote ?? await TeamWorkspace.OriginAsync(repo.Directory), baseBranch,
+                // A project-init ticket too: a resolution never goes to the branch of the ticket.
+                item.PublishBranch is { Length: > 0 } own ? own.Trim() : $"prfactory/{item.Id}", item.ReadOnly, names,
+                PriorBranch: conflict.Continuation.Branch, PriorSha: conflict.Continuation.CommitSha,
+                ExpectedBaseSha: conflict.BaseSha, RequiredCommits: conflict.RequiredCommits(baseBranch)));
+        }
         var projectInit = string.Equals(item.TicketSource, "ProjectInit", StringComparison.OrdinalIgnoreCase);
         // Same naming as PRFactory's InitBranchNaming when an older server omits PublishBranch.
         var publish = item.PublishBranch is { Length: > 0 } explicitBranch ? explicitBranch.Trim()
@@ -1791,6 +1837,7 @@ public sealed partial class PRFactoryWorkItems(
                     }
                     (receipt, repositoryResults) = await PublishSetAsync(team, item, set, ct);
                 }
+                else if (IsConflictWork(item)) { receipt = await PublishConflictWorkAsync(team, item, workspace, ct); }
                 else { receipt = await PublishAsync(team, item, workspace, ct); }
             }
             catch (InvalidOperationException ex)
@@ -1831,7 +1878,8 @@ public sealed partial class PRFactoryWorkItems(
                         ? planSet.Members.Select(entry => (Guid.Parse(entry.Id), entry.Name,
                             workspaces!.Get(entry.WorkspaceKey)!.LeadPath,
                             workspaces.Get(entry.WorkspaceKey)!.BaseSha, workspaces.Get(entry.WorkspaceKey)!.BaseBranch)).ToArray() : null;
-                    var artefacts = kept?.Artefacts ?? await PRFactoryArtefacts.CollectAsync(item,
+                    // Conflict work has no documents: PRFactory reads the final text.
+                    var artefacts = IsConflictWork(item) ? [] : kept?.Artefacts ?? await PRFactoryArtefacts.CollectAsync(item,
                         cwd ?? throw new InvalidDataException("Missing lead worktree"), job?.ResultText, ct, planRepositories,
                         workspace?.BaseSha, workspace?.BaseBranch);
                     payload = JsonSerializer.Serialize(new PRFactoryArtefactRequest(artefacts, item.LeaseToken), PRFactoryWorkItemJson.Default.PRFactoryArtefactRequest);
@@ -1853,7 +1901,7 @@ public sealed partial class PRFactoryWorkItems(
                 : failure.StartsWith(MissingWorkFailure, StringComparison.Ordinal) ? MissingWorkFailure : "";
             (success, error) = (false, failure[(retryable ? RetryableFailure : failureKind).Length..]);
         }
-        if (success && !team.Uploaded)
+        if (success && !team.Uploaded && !IsConflictWork(item))
         {
             try
             {
@@ -1867,7 +1915,7 @@ public sealed partial class PRFactoryWorkItems(
             }
         }
         var pendingBlobs = success ? teams.PendingAttachments(server, item.Id) : null;
-        var supportsBlobs = success && await client.SupportsBlobsAsync(ct);
+        var supportsBlobs = success && !IsConflictWork(item) && await client.SupportsBlobsAsync(ct);
         if (pendingBlobs is { Count: > 0 } && !supportsBlobs)
         {
             throw new HttpRequestException("Server blob capability unavailable while frozen attachments are pending");
@@ -1912,6 +1960,7 @@ public sealed partial class PRFactoryWorkItems(
                     .Artefacts.Single().Content;
             }
             else if (PRFactoryArtefacts.IsEpicMockup(item)) { result = PRFactoryArtefacts.MockupHtml(job?.ResultText); }
+            else if (IsConflictWork(item)) { result = job?.ResultText; }
             else if (item.Type is not (null or "Implementation" or "HostingNeedsDerivation" or "HostingResearch"))
             {
                 result = null;
@@ -1947,7 +1996,7 @@ public sealed partial class PRFactoryWorkItems(
                 : failureKind == MissingWorkFailure ? "{\"kind\":\"finished-work-missing\"}"
                 : failureKind == PublicationFailure && workspace is { BaseBranch: { } baseBranch, BaseSha: { } baseSha }
                     ? PublicationDetails(baseBranch, baseSha) : "";
-            await Guard(item.Id, () => client.FailAsync(item.Id, item.LeaseToken, error, ct, rateLimited || retryable, details), ct);
+            await Guard(item.Id, () => client.FailAsync(item.Id, item.LeaseToken, error, ct, !IsConflictWork(item) && (rateLimited || retryable), details), ct);
             StopManagedJobs(item.Id);
             FinishTeam(item.Id, error.StartsWith("multi-repository", StringComparison.Ordinal) ? "refused" : "failed");
             await Observe(item.Id, "completed", "failure_reported", ct);
