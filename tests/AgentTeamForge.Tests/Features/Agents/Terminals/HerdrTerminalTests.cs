@@ -6,6 +6,8 @@ using AgentTeamForge.Business.Features.Agents.Backends;
 using System.Diagnostics;
 using System.Text.Json.Nodes;
 using AgentTeamForge.Business.Features.Agents.Terminals;
+using AgentTeamForge.Host.Transport;
+using System.Text.Json;
 
 namespace AgentTeamForge.Tests.Features.Agents.Terminals;
 
@@ -252,14 +254,16 @@ public class HerdrTerminalTests
     /// <summary>A completed Claude parent whose idle pane (and native transcript) outlived the daemon.</summary>
     private static async Task<(HerdrInteractiveBackend Backend, BackendCatalog Catalog, AcceptJob Accept, JobRecord Parent, string Transcript)>
         CompletedParentWithLivePane(JobFixture f, TempStateDir state, FakeHerdr fake, Func<IReadOnlySet<string>?>? liveSessions = null, string parentTurn = ParentTurnDone,
-            Action<InteractiveLaunch>? probed = null, bool codex = false)
+            Action<InteractiveLaunch>? probed = null, bool codex = false, bool shared = false, bool livePane = true,
+            TimeSpan? readiness = null, TimeSpan? confirmation = null, TextWriter? log = null)
     {
         var nativeId = codex ? "codex-native" : "claude-native";
         var kind = codex ? InteractiveAgentKind.Codex : InteractiveAgentKind.Claude;
         var name = codex ? BackendCatalog.Codex : BackendCatalog.Claude;
         var terminal = Terminal(fake, new Dictionary<string, string?>(Desktop) { ["HOME"] = state.Path, ["CODEX_HOME"] = Path.Combine(state.Path, ".codex") });
         // The /proc probe of the pane's live native session, which the fake pane cannot provide.
-        var backend = new HerdrInteractiveBackend(terminal, kind, state.Path)
+        var backend = new HerdrInteractiveBackend(new HerdrAgentControl(terminal, readiness, log), new InteractiveTranscriptReader(terminal.Env), kind, state.Path,
+            startupTimeout: confirmation, log: log)
         {
             LiveSessionProbe = (launch, _) =>
             {
@@ -278,11 +282,14 @@ public class HerdrTerminalTests
         var bootstrap = Path.Combine(state.Path, "herdr", "atftest.bootstrap");
         Directory.CreateDirectory(Path.GetDirectoryName(bootstrap)!);
         File.WriteAllText(bootstrap, "atftest");
-        var session = await terminal.StartSessionAsync(CancellationToken.None);
-        var binding = await terminal.OpenAgentTabAsync(session, "claude: parent", state.Path, bootstrap,
-            CancellationToken.None, onCreated: created => session = created);
-        HerdrOwnedSessions.Save(new InteractiveLaunch(kind, "atftest", state.Path, null, null, bootstrap)
-        { JobId = parent.JobId }, session with { ShellPid = binding.ShellPid, ShellStartTicks = binding.ShellStartTicks });
+        if (livePane)
+        {
+            var session = shared ? await terminal.SharedSessionAsync("default", CancellationToken.None) : await terminal.StartSessionAsync(CancellationToken.None);
+            var binding = await terminal.OpenAgentTabAsync(session, "claude: parent", state.Path, bootstrap,
+                CancellationToken.None, onCreated: created => session = created);
+            HerdrOwnedSessions.Save(new InteractiveLaunch(kind, "atftest", state.Path, null, null, bootstrap)
+            { JobId = parent.JobId }, session with { ShellPid = binding.ShellPid, ShellStartTicks = binding.ShellStartTicks });
+        }
         var transcript = Path.Combine(Directory.CreateDirectory(Path.Combine(state.Path, codex ? ".codex" : ".claude", codex ? "sessions" : "projects", "scratch")).FullName,
             codex ? "rollout-test-codex-native.jsonl" : "claude-native.jsonl");
         File.WriteAllLines(transcript, codex
@@ -2700,9 +2707,489 @@ public class HerdrTerminalTests
     private sealed record Call(string[] Args, IDictionary<string, string?> Env)
     {
         public long Timestamp { get; init; }
+        public TimeSpan Timeout { get; init; }
     }
 
     // Only requested polling advances time; scheduler delays cannot consume a fake's readiness budget.
+    private const string ReadyClaude = "❯ Try a task\nbypass permissions on";
+    private const string OtherModeClaude = "❯\naccept edits on";
+    private const string LoggedOutClaude = "❯ Try a task\nbypass permissions on\nNot logged in · Please run /login";
+    private const string OldPane = "w1:p2";
+    private const string NewPane = "w1:p3";
+
+    static int Prompts(FakeHerdr fake) => fake.Snapshot().Count(c => c.Args is ["--session", _, "agent", "prompt", ..]);
+    static int Tabs(FakeHerdr fake) => fake.Snapshot().Count(c => c.Args is ["tab", "create", ..]);
+    static bool Closes(Call c) => c.Args is ["pane" or "tab", "close", ..] or ["session", "stop", ..];
+    static TimeSpan Elapsed(FakeHerdr fake, DateTimeOffset since) => fake.Clock.GetUtcNow() - since;
+
+    static void AppendTurn(TempStateDir state, bool codex, string prompt, string answer)
+    {
+        var transcript = Path.Combine(state.Path, codex ? ".codex" : ".claude", codex ? "sessions" : "projects", "scratch",
+            codex ? "rollout-test-codex-native.jsonl" : "claude-native.jsonl");
+        var user = codex
+            ? new JsonObject
+            {
+                ["type"] = "response_item",
+                ["payload"] = new JsonObject
+                {
+                    ["type"] = "message",
+                    ["role"] = "user",
+                    ["content"] = new JsonArray(new JsonObject { ["type"] = "input_text", ["text"] = prompt }),
+                },
+            }.ToJsonString()
+            : new JsonObject
+            {
+                ["type"] = "user",
+                ["isSidechain"] = false,
+                ["sessionId"] = "claude-native",
+                ["message"] = new JsonObject { ["role"] = "user", ["content"] = prompt },
+            }.ToJsonString();
+        var done = codex
+            ? new JsonObject { ["type"] = "event_msg", ["payload"] = new JsonObject { ["type"] = "task_complete", ["last_agent_message"] = answer } }.ToJsonString()
+            : """{"type":"assistant","isSidechain":false,"sessionId":"claude-native","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":""" + "\"" + answer + "\"}]}}";
+        File.AppendAllLines(transcript, [user, done]);
+        if (codex) { return; }
+        // A new tab has no bound log yet; Claude keeps it in the project directory of its working directory.
+        var slug = string.Concat(Environment.CurrentDirectory.Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-'));
+        var project = Directory.CreateDirectory(Path.Combine(state.Path, ".claude", "projects", slug));
+        File.AppendAllLines(Path.Combine(project.FullName, "claude-native.jsonl"), [user, done]);
+    }
+
+    /// <summary>A completed parent, recovered after a daemon restart, with a running dispatcher for its follow-ups.</summary>
+    private sealed class Restarted : IAsyncDisposable
+    {
+        public required JobFixture Fixture { get; init; }
+        public required TempStateDir State { get; init; }
+        public required FakeHerdr Fake { get; init; }
+        public required HerdrInteractiveBackend Backend { get; init; }
+        public required JobRecord Parent { get; init; }
+        public required FollowUpJob Follow { get; init; }
+        public required AcceptJob Accept { get; init; }
+        public required DispatchJob Dispatcher { get; init; }
+        readonly CancellationTokenSource _lifetime = new();
+        Task? _loop;
+
+        public static async Task<Restarted> Create(FakeHerdr fake, bool codex = false, bool shared = false, bool livePane = true,
+            TimeSpan? confirmation = null, TextWriter? log = null)
+        {
+            var state = new TempStateDir();
+            fake.SharedWorkspaceLabel = Path.GetFileName(state.Path);
+            var f = new JobFixture();
+            var (backend, catalog, accept, parent, _) = await CompletedParentWithLivePane(f, state, fake, codex: codex, shared: shared,
+                livePane: livePane, confirmation: confirmation, log: log);
+            // Recovery keeps a pane only when the parent's turn is complete in the transcript; the helper writes it for Claude only.
+            if (codex) { AppendTurn(state, true, "atf-corr:" + f.Store.GetRuns(parent.JobId)[^1].Correlation, "ready"); }
+            RecoverRecords(f, state);
+            var dispatcher = new DispatchJob(f.Store, catalog, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+            dispatcher.RestoreAfterRestart(f.Store.RestartCandidates());
+            var restarted = new Restarted
+            {
+                Fixture = f,
+                State = state,
+                Fake = fake,
+                Backend = backend,
+                Parent = parent,
+                Accept = accept,
+                Follow = new FollowUpJob(f.Store, JobFixture.Operator, accept),
+                Dispatcher = dispatcher,
+            };
+            restarted._loop = dispatcher.RunAsync(restarted._lifetime.Token);
+            return restarted;
+        }
+
+        public JobView Send(string? model = null, string key = "next")
+        {
+            var child = Follow.Execute(new FollowUpRequest(Parent.JobId, "next turn", key) { Model = model }).Job!;
+            Dispatcher.Signal();
+            return child;
+        }
+
+        public JobView Get(string jobId) => new GetJob(Fixture.Store, JobFixture.Operator).Execute(jobId).Job!;
+
+        public async Task<JobView> End(string jobId)
+        {
+            await Bounded.Until(() => Get(jobId).Status is not (JobStatus.Queued or JobStatus.Running), "follow-up end");
+            return Get(jobId);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _lifetime.Cancel();
+            await _loop!;
+            Dispatcher.Dispose();
+            Backend.Dispose();
+            Fixture.Dispose();
+            State.Dispose();
+        }
+    }
+
+    static void AssertNotSent(JobView job, FakeHerdr fake, string reasonCode, string reason)
+    {
+        Assert.Equal((JobStatus.Failed, reasonCode), (job.Status, job.ReasonCode));
+        Assert.Equal("not_sent", job.Delivery!.State);
+        Assert.Null(job.Delivery.SubmittedAt);
+        Assert.StartsWith("The prompt was not sent: ", job.Result);
+        Assert.Contains(reason, job.Result);
+        Assert.Contains("\"state\":\"not_sent\"", JsonSerializer.Serialize(job, IpcJson.Default.JobView));
+        Assert.Equal(0, Prompts(fake));
+    }
+
+    [Fact]
+    public Task Restart_follow_up_in_the_retained_claude_pane_completes_with_one_prompt() => RetainedPaneFollowUp(codex: false);
+
+    [Fact]
+    public Task Restart_follow_up_in_the_retained_codex_pane_completes_with_one_prompt() => RetainedPaneFollowUp(codex: true);
+
+    static async Task RetainedPaneFollowUp(bool codex)
+    {
+        Restarted? run = null;
+        var fake = new FakeHerdr
+        {
+            SharedRunning = true,
+            BootstrapFromTab = true,
+            Screen = codex ? NarrowCodexScreen : ReadyClaude,
+            OnPrompt = prompt => AppendTurn(run!.State, codex, prompt, "BRAVO"),
+        };
+        await using (run = await Restarted.Create(fake, codex))
+        {
+            var job = await run.End(run.Send().JobId);
+
+            Assert.Equal((JobStatus.Completed, "BRAVO"), (job.Status, job.Result));
+            Assert.Equal(OldPane, Assert.Single(fake.Snapshot(), c => c.Args is ["--session", _, "agent", "prompt", ..]).Args[4]);
+            Assert.Equal(1, Tabs(fake));
+            Assert.DoesNotContain(fake.Snapshot(), Closes);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    public async Task Retained_pane_that_never_shows_its_editor_is_closed_and_the_session_continues_in_a_new_tab(bool codex, bool workingFirst, bool vanishes)
+    {
+        var ready = codex ? NarrowCodexScreen : ReadyClaude;
+        Restarted? run = null;
+        DateTimeOffset start = default;
+        var fake = new FakeHerdr
+        {
+            SharedRunning = true,
+            BootstrapFromTab = true,
+            DistinctTabs = true,
+            OnPrompt = prompt => AppendTurn(run!.State, codex, prompt, "BRAVO"),
+        };
+        await using (run = await Restarted.Create(fake, codex, shared: true))
+        {
+            fake.PaneScreen = pane =>
+            {
+                if (pane == NewPane) { return ready; }
+                if (vanishes) { fake.GonePane = OldPane; }
+                return codex ? "Starting Codex" : OtherModeClaude;
+            };
+            fake.PaneStatus = pane => pane == OldPane && workingFirst && Elapsed(fake, start) < TimeSpan.FromSeconds(10) ? "working" : "idle";
+            start = fake.Clock.GetUtcNow();
+            var from = fake.Clock.GetTimestamp();
+
+            var job = await run.End(run.Send().JobId);
+
+            Assert.Equal((JobStatus.Completed, "BRAVO"), (job.Status, job.Result));
+            var calls = fake.Snapshot();
+            // A tab that is gone needs no close command: the proof is that Herdr no longer finds it.
+            var close = vanishes ? calls.First(c => c.Args is ["pane", "get", OldPane] && c.Timestamp >= from)
+                : Assert.Single(calls, c => c.Args is ["pane", "close", OldPane]);
+            var tab = calls.Last(c => c.Args is ["tab", "create", ..]);
+            var agentStart = Assert.Single(calls, c => c.Args is ["agent", "start", ..]);
+            var prompted = Assert.Single(calls, c => c.Args is ["--session", _, "agent", "prompt", ..]);
+            Assert.Equal(2, Tabs(fake));
+            Assert.True(Array.IndexOf(calls, close) < Array.IndexOf(calls, tab));
+            Assert.True(Array.IndexOf(calls, tab) < Array.IndexOf(calls, agentStart));
+            Assert.True(Array.IndexOf(calls, agentStart) < Array.IndexOf(calls, prompted));
+            Assert.Equal(NewPane, prompted.Args[4]);
+            Assert.Contains(codex ? "codex-native" : "claude-native", agentStart.Args);
+            Assert.False(File.Exists(Path.Combine(run.State.Path, "herdr", "atftest.owned.json")));
+            var halfAndPoll = TimeSpan.FromSeconds(90.25).Ticks;
+            if (!vanishes) { Assert.InRange(close.Timestamp - from, 0, halfAndPoll); }
+            Assert.InRange(prompted.Timestamp - from, 0, TimeSpan.FromSeconds(180).Ticks);
+        }
+    }
+
+    [Theory]
+    [InlineData("not_ready")]
+    [InlineData("blocked_open")]
+    [InlineData("blocked_new")]
+    [InlineData("blocked_resumed_claude")]
+    [InlineData("blocked_resumed_codex")]
+    [InlineData("control_fault")]
+    [InlineData("login")]
+    public async Task Follow_up_that_cannot_be_delivered_fails_with_prompt_not_sent(string row)
+    {
+        var resumed = row.StartsWith("blocked_resumed", StringComparison.Ordinal);
+        var fake = new FakeHerdr { SharedRunning = true, BootstrapFromTab = true, DistinctTabs = true };
+        await using var run = await Restarted.Create(fake, codex: row == "blocked_resumed_codex", shared: true, livePane: !resumed);
+        fake.PaneScreen = pane => row switch
+        {
+            "login" when pane == NewPane => LoggedOutClaude,
+            "blocked_open" or "control_fault" => ReadyClaude,
+            _ => OtherModeClaude,
+        };
+        fake.PaneStatus = pane => row == "blocked_open" || resumed || row == "blocked_new" && pane == NewPane ? "blocked" : "idle";
+        if (row == "control_fault") { fake.StatusFailsFor = OldPane; }
+        var start = fake.Clock.GetUtcNow();
+
+        var child = run.Send();
+        var job = await run.End(child.JobId);
+
+        AssertNotSent(job, fake, row == "login" ? "agent_login_required" : "prompt_not_sent", row switch
+        {
+            "not_ready" => "interactive agent not ready before prompt delivery.",
+            "control_fault" => "io_failure",
+            "login" => "run `claude` once in a terminal to log in.",
+            _ => "the agent waits for an answer in its tab.",
+        });
+        var limit = TimeSpan.FromSeconds(row is "blocked_open" or "blocked_resumed_claude" or "blocked_resumed_codex" or "control_fault" ? 1
+            : row == "not_ready" ? 180.25 : 91);
+        Assert.InRange(Elapsed(fake, start), TimeSpan.Zero, limit);
+        Assert.Equal(row is "not_ready" or "blocked_new" or "login" ? 2 : 1, Tabs(fake));
+        if (row is "blocked_open" or "control_fault" or "blocked_resumed_claude" or "blocked_resumed_codex") { Assert.DoesNotContain(fake.Snapshot(), Closes); }
+        if (row is "not_ready" or "blocked_new") { Assert.DoesNotContain(fake.Snapshot(), c => c.Args is ["pane", "close", NewPane] or ["session", "stop", ..]); }
+        if (row == "login") { Assert.Contains(fake.Snapshot(), c => c.Args is ["session", "stop", ..]); }
+        Assert.False(run.Fixture.Store.IsSessionFenced(child.JobId));
+        Assert.Null(run.Follow.Execute(new FollowUpRequest(child.JobId, "again", "again")).Error);
+    }
+
+    [Theory]
+    [InlineData("agent_not_running")]
+    [InlineData("timeout")]
+    public async Task Uncertain_claude_follow_up_is_sent_once_and_never_moves_to_a_new_tab(string answer)
+    {
+        var fake = new FakeHerdr
+        {
+            SharedRunning = true,
+            BootstrapFromTab = true,
+            Screen = ReadyClaude,
+            PromptResponse = new CapturedProcess(false, 1, $$$"""{"error":{"code":"{{{answer}}}"}}""", false, "", false),
+        };
+        await using var run = await Restarted.Create(fake, confirmation: TimeSpan.FromMilliseconds(600));
+
+        var job = await run.End(run.Send().JobId);
+
+        Assert.Equal((JobStatus.NeedsReconciliation, "interactive_delivery_not_confirmed"), (job.Status, job.ReasonCode));
+        Assert.Equal("unconfirmed", job.Delivery!.State);
+        Assert.StartsWith("ATF sent the task one time without confirmation", job.Result);
+        Assert.Contains("ATF does not send the task again.", job.Result);
+        Assert.Equal((1, 1), (Prompts(fake), Tabs(fake)));
+        Assert.DoesNotContain(fake.Snapshot(), Closes);
+    }
+
+    [Theory]
+    [InlineData("close_fails")]
+    [InlineData("record_remains")]
+    [InlineData("new_model")]
+    public async Task Old_pane_that_cannot_be_closed_never_gets_a_second_tab(string row)
+    {
+        var fake = new FakeHerdr { SharedRunning = true, BootstrapFromTab = true, DistinctTabs = true, PaneCloseFails = row != "record_remains" };
+        await using var run = await Restarted.Create(fake, shared: true);
+        fake.PaneScreen = _ =>
+        {
+            if (row == "record_remains") { fake.Replace(Replacement.ServerRestarted); }
+            return OtherModeClaude;
+        };
+
+        var job = await run.End(run.Send(model: row == "new_model" ? "sonnet" : null).JobId);
+
+        AssertNotSent(job, fake, "prompt_not_sent", "ATF could not close the old tab");
+        Assert.Contains("so it did not open a second tab for the session.", job.Result);
+        Assert.Equal(1, Tabs(fake));
+        Assert.True(File.Exists(Path.Combine(run.State.Path, "herdr", "atftest.owned.json")));
+    }
+
+    [Theory]
+    [InlineData("working", null)]
+    [InlineData("working", "sonnet")]
+    [InlineData("blocked", null)]
+    [InlineData("blocked", "sonnet")]
+    public async Task Busy_or_blocked_pane_is_never_closed_by_a_follow_up(string status, string? model)
+    {
+        Restarted? run = null;
+        DateTimeOffset start = default;
+        var fake = new FakeHerdr
+        {
+            SharedRunning = true,
+            BootstrapFromTab = true,
+            Screen = ReadyClaude,
+            OnPrompt = prompt => AppendTurn(run!.State, false, prompt, "BRAVO"),
+        };
+        await using (run = await Restarted.Create(fake, shared: true))
+        {
+            start = fake.Clock.GetUtcNow();
+            fake.PaneStatus = _ => status == "working" && model is null && Elapsed(fake, start) >= TimeSpan.FromSeconds(200) ? "idle" : status;
+            var from = fake.Clock.GetTimestamp();
+
+            var job = await run.End(run.Send(model).JobId);
+
+            if (status == "working" && model is null)
+            {
+                Assert.Equal((JobStatus.Completed, "BRAVO"), (job.Status, job.Result));
+                var prompted = Assert.Single(fake.Snapshot(), c => c.Args is ["--session", _, "agent", "prompt", ..]);
+                Assert.True(prompted.Timestamp - from >= TimeSpan.FromSeconds(200).Ticks);
+                Assert.Equal(OldPane, prompted.Args[4]);
+            }
+            else
+            {
+                AssertNotSent(job, fake, "prompt_not_sent", status == "blocked" ? "the agent waits for an answer in its tab." : "the agent is still busy in its open tab.");
+                Assert.InRange(Elapsed(fake, start), TimeSpan.Zero, TimeSpan.FromSeconds(2));
+            }
+            Assert.Equal(1, Tabs(fake));
+            Assert.DoesNotContain(fake.Snapshot(), c => Closes(c) || c.Args is ["agent", "send-keys", ..]);
+            Assert.NotNull(run.Backend.LaunchIdentity("claude-native"));
+        }
+    }
+
+    [Fact]
+    public async Task Not_sent_and_deferred_log_lines_have_a_time_and_the_job_id()
+    {
+        var written = new StringWriter();
+        var log = TextWriter.Synchronized(written);
+        DateTimeOffset start = default;
+        var fake = new FakeHerdr { SharedRunning = true, BootstrapFromTab = true, DistinctTabs = true };
+        await using var run = await Restarted.Create(fake, shared: true, log: log);
+        fake.PaneScreen = _ => OtherModeClaude;
+        start = fake.Clock.GetUtcNow();
+        fake.PaneStatus = pane => pane == OldPane && Elapsed(fake, start) < TimeSpan.FromSeconds(10) ? "working" : "idle";
+
+        var child = run.Send();
+        await run.End(child.JobId);
+
+        var lines = written.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        foreach (var kind in (string[])["agent busy", "the open tab is not ready", "prompt not sent"])
+        {
+            var line = Assert.Single(lines, line => line.Contains(kind, StringComparison.Ordinal));
+            Assert.Matches(@"^\[atf-daemon\] \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z ", line);
+            Assert.Contains("job " + child.JobId, line);
+        }
+    }
+
+    [Theory]
+    [InlineData("slow_start")]
+    [InlineData("working_at_limit")]
+    [InlineData("busy_past_limit")]
+    [InlineData("editor_at_limit")]
+    [InlineData("ready_after_long_work")]
+    [InlineData("no_time_to_start")]
+    public async Task Working_and_a_slow_start_never_extend_the_startup_limit(string row)
+    {
+        var total = TimeSpan.FromSeconds(180);
+        Restarted? run = null;
+        DateTimeOffset start = default;
+        var fake = new FakeHerdr
+        {
+            SharedRunning = true,
+            BootstrapFromTab = true,
+            DistinctTabs = true,
+            OnPrompt = prompt => AppendTurn(run!.State, false, prompt, "BRAVO"),
+        };
+        await using (run = await Restarted.Create(fake, shared: true))
+        {
+            var oldWorksFor = TimeSpan.FromSeconds(row is "busy_past_limit" or "ready_after_long_work" ? 200 : row == "slow_start" ? 10 : 0);
+            fake.PaneScreen = pane => row == "ready_after_long_work" ? ReadyClaude
+                // One poll before the limit the editor shows, too late for its one settled second.
+                : row == "editor_at_limit" && pane == NewPane && Elapsed(fake, start) >= total - TimeSpan.FromSeconds(0.5) ? ReadyClaude
+                : OtherModeClaude;
+            fake.PaneStatus = pane => pane == OldPane ? Elapsed(fake, start) < oldWorksFor ? "working" : "idle"
+                : row == "working_at_limit" ? "working" : "idle";
+            if (row == "slow_start") { fake.OnAgentStart = () => fake.Clock.Advance(TimeSpan.FromSeconds(60)); }
+            if (row == "no_time_to_start") { fake.OnTabCreate = () => fake.Clock.Advance(TimeSpan.FromSeconds(100)); }
+            start = fake.Clock.GetUtcNow();
+            var from = fake.Clock.GetTimestamp();
+
+            var child = run.Send();
+            var job = await run.End(child.JobId);
+
+            var calls = fake.Snapshot();
+            if (row == "ready_after_long_work")
+            {
+                Assert.Equal(JobStatus.Completed, job.Status);
+                Assert.Equal((1, 1), (Prompts(fake), Tabs(fake)));
+                return;
+            }
+            AssertNotSent(job, fake, "prompt_not_sent", row == "working_at_limit" ? "the agent is still busy in its open tab."
+                : row == "no_time_to_start" ? "interactive launch failed" : "interactive agent not ready");
+            if (row == "slow_start")
+            {
+                var agentStart = Assert.Single(calls, c => c.Args is ["agent", "start", ..]);
+                var remaining = total - TimeSpan.FromTicks(agentStart.Timestamp - from);
+                Assert.InRange(TimeSpan.FromMilliseconds(int.Parse(agentStart.Args[Array.IndexOf(agentStart.Args, "--timeout") + 1], System.Globalization.CultureInfo.InvariantCulture)), TimeSpan.Zero, remaining);
+                Assert.InRange(agentStart.Timeout, TimeSpan.Zero, remaining);
+                Assert.InRange(Elapsed(fake, start), total - TimeSpan.FromSeconds(1), total + TimeSpan.FromSeconds(1));
+            }
+            if (row == "working_at_limit") { Assert.DoesNotContain(calls, c => c.Args is ["pane", "close", NewPane] or ["session", "stop", ..]); }
+            if (row == "busy_past_limit")
+            {
+                Assert.Equal(1, Tabs(fake));
+                Assert.DoesNotContain(calls, Closes);
+            }
+            if (row == "no_time_to_start")
+            {
+                Assert.DoesNotContain(calls, c => c.Args is ["agent", "start", ..]);
+                Assert.Contains(calls, c => c.Args is ["session", "stop", ..]);
+            }
+            fake.Clock.Advance(TimeSpan.FromMinutes(10));
+            await Task.Delay(300, TestContext.Current.CancellationToken);
+            Assert.Equal(0, Prompts(fake));
+        }
+    }
+
+    [Theory]
+    [InlineData("not_ready")]
+    [InlineData("login")]
+    [InlineData("other_backend")]
+    public async Task Follow_up_without_an_open_tab_keeps_its_outcomes(string row)
+    {
+        if (row == "other_backend")
+        {
+            using var fixture = new JobFixture();
+            var stored = fixture.Submit("stored");
+            var claim = fixture.Store.BeginNextAttempt()!;
+            Assert.True(fixture.Store.EndUnsuccessfully(new RunRef(stored.JobId, claim.RunId, claim.Generation, claim.Correlation),
+                JobStatus.Failed, "backend_not_started", "agent_not_ready"));
+            var view = fixture.Get().Execute(stored.JobId).Job!;
+            Assert.Equal(("backend_not_started", "agent_not_ready", "unconfirmed"), (view.ReasonCode, view.Result, view.Delivery!.State));
+            return;
+        }
+        var fake = new FakeHerdr { BootstrapFromTab = true, Screen = row == "login" ? LoggedOutClaude : OtherModeClaude };
+        await using var run = await Restarted.Create(fake, livePane: false, confirmation: TimeSpan.FromMilliseconds(600));
+
+        var job = await run.End(run.Send().JobId);
+
+        Assert.Equal(row == "login" ? (JobStatus.Failed, "agent_login_required") : (JobStatus.NeedsReconciliation, "interactive_delivery_not_confirmed"),
+            (job.Status, job.ReasonCode));
+        Assert.Equal("unconfirmed", job.Delivery!.State);
+        Assert.DoesNotContain("The prompt was not sent", job.Result);
+    }
+
+    [Fact]
+    public async Task Uncertain_start_of_the_replacement_tab_keeps_the_session_fenced()
+    {
+        var fake = new FakeHerdr { SharedRunning = true, BootstrapFromTab = true, DistinctTabs = true, SessionStopFails = true };
+        await using var run = await Restarted.Create(fake, shared: true);
+        fake.PaneScreen = _ => OtherModeClaude;
+        // Not a Herdr error, so the start itself is uncertain; the stop of its session fails too.
+        fake.OnAgentStart = () => throw new NotSupportedException("lost the start");
+
+        var child = run.Send();
+        var job = await run.End(child.JobId);
+
+        Assert.Equal((JobStatus.NeedsReconciliation, "launch_failed", "not_sent"), (job.Status, job.ReasonCode, job.Delivery!.State));
+        Assert.StartsWith("The prompt was not sent: ", job.Result);
+        Assert.Equal(0, Prompts(fake));
+        Assert.True(run.Fixture.Store.IsSessionFenced(child.JobId));
+        Assert.Equal(JobErrors.ParentNotReady, run.Follow.Execute(new FollowUpRequest(child.JobId, "again", "again")).Error);
+        var other = run.Accept.Execute(new SubmitJobRequest("other", "other", null, false) { Backend = BackendCatalog.Claude }).Job!;
+        run.Dispatcher.Signal();
+        await Bounded.Until(() => run.Get(other.JobId).Status != JobStatus.Queued, "another job starts");
+    }
+
     private sealed class PollClock : TimeProvider
     {
         long _timestamp;
@@ -2742,6 +3229,18 @@ public class HerdrTerminalTests
 
         public SpawnFault Fault { get; init; }
 
+        /// <summary>Every tab after the first gets the pane w1:p3 and the tab w1:t3, so a test can tell them apart.</summary>
+        public bool DistinctTabs { get; init; }
+        /// <summary>The screen and the status of one pane; null keeps the answer for all panes.</summary>
+        public Func<string, string?>? PaneScreen { get; set; }
+        public Func<string, string?>? PaneStatus { get; set; }
+        /// <summary>A pane that `pane get` no longer finds.</summary>
+        public string? GonePane { get; set; }
+        /// <summary>A pane whose `agent get` fails.</summary>
+        public string? StatusFailsFor { get; set; }
+        public bool SessionStopFails { get; init; }
+        public Action? OnTabCreate { get; set; }
+
         public bool Preexisting { get; init; }
         public bool SharedRunning { get; init; }
 
@@ -2760,7 +3259,7 @@ public class HerdrTerminalTests
         public bool SharedWorkspaceInitiallyAbsent { get; init; }
         public bool UnreadableWorkspaceList { get; init; }
         public TimeSpan WorkspaceListDelay { get; init; }
-        public string SharedWorkspaceLabel { get; init; } = "work";
+        public string SharedWorkspaceLabel { get; set; } = "work";
         public bool TabReplaced { get; set; }
         public bool DefaultRunning { get; set; } = true;
         public bool NoAgents { get; set; }
@@ -2840,8 +3339,28 @@ public class HerdrTerminalTests
         public async Task<CapturedProcess> CaptureAsync(ProcessStartInfo psi, TimeSpan timeout, int maxStdoutBytes, int maxStderrBytes, CancellationToken cancellationToken)
         {
             string[] args = [.. psi.ArgumentList];
-            lock (Calls) { Calls.Add(new(args, new Dictionary<string, string?>(psi.Environment)) { Timestamp = Clock.GetTimestamp() }); }
+            lock (Calls) { Calls.Add(new(args, new Dictionary<string, string?>(psi.Environment)) { Timestamp = Clock.GetTimestamp(), Timeout = timeout }); }
             if (args is ["workspace", "list"] && WorkspaceListDelay > TimeSpan.Zero) { await Task.Delay(WorkspaceListDelay, cancellationToken); }
+            if (!DistinctTabs) { return Answer(args); }
+            var second = args.Any(a => a is "w1:p3" or "w1:t3") || args is ["tab", "create", ..] && Snapshot().Count(c => c.Args is ["tab", "create", ..]) > 1;
+            var answer = Answer([.. args.Select(a => a == "w1:p3" ? "w1:p2" : a == "w1:t3" ? "w1:t2" : a)], args);
+            return second ? answer with { Stdout = answer.Stdout.Replace("w1:p2", "w1:p3").Replace("w1:t2", "w1:t3") } : answer;
+        }
+
+        CapturedProcess Answer(string[] args, string[]? actual = null)
+        {
+            // The pane the command names, before the second pane was read as the first one.
+            var pane = (actual ?? args) switch
+            {
+                ["agent", "read" or "get", var id, ..] => id,
+                _ => "",
+            };
+            if (args is ["pane", "get", _] && (actual ?? args)[2] == GonePane) { return Err("pane_not_found"); }
+            if (args is ["agent", "get", ..] && pane == StatusFailsFor) { return Err("io_failure"); }
+            if (args is ["agent", "read", ..] && PaneScreen?.Invoke(pane) is { } screen) { return Ok(screen); }
+            if (args is ["agent", "get", ..] && PaneStatus?.Invoke(pane) is { } status) { return Ok("{\"result\":{\"agent\":{\"status\":\"" + status + "\"}}}"); }
+            if (args is ["session", "stop", ..] && SessionStopFails) { return Err("stop_failed"); }
+            if (args is ["tab", "create", ..]) { OnTabCreate?.Invoke(); }
             return args switch
             {
                 ["--version"] => Installed ? Ok("herdr 0.8.2") : new CapturedProcess(false, 127, "", false, "not found", false),

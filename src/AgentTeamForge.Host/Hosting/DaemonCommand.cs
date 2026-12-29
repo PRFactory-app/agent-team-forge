@@ -563,7 +563,7 @@ public static class DaemonCommand
             + $"{state.Path}, copy a backup to {state.Database}{(OperatingSystem.IsWindows() ? "" : ", chmod 600 it")}, then run atf start");
     }
 
-    static void Log(string message) => Console.Error.WriteLine($"[atf-daemon] {DateTime.UtcNow:yyyy-MM-dd'T'HH:mm:ss.fff'Z'} {message}");
+    static void Log(string message) => DaemonLog.Write(message);
 
     /// <summary>Copies stderr to the log one whole line per append, so concurrent writers never split a line.</summary>
     sealed class DaemonLogWriter(TextWriter? stderr, AppendOnlyFile file) : TextWriter

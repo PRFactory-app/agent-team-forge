@@ -129,6 +129,11 @@ that thread and agent name, even after a daemon restart. `stop_job` on that
 job releases the fence; the queued message may still run. If `codex queue`
 never started, the turn falls back to resume. Dead or unverifiable sessions, larger
 prompts and Pi use the usual resume path. No wake hooks are used.
+A follow-up to an open Claude or Codex tab in Herdr sends the prompt in that
+tab. If the idle tab is not ready for input, ATF closes it, proves the close and
+resumes the session in a new tab; a session never has two live tabs. A prompt
+that ATF proved unsent ends the job with the reason instead of a confirmation
+wait ([ADR 0008](adr/0008-never-replay-uncertain-prompts.md)).
 `interrupt=true` cancels the running parent turn and accepts the new job
 atomically. Queued follow-ups remain durable across restart; a fenced
 parent is reported as `parent_needs_reconciliation`.

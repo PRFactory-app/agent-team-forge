@@ -24,6 +24,16 @@ public sealed class ChatModelTests
     }
 
     [Fact]
+    public void Unconfirmed_delivery_is_explained_as_uncertain()
+    {
+        static string Explain(string code) => (string)Eval($"AtfLib.reconciliationExplanation({{reason_code: '{code}'}})")!;
+
+        Assert.Contains("Delivery could not be confirmed", Explain("interactive_delivery_not_confirmed"));
+        Assert.Equal("The daemon restarted before it could confirm the turn ended; this session needs recovery.", Explain("daemon_restart_uncertain"));
+        Assert.Equal("The agent’s completion could not be confirmed; this session needs recovery.", Explain("interactive_completion_unobserved"));
+    }
+
+    [Fact]
     public void Thread_chain_orders_turns_oldest_first_and_reports_a_missing_parent()
     {
         const string jobs = """

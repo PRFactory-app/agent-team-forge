@@ -75,7 +75,15 @@ long Herdr, Windows Terminal and macOS launches wait for the agent to be ready a
 confirm the prompt. A prompt that times out is never resent; the job stays
 under observation and then becomes `needs_reconciliation`
 ([ADR 0008](adr/0008-never-replay-uncertain-prompts.md)). For Codex in Herdr,
-the result text tells if ATF sent the task.
+and for a follow-up to an open tab, the result text tells if ATF sent the task.
+
+A follow-up to an open Claude or Codex tab in Herdr has one startup limit for
+the whole delivery. The open tab gets at most half of it. If the agent is idle
+but its tab is not ready for input, ATF closes the tab and resumes the same
+session in a new tab, which gets the rest of the limit. ATF does not close the
+tab of an agent that works or waits for an answer. A follow-up that ATF did not
+send ends as `failed` with `prompt_not_sent`, and `delivery.state` is
+`not_sent`. A work period of the agent does not restart this limit.
 
 An interactive agent that ends its turn on its own background task (for
 example a long build) keeps the job `running` with `waiting: background_task`
