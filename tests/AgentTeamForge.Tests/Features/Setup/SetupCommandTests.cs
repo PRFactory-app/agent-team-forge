@@ -1,3 +1,4 @@
+using AgentTeamForge.DAL.Files;
 using AgentTeamForge.Host.Features.Setup;
 using AgentTeamForge.Host.Hosting;
 using AgentTeamForge.Tests.Support;
@@ -27,6 +28,7 @@ public sealed class SetupCommandTests
     [Fact]
     public void StableBinaryFollowsCurrentReleaseLink()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "install.sh makes the current and bin/atf links; install.ps1 copies the files and makes no link");
         using var temp = new TempStateDir();
         var home = temp.File("home");
         var release = Path.Combine(home, ".local", "share", "agentteamforge", "releases", "v1");
@@ -44,6 +46,7 @@ public sealed class SetupCommandTests
     [Fact]
     public void CurrentRelease_MapsOldReleaseImageToCurrent()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "install.sh makes the current and bin/atf links; install.ps1 copies the files and makes no link");
         using var temp = new TempStateDir();
         var home = temp.File("home");
         var root = Path.Combine(home, ".local", "share", "agentteamforge");
@@ -208,6 +211,7 @@ public sealed class SetupCommandTests
         var state = temp.File("state");
         var registered = new HashSet<string>();
         var failCodex = true;
+        var binary = Path.GetFullPath("/tmp/atf");
         (int, string) Runner(string tool, IReadOnlyList<string> args)
         {
             if (args[0] == "--version")
@@ -217,7 +221,7 @@ public sealed class SetupCommandTests
             if (args[1] == "get")
             {
                 return registered.Contains(tool)
-                    ? (0, $"Scope: User config\n enabled: true\n Command: /tmp/atf\n Args: mcp --state-dir {state}\n") : (1, "missing");
+                    ? (0, $"Scope: User config\n enabled: true\n Command: {binary}\n Args: mcp --state-dir {state}\n") : (1, "missing");
             }
             if (tool == "codex" && failCodex)
             {
@@ -234,7 +238,7 @@ public sealed class SetupCommandTests
         int firstResult;
         try
         {
-            firstResult = SetupCommand.Run(options, Runner, "/tmp/atf", homePath: home);
+            firstResult = SetupCommand.Run(options, Runner, binary, homePath: home);
         }
         finally
         {
@@ -242,10 +246,12 @@ public sealed class SetupCommandTests
         }
         Assert.Equal(0, firstResult);
         Assert.Contains("claude", registered);
-        Assert.Contains("codex mcp add agentteamforge -- /tmp/atf mcp --state-dir", error.ToString());
+        Assert.Contains(OperatingSystem.IsWindows()
+            ? $"codex 'mcp' 'add' 'agentteamforge' '--' '{binary}' 'mcp' '--state-dir' '{state.Replace("'", "''")}'"
+            : "codex mcp add agentteamforge -- /tmp/atf mcp --state-dir", error.ToString());
         failCodex = false;
         Assert.Equal(0, SetupCommand.Run(new Dictionary<string, string> { ["state-dir"] = state, ["force"] = "true" },
-            Runner, "/tmp/atf", homePath: home, interactive: false));
+            Runner, binary, homePath: home, interactive: false));
         Assert.Equal(2, registered.Count);
         Assert.Equal("headless", SetupCommand.ConfiguredMode(StateDirectory.Open(state)));
     }
@@ -253,10 +259,7 @@ public sealed class SetupCommandTests
     [Fact]
     public void ManualRegistrationCommandIsShellQuoted()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "checks POSIX shell quoting; PartialRegistrationFailureCanBeRerun checks the PowerShell quoting on Windows");
         using var temp = new TempStateDir();
         var state = temp.File("state;id $(x) 'q'");
         static (int, string) Runner(string tool, IReadOnlyList<string> args) =>
@@ -358,11 +361,7 @@ public sealed class SetupCommandTests
     [Fact]
     public void WtModeIsRejectedOnLinuxBeforeCreatingState()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
-
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "wt mode is available on Windows");
         using var temp = new TempStateDir();
         var dir = temp.File("state");
         Assert.Equal(64, SetupCommand.Run(new Dictionary<string, string> { ["mode"] = "wt", ["state-dir"] = dir }));
@@ -486,10 +485,7 @@ public sealed class SetupCommandTests
     [Fact]
     public void CheckReportsAGroupReadableDatabaseWithTheFix()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "a private-file check also exists on Windows, but this test sets Unix file modes and expects a chmod command");
         using var temp = new TempStateDir();
         var state = temp.File("state");
         Assert.Equal(0, InitCommand.Run(state, testProfile: true, queueLimit: null, maxRuntimeSeconds: null));
@@ -580,8 +576,7 @@ public sealed class SetupCommandTests
     [Fact]
     public async Task StartedDaemonIsNotADescendantOfItsStarter()
     {
-        if (!OperatingSystem.IsLinux()) { return; }
-
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "reads the parent process from /proc; Windows starts the daemon as a detached direct child");
         using var rig = new SpikeRig();
         await rig.InitAsync();
         // The in-process starter is this test process, as an MCP bridge is for its autostarted daemon.
@@ -596,8 +591,7 @@ public sealed class SetupCommandTests
     [Fact]
     public async Task StartWithoutSetsidStillStartsAndWarnsInDaemonLog()
     {
-        if (!OperatingSystem.IsLinux()) { return; }
-
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only the Linux start uses setsid from util-linux");
         using var rig = new SpikeRig();
         await rig.InitAsync();
         Assert.Equal(0, await SetupCommand.StartAsync(new Dictionary<string, string> { ["state-dir"] = rig.StateDir },
@@ -682,7 +676,7 @@ public sealed class SetupCommandTests
             var state = StateDirectory.Open(rig.StateDir);
             var pid = DaemonLock.ReadOwnerPid(state.LockFile);
             Assert.True(pid > 0);
-            Assert.Single(File.ReadLines(Path.Combine(rig.StateDir, "daemon.log")),
+            Assert.Single(LiveFiles.ReadLines(Path.Combine(rig.StateDir, "daemon.log")),
                 line => line.StartsWith("[atf-daemon] ", StringComparison.Ordinal) && line.Contains(" ready pid=", StringComparison.Ordinal));
             Assert.All(bridges, bridge => Assert.False(bridge.Process.HasExited));
 
@@ -706,8 +700,7 @@ public sealed class SetupCommandTests
     [Fact]
     public async Task StartedDaemonHasItsOwnSessionAndOnlyExplicitStandardHandles()
     {
-        if (!OperatingSystem.IsLinux()) { return; }
-
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Windows also keeps the caller's handles out of the daemon, but this test reads the session, umask, file descriptors and cgroup from /proc");
         using var rig = new SpikeRig();
         await rig.InitAsync();
         var sentinelPath = Path.Combine(Path.GetDirectoryName(rig.StateDir)!, "caller-fd");
@@ -749,6 +742,7 @@ public sealed class SetupCommandTests
     [Fact]
     public void LoginAutostartWritesAndRemovesLinuxUnitAndMacPlistInTempHome()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "systemd units and launchd plists exist only on Linux and macOS");
         using var temp = new TempStateDir();
         var home = temp.File("home");
         var calls = new List<string>();
@@ -784,6 +778,7 @@ public sealed class SetupCommandTests
     [Fact]
     public void LaunchAgentIsLoadedOnEnableUnloadedOnDisableAndRestoredOnFailure()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "launchd exists only on macOS");
         using var temp = new TempStateDir();
         var home = temp.File("home");
         var path = LoginAutostart.FilePath(home, "macos");
@@ -845,10 +840,7 @@ public sealed class SetupCommandTests
     [InlineData("/home/safe/atf")]
     public void AutostartRequiresForceForUnsafeBinaryOrState(string binary)
     {
-        if (!OperatingSystem.IsLinux())
-        {
-            return;
-        }
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "the refusal is not Linux-only, but the test checks a systemd unit; on Windows it would write the real registry Run key");
         using var temp = new TempStateDir();
         var dir = temp.File("state");
         var home = temp.File("home");
@@ -899,6 +891,7 @@ public sealed class SetupCommandTests
     [Fact]
     public void FailedSystemdEnableRestoresUnitAndChoiceTracksInstalledFile()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "systemd exists only on Linux");
         using var temp = new TempStateDir();
         var home = temp.File("home");
         var path = LoginAutostart.FilePath(home, "linux");
@@ -931,10 +924,7 @@ public sealed class SetupCommandTests
     [Fact]
     public void A_hanging_client_probe_times_out_with_a_clear_message()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "the time limit also exists on Windows, but the fake client is a Unix shell script");
         using var temp = new TempStateDir();
         var tool = temp.File("hangs");
         FakeExecutable.Write(tool, "#!/bin/sh\nexec sleep 60\n");
