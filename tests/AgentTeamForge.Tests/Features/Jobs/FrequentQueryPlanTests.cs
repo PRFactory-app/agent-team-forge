@@ -22,6 +22,7 @@ public sealed class FrequentQueryPlanTests
         ["held count"] = (JobStore.RunningPeerCountSql, ["jobs", "j"]),
         ["session fenced"] = (JobStore.SessionFencedSql, ["jobs", "j"]),
         ["session peers"] = (JobStore.SessionPeers, ["jobs", "j"]),
+        ["queue place"] = (JobStore.QueuePlaceSql, ["jobs", "j", "i"]),
         ["earlier turn"] = (JobStore.EarlierTurnSql, ["k", "q", "jobs"]),
         ["pending wakes"] = (WakeStore.PendingSql, ["j", "e", "p"]),
         ["pending parks"] = (WakeStore.PendingParksSql, ["j"]),

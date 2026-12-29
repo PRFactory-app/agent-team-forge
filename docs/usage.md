@@ -77,6 +77,17 @@ this branch") or call the MCP tools directly:
    ends it as failed with the error reason. Both release the next queued turn.
    `send_message(job_id=..., text=..., idempotency_key=...)` uses this same
    managed follow-up path. `send_message(to=...)` remains inbox messaging.
+   If the answer has a `job.queue` object, the message waits:
+   - `state` is `waiting`: `position` is the number of turns in front (1 means
+     that it is the next turn to run). `job_in_front` is the job directly in
+     front.
+   - `state` is `unknown`: ATF accepted the job but could not read its place.
+   - No `queue` object means that no turn of this agent is in front.
+
+   `get_job` gives the present place of a queued job. A turn with
+   `interrupt=true` replaces the running turn, but runs after the follow-ups
+   that were already in the queue. A wait for a job limit or an account limit
+   does not give a place.
 5. **Stop** a queued or running job with `stop_job(job_id=...)`. Its queued
    descendants are cancelled. Later turns originally addressed to an earlier
    job remain queued in order, even if they followed the stopped job. Use
