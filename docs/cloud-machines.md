@@ -7,7 +7,8 @@ rents machines. For the full reference, see [install](install.md), [usage](usage
 ## What the machine must have
 
 - Linux x64 with glibc. ATF is tested on Ubuntu 24.04. Linux arm64 and musl are not supported.
-- ATF 0.2.22 or newer. `atf drain` starts in this version. The script below installs the latest stable release.
+- ATF 0.2.24 or newer. `atf drain` starts in 0.2.23, and the connection check of the script starts in 0.2.24. The script
+  below installs the latest stable release.
 - Outgoing HTTPS to PRFactory, to the Git host, to the release downloads and to the agent vendor. No incoming
   connection is necessary.
 - `curl`, `tar`, CA certificates and Git.
@@ -65,7 +66,6 @@ TOKEN_FILE=/run/secrets/prfactory-worker-token
 REPO_ID=00000000-0000-0000-0000-000000000000
 REPO_URL=https://git.example.com/team/project.git
 REPO_DIR=$HOME/repos/project
-ONLINE_LIMIT=120
 
 fail() { echo "error: $*" >&2; exit 1; }
 export PATH="$HOME/.local/bin:$PATH"
@@ -91,31 +91,19 @@ git -C "$REPO_DIR" ls-remote origin HEAD >/dev/null
 [ -r "$TOKEN_FILE" ] || fail "cannot read $TOKEN_FILE"
 atf stop
 atf prfactory connect --url "$PRFACTORY_URL" --repo "$REPO_ID=$REPO_DIR" <"$TOKEN_FILE"
-log=${XDG_STATE_HOME:-$HOME/.local/state}/agentteamforge/daemon.log
-before=0
-[ ! -f "$log" ] || before=$(wc -c <"$log")
 atf start
-end=$(($(date +%s) + ONLINE_LIMIT))
-while :; do
-  new=$(tail -c "+$((before + 1))" "$log")
-  case $new in
-    *'PRFactory machine registered: '*) echo 'The machine is online in PRFactory.'; exit 0 ;;
-    *'PRFactory worker token rejected'*) fail 'PRFactory rejected the worker token' ;;
-  esac
-  [ "$(date +%s)" -lt "$end" ] || break
-  sleep 1
-done
-printf '%s\n' "$new" | grep PRFactory | tail -n 3 >&2 || :
-fail "the machine is not online after $ONLINE_LIMIT seconds; read $log"
+atf prfactory status --wait-seconds 120 >/dev/null || fail 'the machine is not online in PRFactory'
+echo 'The machine is online in PRFactory.'
 ```
 
-For more repositories, repeat the clone step and the `--repo` option.
+For more repositories, repeat the clone step and the `--repo` option. If the command from PRFactory has
+`--token-scope tenant-wide`, add this option to the `atf prfactory connect` command in the script.
 
 CAUTION: Do not run the script again while work runs. The script stops the daemon. Run `atf drain` first.
 
-`atf prfactory status` shows the server, the repositories, a rejected token and an intake that is off. It does not
-show a network failure, and it does not show that the machine is online. `daemon.log` in the state directory shows
-these facts. The default state directory is `~/.local/state/agentteamforge`.
+`atf prfactory status` shows the connection state. It ends with exit code 0 only if PRFactory accepted this machine
+recently. If not, it writes the reason to stderr, for example a rejected token or a server that does not answer. For the
+details, see [Check the connection](prfactory-connector.md#check-the-connection).
 
 If the machine must also open GitHub pull requests, sign in with `gh`. Then add `--github-user` to the
 `atf prfactory connect` command. This is not necessary to get the machine online.
