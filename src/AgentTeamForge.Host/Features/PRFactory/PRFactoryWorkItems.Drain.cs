@@ -20,6 +20,8 @@ public sealed record DrainTicketRun(Func<IReadOnlyList<string>> TicketJobs, Func
 public sealed partial class PRFactoryWorkItems
 {
     internal const string DrainResumeKey = "prf-drain:";
+    // Marks the publication and the release of a drain: only such a release lets this machine claim its own handover again.
+    const string DrainTag = "atf-drain";
     const int UncertainStopAttempts = 20;
     static readonly TimeSpan StopRetry = TimeSpan.FromMilliseconds(500);
 
@@ -127,7 +129,7 @@ public sealed partial class PRFactoryWorkItems
                 (JobStatus.Running or JobStatus.NeedsReconciliation))
             && teams.ExternalMembers(server, id).All(member => member.Closed);
         await PublishAndReleaseAsync(item, workspace, item.LeaseToken!.Value, item.RepositoryId!.Value, team.MachineId!.Value,
-            team.AtfJobId!, "atf-drain", "machine-drain", Quiescent, ct, () => run.Step("releasing the ticket"));
+            team.AtfJobId!, DrainTag, "machine-drain", Quiescent, ct, () => run.Step("releasing the ticket"));
         return null;
     }
 

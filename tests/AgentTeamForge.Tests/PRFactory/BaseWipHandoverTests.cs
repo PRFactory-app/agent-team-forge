@@ -783,6 +783,36 @@ public sealed class BaseWipHandoverTests
     }
 
     [Fact]
+    public async Task A_requested_handover_that_comes_back_from_another_machine_is_claimed_again()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var item = Work("Implementation");
+        using var a = new ChainHarness(item);
+        a.Server.BaseWipSupported = true;
+        a.Server.ReleaseRequeues = true;
+        using var b = new ChainHarness(a);
+        foreach (var (machine, releases) in new[] { (a, 1), (b, 2) })
+        {
+            a.Server.HandoverRequested = false;
+            await machine.Adapter(baseWip: true).TickAsync(machine.MachineId, ct);
+            Assert.Equal(machine.MachineId, a.Server.Owner);
+            var (_, run) = machine.StartOne();
+            Assert.True(machine.Store.Complete(run, "done"));
+            a.Server.HandoverRequested = true;
+            for (var i = 0; i < 5 && a.Server.Releases.Count < releases; i++)
+            {
+                await machine.Adapter(baseWip: true).TickAsync(machine.MachineId, ct);
+            }
+            Assert.Equal(releases, a.Server.Releases.Count);
+        }
+        a.Server.HandoverRequested = false;
+
+        await a.Adapter(baseWip: true).TickAsync(a.MachineId, ct);
+
+        Assert.Equal(a.MachineId, a.Server.Owner);
+    }
+
+    [Fact]
     public async Task Release_check_exempts_only_untracked_top_level_ticket_documents()
     {
         using var root = new AgentTeamForge.Tests.Support.TempStateDir();

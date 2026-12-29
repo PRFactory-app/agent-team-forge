@@ -415,7 +415,7 @@ during the wait. At the end, the daemon stops.
 | Option | Meaning |
 |---|---|
 | no `--timeout-seconds` | The default. There is no limit, and ATF hands nothing over. |
-| `--timeout-seconds 600` | After 600 seconds, ATF hands the unfinished work over to another machine. |
+| `--timeout-seconds 600` | After 600 seconds, ATF hands the unfinished work back to PRFactory. |
 | `--timeout-seconds 0` | ATF hands the work over at once. |
 
 `SECONDS` is a whole number, 0 or more. The handover and the daemon stop take at most 5 minutes more.
@@ -437,6 +437,11 @@ fi
 
 The intake of PRFactory work stays off until you run `atf start`. A client command or the login autostart can start
 the daemon, but they do not turn the intake on. `atf prfactory status` shows that the intake is off.
+
+After a drain handover, another machine can continue the ticket. This machine can also continue it, after you run
+`atf start`. The first machine that claims the ticket starts from the WIP commit. After a handover that PRFactory
+requests, this machine does not take the ticket back. It can claim the ticket again only after another machine also
+handed it over.
 
 The handover pushes a WIP branch:
 
@@ -594,7 +599,7 @@ of these reasons; `details` names the files, commits or jobs:
 | Reason | Meaning |
 | --- | --- |
 | `phase_unknown` | No record connects the directory to a phase. |
-| `released` | The work was released to another machine. |
+| `released` | The work was handed over, for this machine or another one to continue. |
 | `phase_not_finished` | The phase did not complete successfully: it runs, is held, failed or was cancelled. |
 | `finish_time_unknown` | The stored finish time cannot be read. |
 | `finished_less_than_one_day` | The one-day limit did not end; `details` gives the time. |

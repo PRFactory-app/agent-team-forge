@@ -206,17 +206,25 @@ public sealed partial class PRFactoryWorkItems(
 
     static readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> LimitPaused = new();
 
-    // A higher attempt of a failed or cancelled item gets a fresh team and session; any other known team blocks the claim.
+    // A higher attempt of a failed or cancelled item gets a fresh team and session. So does an item that this machine handed
+    // over with a drain, and one that comes back after another machine handed it over. Any other known team blocks the claim;
+    // that includes the offer that directly follows a handover PRFactory requested, which must move the item away.
     bool ReleaseForRetry(PRFactoryTeamRecord known, PRFactoryWorkItem offered)
     {
-        if (known.State != "failed") { return false; }
+        var handedOver = known.State == "completed" && handovers?.Release(WorkspaceKey(offered.Id)) is { ReleaseId: var released }
+            && (released.EndsWith(":" + DrainTag, StringComparison.Ordinal)
+                || offered.HandoverReleaseId is { Length: > 0 } latest && latest != released);
+        if (!handedOver && known.State != "failed") { return false; }
         var previous = JsonSerializer.Deserialize(known.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem);
-        if (previous is null || offered.AttemptCount <= previous.AttemptCount || !teams.ReleaseFailed(server, offered.Id))
+        if (!handedOver && (previous is null || offered.AttemptCount <= previous.AttemptCount)
+            || !teams.ReleaseEnded(server, offered.Id))
         {
             return false;
         }
         lastQuestion.TryRemove(QuestionKey(offered.Id), out _);
-        log?.Invoke($"PRFactory work item {offered.Id:D} attempt {offered.AttemptCount} offered after failed attempt {previous.AttemptCount}; previous team released");
+        log?.Invoke(handedOver
+            ? $"PRFactory work item {offered.Id:D} offered again after a handover; previous team released"
+            : $"PRFactory work item {offered.Id:D} attempt {offered.AttemptCount} offered after failed attempt {previous!.AttemptCount}; previous team released");
         return true;
     }
 
@@ -1502,7 +1510,8 @@ public sealed partial class PRFactoryWorkItems(
             return true;
         });
         await coordinator.ReleaseAsync(item, workspace, machine, atfJob, reason, quiescent, ct,
-            documents => UploadDocumentsAsync(item, workspace.LeadPath, documents, ct));
+            documents => UploadDocumentsAsync(item, workspace.LeadPath, documents, ct),
+            publication == DrainTag ? ":" + DrainTag : "");
         await Observe(item.Id, "revoked", "handover_released", ct);
         FinishTeam(item.Id, "completed");
         return coordinator;

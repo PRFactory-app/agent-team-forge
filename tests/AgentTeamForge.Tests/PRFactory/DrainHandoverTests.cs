@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using AgentTeamForge.Business;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
@@ -145,7 +146,8 @@ public sealed class DrainHandoverTests
     }
 
     static string Show(ChainHarness h, string commit, string file) => ChainHarness.Git(h.Remote, "show", commit + ":" + file);
-    static string Wip(ChainHarness h) => Assert.Single(h.Server.Releases).GetProperty("verifiedWipSha").GetString()!;
+    static string Wip(ChainHarness h) => Wip(Assert.Single(h.Server.Releases));
+    static string Wip(JsonElement release) => release.GetProperty("verifiedWipSha").GetString()!;
 
     [Fact]
     public async Task Drain_claims_nothing_while_the_running_ticket_completes_and_returns_0()
@@ -208,6 +210,75 @@ public sealed class DrainHandoverTests
         Assert.Equal(head, release.GetProperty("verifiedWipSha").GetString());
         await Tick(b);
         Assert.Equal(b.MachineId, h.Server.Owner);
+    }
+
+    [Fact]
+    public async Task After_atf_start_the_drained_machine_claims_the_ticket_again_from_the_WIP_commit()
+    {
+        using var h = Harness();
+        var (lead, _) = await RunningTurn(h);
+        File.WriteAllText(Path.Combine(lead.Cwd!, "work.txt"), "unfinished");
+        var oldWorkspace = Workspace(h).Root;
+        await using (var rig = new Rig(h))
+        {
+            var (exit, _, error) = await rig.CommandAsync(0).WaitAsync(Bounded.ScenarioDeadline, Ct);
+            Assert.True(exit == 0, error + string.Join('\n', rig.Messages));
+        }
+
+        await Tick(h);
+
+        Assert.Equal(h.MachineId, h.Server.Owner);
+        var workspace = Workspace(h);
+        Assert.NotEqual(oldWorkspace, workspace.Root);
+        Assert.Equal(Wip(h), workspace.StartingSha);
+        Assert.Equal("unfinished", File.ReadAllText(Path.Combine(workspace.LeadPath, "work.txt")));
+        var (job, _) = h.StartOne();
+        Assert.NotEqual(lead.JobId, job.JobId);
+    }
+
+    [Fact]
+    public async Task A_second_drain_of_a_reclaimed_ticket_releases_it_again()
+    {
+        using var h = Harness();
+        await RunningTurn(h);
+        await using (var rig = new Rig(h))
+        {
+            var (exit, _, error) = await rig.CommandAsync(0).WaitAsync(Bounded.ScenarioDeadline, Ct);
+            Assert.True(exit == 0, error + string.Join('\n', rig.Messages));
+        }
+        var first = Workspace(h).Root;
+        // No new commit: the second handover has the same head, so only the new lease and workspace separate the runs.
+        await RunningTurn(h);
+        Assert.NotEqual(first, Workspace(h).Root);
+        await using (var rig = new Rig(h))
+        {
+            var (exit, _, error) = await rig.CommandAsync(0).WaitAsync(Bounded.ScenarioDeadline, Ct);
+            Assert.True(exit == 0, error + string.Join('\n', rig.Messages));
+        }
+
+        Assert.Equal(2, h.Server.Releases.Count);
+        foreach (var field in new[] { "releaseId", "leaseToken", "atfJobId" })
+        {
+            Assert.NotEqual(h.Server.Releases[0].GetProperty(field).GetString(), h.Server.Releases[1].GetProperty(field).GetString());
+        }
+        await Tick(h);
+        Assert.Equal(Wip(h.Server.Releases[1]), Workspace(h).StartingSha);
+    }
+
+    [Fact]
+    public async Task A_completed_ticket_that_is_offered_again_stays_skipped()
+    {
+        using var h = Harness();
+        var (_, run) = await RunningTurn(h);
+        ChainHarness.Commit(Workspace(h).LeadPath, "work.txt", "done");
+        Assert.True(h.Store.Complete(run, "done"));
+        await Tick(h);
+        Assert.Single(h.Server.Completions);
+        h.Server.Requeue();
+
+        await Tick(h);
+
+        Assert.Single(h.Server.ClaimBodies);
     }
 
     [Theory]

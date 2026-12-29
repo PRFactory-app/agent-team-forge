@@ -55,11 +55,11 @@ public sealed partial class PRFactoryTeamStore
     }
 
     /// <summary>
-    /// Forgets a failed or cancelled team so a higher attempt of the same item can be claimed with a fresh team and
-    /// session. Same scope as <see cref="ReleaseFenced(string, Guid)"/>: the old jobs, worktrees, artefacts and logs stay. A team
+    /// Forgets a failed, cancelled or handed-over team so the same item can be claimed again with a fresh team and
+    /// session. A completed team counts only with a WIP release receipt. Same scope as <see cref="ReleaseFenced(string, Guid)"/>: the old jobs, worktrees, artefacts and logs stay. A team
     /// with a live turn or an unacknowledged stop is kept, so it still blocks the claim.
     /// </summary>
-    public bool ReleaseFailed(string server, Guid id)
+    public bool ReleaseEnded(string server, Guid id)
     {
         using var connection = database.OpenConnection();
         Exec(connection, "BEGIN IMMEDIATE", null);
@@ -72,7 +72,8 @@ public sealed partial class PRFactoryTeamStore
                         SELECT job_id FROM prfactory_members WHERE server=$server AND work_item_id=$id
                         UNION
                         SELECT j.job_id FROM jobs j JOIN owned o ON j.parent_job_id=o.job_id)
-                    SELECT EXISTS(SELECT 1 FROM prfactory_teams WHERE server=$server AND work_item_id=$id AND state='failed')
+                    SELECT EXISTS(SELECT 1 FROM prfactory_teams WHERE server=$server AND work_item_id=$id AND (state='failed'
+                            OR state='completed' AND EXISTS(SELECT 1 FROM prfactory_wip_releases WHERE workspace_key=$server||'|'||$id)))
                         AND NOT EXISTS(SELECT 1 FROM prfactory_authority WHERE server=$server AND work_item_id=$id AND stopping=1)
                         AND NOT EXISTS(SELECT 1 FROM jobs j JOIN owned o ON o.job_id=j.job_id
                             WHERE j.status IN ('queued','running','needs_reconciliation'))
