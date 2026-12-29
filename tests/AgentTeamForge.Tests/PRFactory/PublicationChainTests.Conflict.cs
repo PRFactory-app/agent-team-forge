@@ -418,7 +418,7 @@ public sealed partial class PublicationChainTests
     public async Task A_refused_push_fails_the_resolution_with_the_push_reason()
     {
         using var w = Work.Create();
-        FakeExecutable.Write(Path.Combine(w.H.Remote, "hooks", "pre-receive"), "#!/bin/sh\necho hook-says-no >&2\nexit 1\n");
+        FakeExecutable.Write(Path.Combine(w.H.Remote, "hooks", "pre-receive"), "#!/bin/sh\necho hook-says-no https://host/org/repo >&2\nexit 1\n");
         await w.Ticks();
         var (lead, run) = w.H.StartOne();
         w.Merge(lead.Cwd!);
@@ -428,6 +428,7 @@ public sealed partial class PublicationChainTests
         var error = w.ErrorOfTheOneFailure();
         Assert.Contains("Git push failed", error);
         Assert.Contains("hook-says-no", error);
+        Assert.Contains("https://host/org/repo", error);
         Assert.Empty(w.H.Server.Completions);
         Assert.Null(w.H.RemoteHead(w.Publish));
         Assert.Single(w.H.Teams.MemberJobs(ChainServer.Url, w.Item.Id));
@@ -567,11 +568,42 @@ public sealed partial class PublicationChainTests
     }
 
     [Fact]
-    public async Task A_rebase_that_stops_without_an_unmerged_file_is_reported_as_a_conflict()
+    public void Git_reads_the_job_settings_together_with_an_inherited_configuration_list()
+    {
+        using var w = Work.Create();
+        var environment = new Dictionary<string, string?> { [GitLongPaths.Variable] = GitLongPaths.Entry };
+        UnattendedGit.Apply(environment, UnattendedGit.Option);
+
+        string Read(string key)
+        {
+            var start = new System.Diagnostics.ProcessStartInfo("git") { WorkingDirectory = w.H.Repo, RedirectStandardOutput = true };
+            foreach (var (name, value) in environment) { start.Environment[name] = value; }
+            foreach (var arg in (string[])["config", "--get", key]) { start.ArgumentList.Add(arg); }
+            using var process = System.Diagnostics.Process.Start(start)!;
+            var output = process.StandardOutput.ReadToEnd().Trim();
+            process.WaitForExit();
+            return output;
+        }
+
+        Assert.Equal("true", Read("core.longpaths"));
+        Assert.Equal("false", Read("rerere.enabled"));
+        Assert.Equal("false", Read("rerere.autoupdate"));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_rebase_that_stops_without_an_unmerged_file_is_reported_as_a_conflict(bool reverted)
     {
         using var w = Work.Create();
         ChainHarness.Git(w.H.Repo, "checkout", "-b", "prfactory/other", w.H.BaseSha);
         var other = ChainHarness.Commit(w.H.Repo, "other.txt", "no conflict");
+        if (reverted)
+        {
+            // The branch has commits but no difference to the base.
+            Work.GitIdentity(w.H.Repo, "revert", "--no-edit", "HEAD");
+            other = ChainHarness.Git(w.H.Repo, "rev-parse", "HEAD");
+        }
         ChainHarness.Git(w.H.Repo, "push", "origin", "prfactory/other");
         ChainHarness.Git(w.H.Repo, "checkout", "main");
         FakeExecutable.Write(Path.Combine(w.H.Repo, ".git", "hooks", "prepare-commit-msg"), "#!/bin/sh\nexit 1\n");

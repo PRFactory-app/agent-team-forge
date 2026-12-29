@@ -387,6 +387,8 @@ internal sealed class MacTabControl(string provider, string? kittyAddress, strin
             "unset " + identityNames + "\n" +
             (launch.Sandbox is null ? "" : SandboxEnvironment.ShellPrologue()) +
             "for name in $(env | cut -d= -f1 | grep -E '^(" + identityPrefixes + ")' || :); do unset \"$name\"; done\n" +
+            (Jobs.UnattendedGit.Requested(launch.GitOptions)
+                ? string.Concat(Jobs.UnattendedGit.Variables.Select(v => "export " + v.Name + "=" + ShellQuote(v.Value) + "\n")) : "") +
             (trust is { } env ? "export " + env.Name + "=" + ShellQuote(env.Value) + "\n" : "") +
             // A framework-dependent atf needs the daemon's runtime; the tab starts from the terminal's environment.
             (dotnetRoot is { Length: > 0 } ? "export DOTNET_ROOT=" + ShellQuote(dotnetRoot) + "\n" : "") +

@@ -195,11 +195,12 @@ public sealed partial class PRFactoryWorkItems
             var colon = error.IndexOf(": ", StringComparison.Ordinal);
             error = "The agent stopped with an error. " + (colon < 0 ? "" : error[(colon + 2)..]);
         }
-        var text = LocalPath().Replace(error, "(local path)").Trim();
+        var text = LocalPath().Replace(error, match => match.Groups["url"].Success ? match.Value : "(local path)").Trim();
         return text.EndsWith('.') || text.EndsWith('?') || text.EndsWith('!') ? text : text + ".";
     }
 
-    [GeneratedRegex(@"(?<![\w.\-])(?:[A-Za-z]:\\|\\\\|/)[^\s'""`;,)]*[\\/][^\s'""`;:,)]*")]
+    // A URL is matched first and kept; a file URL is a local path.
+    [GeneratedRegex(@"(?<url>\b(?!file:)[A-Za-z][A-Za-z0-9+.\-]*://[^\s'""`]+)|(?<![\w.\-])(?:[A-Za-z]:\\|\\\\|/)[^\s'""`;,)]*[\\/][^\s'""`;:,)]*")]
     private static partial Regex LocalPath();
 
     /// <summary>Publishes a resolution only when <c>HEAD</c> left the start commit and contains the base commit.</summary>

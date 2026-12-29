@@ -155,8 +155,11 @@ public sealed class PhaseBaseFreshness(PRFactoryHandoverStore store, TeamWorkspa
             (await JobWorktree.GitAsync(cwd, Timeout, CancellationToken.None, args) ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
         var unmerged = await Names("diff", "--name-only", "--diff-filter=U");
         if (unmerged.Length > 0) { return unmerged; }
-        var state = await Names("rev-parse", "--path-format=absolute", "--git-path", "rebase-merge");
-        return state is [var directory] && Directory.Exists(directory) ? await Names("diff", "--name-only", from, original) : [];
+        var states = await Names("rev-parse", "--path-format=absolute", "--git-path", "rebase-merge", "--git-path", "rebase-apply");
+        if (!states.Any(Directory.Exists)) { return []; }
+        var changed = await Names("diff", "--name-only", from, original);
+        // A change and its revert leave no difference; the stopped commit still names files.
+        return changed.Length > 0 ? changed : await Names("diff-tree", "--no-commit-id", "--name-only", "-r", "REBASE_HEAD");
     }
 
     static async Task RequireBranch(string cwd, string branch)
