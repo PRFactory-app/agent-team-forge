@@ -49,6 +49,7 @@ public sealed partial class PiBackend(string executable = "pi") : IJobBackend
         }
         ManagedChildContext.ClearInheritedIdentity(info);
         if (request.LongPaths) { GitLongPaths.Apply(info.Environment); }
+        UnattendedGit.Apply(info.Environment, request.Options);
         if (request.ManagedMcpConfig is not null) { info.Environment["PI_MCP_CONFIG_MODE"] = "exclusive"; }
         OrphanedBackendProcess.Mark(info, request.Correlation);
 

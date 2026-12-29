@@ -41,6 +41,7 @@ public sealed class ClaudeCodeBackend(string executable = "claude") : IJobBacken
         }
         ManagedChildContext.ClearInheritedIdentity(info);
         if (request.LongPaths) { GitLongPaths.Apply(info.Environment); }
+        UnattendedGit.Apply(info.Environment, request.Options);
         OrphanedBackendProcess.Mark(info, request.Correlation);
         WindowsCliLaunch.Configure(info, "claude", executable == "claude");
 

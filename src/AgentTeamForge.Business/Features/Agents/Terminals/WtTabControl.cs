@@ -352,6 +352,11 @@ internal sealed class WtTabControl : IWtTabControl
             lines.Insert(lines.FindIndex(line => line.StartsWith("Set-Location ", StringComparison.Ordinal)) + 1,
                 $"if (-not \"{variable}\".EndsWith({Quote(GitLongPaths.Entry)})) {{ {variable} = (\"{variable} \" + {Quote(GitLongPaths.Entry)}).Trim() }}");
         }
+        if (Jobs.UnattendedGit.Requested(launch.GitOptions))
+        {
+            var after = lines.FindIndex(line => line.StartsWith("Set-Location ", StringComparison.Ordinal)) + 1;
+            lines.InsertRange(after, Jobs.UnattendedGit.Variables.Select(v => "$env:" + v.Name + " = " + Quote(v.Value)));
+        }
         if (launch.Sandbox is not null)
         {
             lines.Insert(2, SandboxEnvironment.PowerShellPrologue());

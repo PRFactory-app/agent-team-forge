@@ -8,7 +8,7 @@ using AgentTeamForge.Tests.Support;
 namespace AgentTeamForge.Tests.PRFactory;
 
 /// <summary>Claim → owned workspace → agent commits → artefacts → verified push → completion, and cancellation.</summary>
-public sealed class PublicationChainTests
+public sealed partial class PublicationChainTests
 {
     [Fact]
     public async Task External_members_leaving_cannot_publish_while_the_managed_lead_is_still_running()

@@ -40,7 +40,8 @@ public sealed partial class PRFactoryWorkItems
     /// <summary>The members whose uncommitted changes hold an interrupted step; empty when nothing holds it.</summary>
     async Task<string[]> UncommittedMembersAsync(PRFactoryWorkItem item)
     {
-        if (!InterruptedStepIsOpen(item.Id)) { return []; }
+        // Conflict work never waits for uncommitted files: its publication rule decides from HEAD alone.
+        if (IsConflictWork(item) || !InterruptedStepIsOpen(item.Id)) { return []; }
         var repositories = WritableRepositories(item);
         // Each check uses the file exceptions of what follows it: the merge of the team, or the publication.
         var merging = repositories.Any(r => r.Members.Length > 0) && teams.MemberJob(server, item.Id, "lead", FinalizeTurn) is null;

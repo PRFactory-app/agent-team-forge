@@ -369,6 +369,7 @@ public static partial class JobWorktree
             // A worktree a sandboxed agent can write into is validated, pinned and hardened before git runs there (ADR 0013).
             SandboxedWorktrees.ApplyGuard(info, cwd, args.Length > 0 ? args[0] : null);
             foreach (var (name, value) in environment ?? new Dictionary<string, string>()) { info.Environment[name] = value; }
+            UnattendedGit.RerereOff(info.Environment);
             info.ArgumentList.Add("-C");
             info.ArgumentList.Add(cwd);
             foreach (var arg in (string[])[.. GitLongPaths.Arguments, .. args])

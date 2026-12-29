@@ -588,6 +588,40 @@ dispatch. Cleanup of released, inactive worktrees requires both receipts. A
 successfully completed phase without a release follows the removal rules in
 [Workspaces and publication](#workspaces-and-publication).
 
+## Conflict resolution and review (`conflict-resolution-v1`)
+
+The worker sends the capability at registration and in the poll only when the
+server lists it. PRFactory then offers `ConflictResolution` and
+`ConflictReview` items.
+
+- **Start.** The agent starts at the continuation commit of the claim, or of
+  `workspaceContinuity` in `contextJson`. ATF first fetches each named commit
+  and runs no base check. An invalid task or a missing commit fails the item.
+- **Publication.** An agent's resolution publishes only on `prfactory/{workItemId}`.
+  `HEAD` must differ from the start commit and contain `baseCommitSha`. A
+  `HEAD` at the start commit completes the item without a publication.
+- **Publish after an approval.** A `ConflictResolution` item with the task kind
+  `conflict-publish` starts no agent. ATF fetches `resolvedCommitSha` and pushes
+  it to `publishBranch`. It pushes only when the remote head is `startCommitSha`
+  or an ancestor of it, with a lease on the head that it read. If the remote head
+  already is the resolved commit, it completes without a push.
+- **Result.** The completion carries the full final text. ATF sends no
+  artefacts or attachments.
+  If the last `conflict-result` block says `outcome: failed`, ATF publishes
+  nothing, so that PRFactory shows the reason of the agent.
+- **Git without a person.** The jobs of both types get `GIT_EDITOR=true`,
+  `GIT_SEQUENCE_EDITOR=true` and rerere off, only in their environment. The git
+  commands of the daemon also run without rerere. A rebase that stops in the base
+  check counts as a conflict, also when no file is unmerged.
+- **Reasons.** A failure reason is made of sentences without a local path, a job
+  id or an internal code. The daemon log keeps the technical text.
+- **Failures.** ATF does not park, revive, retry or hand over these items, and
+  it publishes no WIP branch. It claims an item whose AI is blocked by a usage
+  limit, and then reports the failure with `shouldRetry: false`.
+- **Slots.** A team that a base conflict stops before it has a job does not
+  count against the accepted-team limit. When its conflict is gone, it starts
+  also if all slots are in use.
+
 ## Phase artefacts
 
 Built-in phases collect top-level Markdown and HTML documents from the latest

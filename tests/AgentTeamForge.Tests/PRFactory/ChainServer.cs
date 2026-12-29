@@ -12,6 +12,8 @@ sealed class ChainServer(PRFactoryWorkItem item)
     public PRFactoryWorkItem Item { get; } = item;
     /// <summary>A second claimable item on the same connection.</summary>
     public PRFactoryWorkItem? Second { get; set; }
+    /// <summary>The server lists conflict-resolution-v1.</summary>
+    public bool ConflictResolutionSupported { get; set; }
     public string? SecondAcceptedJobId { get; private set; }
     bool secondOffered = true;
 
@@ -162,7 +164,8 @@ sealed class ChainServer(PRFactoryWorkItem item)
             {
                 List<string> listed = [.. MultiRepoSupported ? ["multi-repo-v1"] : BaseWipSupported ? ["base-wip-v1"] : Array.Empty<string>(),
                     .. SandboxSupported ? ["sandbox-v1"] : Array.Empty<string>(),
-                    .. MessageInterruptSupported ? ["message-interrupt-v1"] : Array.Empty<string>()];
+                    .. MessageInterruptSupported ? ["message-interrupt-v1"] : Array.Empty<string>(),
+                    .. ConflictResolutionSupported ? ["conflict-resolution-v1"] : Array.Empty<string>()];
                 return Json("{\"capabilities\":[" + string.Join(",", listed.Select(c => "\"" + c + "\"")) + "]}");
             }
             if (path == "/api/work-item-blobs/capabilities")

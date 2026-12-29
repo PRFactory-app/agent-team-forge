@@ -135,17 +135,31 @@ public sealed class PhaseBaseFreshness(PRFactoryHandoverStore store, TeamWorkspa
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var conflicts = (await JobWorktree.GitAsync(cwd, Timeout, CancellationToken.None,
-                "diff", "--name-only", "--diff-filter=U") ?? "")
-                .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            var conflicts = await StoppedPathsAsync(cwd, from, original);
             await RecoverAsync(workspace.Key);
             if (conflicts.Length == 0)
             {
                 throw;
             }
 
-            return new(recorded, current, behind, "ConflictStopped", null, conflicts, false);
+            // The state lets the admission count leave out a team that a conflict stops before it has a job.
+            store.FinishRefresh(workspace.Key, "conflict");
+            return new(recorded, current, behind, "ConflictStopped", original, conflicts, false);
         }
+    }
+
+    /// <summary>The unmerged files. A rebase can also stop with none (a hook, a staged result): that is a conflict too.</summary>
+    static async Task<string[]> StoppedPathsAsync(string cwd, string from, string original)
+    {
+        async Task<string[]> Names(params string[] args) =>
+            (await JobWorktree.GitAsync(cwd, Timeout, CancellationToken.None, args) ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var unmerged = await Names("diff", "--name-only", "--diff-filter=U");
+        if (unmerged.Length > 0) { return unmerged; }
+        var states = await Names("rev-parse", "--path-format=absolute", "--git-path", "rebase-merge", "--git-path", "rebase-apply");
+        if (!states.Any(Directory.Exists)) { return []; }
+        var changed = await Names("diff", "--name-only", from, original);
+        // A change and its revert leave no difference; the stopped commit still names files.
+        return changed.Length > 0 ? changed : await Names("diff-tree", "--no-commit-id", "--name-only", "-r", "REBASE_HEAD");
     }
 
     static async Task RequireBranch(string cwd, string branch)

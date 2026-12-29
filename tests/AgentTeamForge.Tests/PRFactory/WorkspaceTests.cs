@@ -223,7 +223,8 @@ public sealed class WorkspaceTests
         var result = await new PhaseBaseFreshness(handovers, f.Workspaces).EnsureFreshAsync(workspace);
         Assert.Equal("ConflictStopped", result.Action);
         Assert.Equal(original, JobWorktree.Head(workspace.LeadPath));
-        Assert.Equal("restored", handovers.Refresh(workspace.Key)!.State);
+        Assert.Equal("conflict", handovers.Refresh(workspace.Key)!.State);
+        Assert.Equal(original, result.HeadSha);
     }
 
     [Fact]

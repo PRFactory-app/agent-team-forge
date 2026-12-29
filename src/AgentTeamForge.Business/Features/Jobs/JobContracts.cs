@@ -28,6 +28,9 @@ public sealed record SubmitJobRequest(string IdempotencyKey, string Instruction,
     public string? Effort { get; init; }
     public string? HerdrPlacement { get; init; }
 
+    /// <summary>The job rebases without a person: see <see cref="UnattendedGit"/>.</summary>
+    public bool UnattendedGit { get; init; }
+
     /// <summary>Requested launch mode (<see cref="SafetyMode"/>); null uses the profile default.</summary>
     public string? SafetyMode { get; init; }
 

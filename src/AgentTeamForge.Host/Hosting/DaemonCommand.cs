@@ -364,20 +364,8 @@ public static class DaemonCommand
         };
         dispatcher.AgentErrorObserved = (job, code, details) =>
         {
-            // Backend-owned limit evidence blocks new account work. A live interactive turn keeps running;
-            // other parked turns can resume after reset through their saved session.
             if (job.Principal != connectorPrincipal.Principal) { return; }
-            if (code == "agent_rate_limited"
-                && accounts.BlockIfLimited(job.Backend, PRFactoryWorkItems.DefaultAccount, code, details, DateTimeOffset.UtcNow))
-            {
-                Log($"job {job.JobId} {job.Status}: {job.Backend} account blocked by usage limit ({details})");
-            }
-            else if (code != "agent_rate_limited"
-                && accounts.ParkIfLimited(job.JobId, job.Backend, PRFactoryWorkItems.DefaultAccount, job.SessionId,
-                    AccountAdmission.EvidenceCode(job.Backend, code), details, DateTimeOffset.UtcNow))
-            {
-                Log($"job {job.JobId} parked: {job.Backend} account usage limit");
-            }
+            PRFactoryWorkItems.RecordLimit(accounts, connectorTeams, authorityRows.OwnerOf(job.JobId), job, code, details, Log);
         };
         var connectorFollowUp = new FollowUpJob(store, connectorPrincipal, connectorAccept, dispatcher.InterruptRunning,
             reconcileIdleInteractive: dispatcher.ReconcileIdleInteractive);

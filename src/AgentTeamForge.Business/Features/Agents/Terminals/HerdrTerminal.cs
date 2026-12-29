@@ -243,7 +243,8 @@ public sealed class HerdrTerminal
     /// the recorded server carrying exactly this bootstrap path. The tab is never closed on failure.
     /// </summary>
     public async Task<HerdrTabBinding> OpenAgentTabAsync(OwnedHerdrSession session, string label, string cwd, string bootstrapFile, CancellationToken cancellationToken,
-        (string Name, string Value)? workspaceTrustEnvironment = null, Action<OwnedHerdrSession>? onCreated = null, bool exclusivePiMcp = false)
+        (string Name, string Value)? workspaceTrustEnvironment = null, Action<OwnedHerdrSession>? onCreated = null, bool exclusivePiMcp = false,
+        bool unattendedGit = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(label);
         ArgumentException.ThrowIfNullOrEmpty(cwd);
@@ -269,6 +270,10 @@ public sealed class HerdrTerminal
             // ~/.claude.json (so project settings' permission rules apply); it does not
             // enable a sandbox or touch telemetry. The bypass warning is skipped via --settings.
             args.AddRange(["--env", trust.Name + "=" + trust.Value]);
+        }
+        if (unattendedGit)
+        {
+            foreach (var (name, value) in Jobs.UnattendedGit.Variables) { args.AddRange(["--env", name + "=" + value]); }
         }
         JsonNode created;
         if (session.Shared)

@@ -10,7 +10,7 @@ namespace AgentTeamForge.Business.Features.Jobs.Publication;
 public sealed record PublicationRequest(string PublicationId, string Server, Guid WorkItemId, Guid LeaseToken,
     string MachineId, string JobId, string RepositoryId, string WorkspaceKey, string LeadPath,
     string Remote, string InternalBranch, string PublishBranch, string BaseSha,
-    string Type, bool ReadOnly = false, bool ProjectInit = false, string? ArtefactFolder = null);
+    string Type, bool ReadOnly = false, bool ProjectInit = false, string? ArtefactFolder = null, string? ReplaceUpTo = null);
 
 /// <summary>Return false without invoking the effect if current server authority is unconfirmed/fenced.</summary>
 public delegate Task<bool> PublicationAuthority(Guid workItemId, Func<Task> effect, CancellationToken cancellationToken);
@@ -24,8 +24,8 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
     public static bool ShouldPublish(PublicationRequest request) =>
         ShouldPublish(request.ReadOnly, request.ProjectInit, request.Type);
 
-    public static bool ShouldPublish(bool readOnly, bool projectInit, string? type) => !readOnly &&
-        (projectInit || type is "Implementation" or "CodeReview" or "CustomStep");
+    public static bool ShouldPublish(bool readOnly, bool projectInit, string? type) => !readOnly && type != "ConflictReview" &&
+        (projectInit || type is "Implementation" or "CodeReview" or "CustomStep" or "ConflictResolution");
 
     /// <summary>Freeze every repository head before a caller starts any push.</summary>
     public async Task<PublicationReceipt?> FreezeAsync(PublicationRequest request, CancellationToken ct = default)
@@ -74,15 +74,17 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
     {
         var intent = saved.Intent;
         var head = intent.HeadSha;
-        if (await RemoteHead(request, remote, ct) != head)
+        var current = await RemoteHead(request, remote, ct);
+        if (current != head)
         {
             // An acknowledged receipt is historical evidence, not permission to overwrite later work.
             if (saved.VerifiedAt is not null) { throw new InvalidOperationException("Published remote SHA changed; reconciliation required."); }
             await ValidateRemote(request, ct);
+            string[] lease = request.ReplaceUpTo is { } upTo ? [await Lease(request, current, upTo, ct)] : [];
             var allowed = await authority(request.WorkItemId, async () =>
             {
-                await Git(request.LeadPath, ct, "push", "--no-follow-tags", "--", remote,
-                    head + ":refs/heads/" + request.PublishBranch);
+                await Git(request.LeadPath, ct, ["push", "--no-follow-tags", .. lease, "--", remote,
+                    head + ":refs/heads/" + request.PublishBranch]);
             }, ct);
             if (!allowed) { throw new InvalidOperationException("Publication authority is not confirmed."); }
             checkpoints?.Hit("publication.after-push");
@@ -93,6 +95,19 @@ public sealed class BranchPublisher(PRFactoryPublicationStore store, Publication
         }
         checkpoints?.Hit("publication.before-receipt");
         return store.Verify(intent);
+    }
+
+    // History is replaced only while the branch has no commit beyond the named one; the lease holds the head that was read.
+    static async Task<string> Lease(PublicationRequest request, string? current, string upTo, CancellationToken ct)
+    {
+        if (current is null || !current.Equals(upTo, StringComparison.OrdinalIgnoreCase)
+            && await JobWorktree.RunAsync(request.LeadPath, TimeSpan.FromMinutes(2), ct,
+                ["merge-base", "--is-ancestor", current, upTo]) is not { ExitCode: 0 })
+        {
+            throw new InvalidOperationException(current is null ? "The remote branch does not exist; nothing was pushed."
+                : $"The remote branch has another commit ({current}); it stays unchanged.");
+        }
+        return $"--force-with-lease=refs/heads/{request.PublishBranch}:{current}";
     }
 
     static PublicationIntent Intent(PublicationRequest request, string head, string? expectedRemote) => new(request.PublicationId,

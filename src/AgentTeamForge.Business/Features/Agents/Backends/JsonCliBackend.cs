@@ -29,6 +29,7 @@ internal static class JsonCliBackend
         foreach (var arg in args) { info.ArgumentList.Add(arg); }
         ManagedChildContext.ClearInheritedIdentity(info);
         if (request.LongPaths) { GitLongPaths.Apply(info.Environment); }
+        UnattendedGit.Apply(info.Environment, request.Options);
         OrphanedBackendProcess.Mark(info, request.Correlation);
         WindowsCliLaunch.Configure(info, name, executable == name);
         try

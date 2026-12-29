@@ -53,11 +53,13 @@ internal static class InteractiveAgentCommand
                     args.AddRange(["-a", "never", "-C", launch.WorkingDirectory]);
                     args.AddRange(sandbox.CodexArguments(ManagedConfigPath(launch) is { } config && File.Exists(config)));
                     args.AddRange(marker);
+                    args.AddRange(Jobs.UnattendedGit.CodexArguments(launch.GitOptions));
                     break;
                 }
                 args.AddRange(["--dangerously-bypass-approvals-and-sandbox", "-C", launch.WorkingDirectory,
                     "-c", "projects={" + TomlKey(CodexPaths.TrustKey(launch.WorkingDirectory)) + "={trust_level='trusted'}}"]);
                 args.AddRange(marker);
+                args.AddRange(Jobs.UnattendedGit.CodexArguments(launch.GitOptions));
                 break;
             case InteractiveAgentKind.Pi:
                 args.AddRange([piShortApprove ? "-a" : "--approve", "--session-dir", launch.PiSessionDirectory!,

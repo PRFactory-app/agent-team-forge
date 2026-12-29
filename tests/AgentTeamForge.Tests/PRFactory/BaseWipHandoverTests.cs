@@ -284,6 +284,48 @@ public sealed class BaseWipHandoverTests
         return h;
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_conflict_report_has_the_checked_head(bool continuation)
+    {
+        using var h = ConflictingContinuation();
+        var item = h.Server.Item;
+        var ticketCommit = item.StartCommitSha!;
+        if (continuation)
+        {
+            item.Continuation = new("implementation", ticketCommit);
+            item.StartFromBranch = item.StartCommitSha = null;
+        }
+
+        await TickBaseWip(h, new MessageInterruptTests.TestClock());
+
+        var report = Assert.Single(h.Server.RepositoryResults);
+        Assert.Equal(ticketCommit, report.GetProperty("headCommitSha").GetString());
+        Assert.Equal(3, report.GetProperty("refreshAction").GetInt32());
+        var key = $"{ChainServer.Url}|{item.Id:D}";
+        Assert.Equal(ticketCommit, ChainHarness.Git(h.Workspaces.Get(key)!.LeadPath, "rev-parse", "HEAD"));
+        Assert.Equal("conflict", new PRFactoryHandoverStore(h.Database).Refresh(key)!.State);
+    }
+
+    public static TheoryData<string> OtherTypes() => new(Enum.GetNames<PRFactoryWorkItemType>().Where(name => name
+        is not (nameof(PRFactoryWorkItemType.ConflictResolution) or nameof(PRFactoryWorkItemType.ConflictReview)
+            or nameof(PRFactoryWorkItemType.PullRequestCreate))));
+
+    [Theory]
+    [MemberData(nameof(OtherTypes))]
+    public async Task Every_other_type_still_runs_the_base_check(string type)
+    {
+        using var h = ConflictingContinuation();
+        h.Server.Item.Type = type;
+
+        await TickBaseWip(h, new MessageInterruptTests.TestClock());
+
+        Assert.Equal(3, Assert.Single(h.Server.RepositoryResults).GetProperty("refreshAction").GetInt32());
+        Assert.Equal("conflict", new PRFactoryHandoverStore(h.Database).Refresh($"{ChainServer.Url}|{h.Server.Item.Id:D}")!.State);
+        Assert.Empty(h.Teams.MemberJobs(ChainServer.Url, h.Server.Item.Id));
+    }
+
     static async Task TickBaseWip(ChainHarness h, TimeProvider clock, int times = 1)
     {
         for (var i = 0; i < times; i++)
