@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace AgentTeamForge.Host.Hosting;
 
 internal static class CommandLine
@@ -20,7 +22,7 @@ internal static class CommandLine
             ["url", "repo", "external", "token", "token-scope", "repo-less", "ca-file", "github-user", "+replace-token", "state-dir"]),
         ("prfactory disconnect", "prfactory disconnect [--state-dir DIR]", ["state-dir"]),
         ("prfactory release", "prfactory release WORK_ITEM_ID [--state-dir DIR] (forget a fenced team, also of a server that is not connected)", ["state-dir", "@arg"]),
-        ("prfactory status", "prfactory status [--state-dir DIR]", ["state-dir"]),
+        ("prfactory status", "prfactory status [--wait-seconds SECONDS] [--state-dir DIR]", ["wait-seconds", "state-dir"]),
         ("worktrees prune", "worktrees prune [--job ID] [--dry-run] [--force (needs --job)] [--state-dir DIR]", ["job", "+dry-run", "+force", "state-dir"]),
         ("prune", "prune [--older-than 30d] [--dry-run] [--state-dir DIR]", ["older-than", "+dry-run", "state-dir"]),
         ("init", "init --state-dir DIR [--test-profile] [--queue-limit N] [--max-runtime-seconds N] [--backends LIST]", null),
@@ -125,6 +127,22 @@ internal static class CommandLine
         }
 
         return null;
+    }
+
+    /// <summary>A whole number of seconds, 0 or more; null when the option is absent. False after it wrote the usage.</summary>
+    public static bool TryReadSeconds(IReadOnlyDictionary<string, string> options, string name, string command, TextWriter stderr,
+        out int? seconds)
+    {
+        seconds = null;
+        if (!options.TryGetValue(name, out var text)) { return true; }
+        if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var value))
+        {
+            seconds = value;
+            return true;
+        }
+        stderr.WriteLine($"error: --{name} needs a whole number of seconds, 0 or more");
+        stderr.WriteLine("usage: atf " + UsageOf(command));
+        return false;
     }
 
     static bool IsHelp(string a) => a is "--help" or "-h";

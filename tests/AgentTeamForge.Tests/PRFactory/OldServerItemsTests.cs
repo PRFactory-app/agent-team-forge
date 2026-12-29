@@ -205,7 +205,7 @@ public sealed partial class OldServerItemsTests
 
         var (exit, stdout, _) = await rig.RunAsync("status");
 
-        Assert.Equal(0, exit);
+        Assert.Equal(1, exit); // The server is a closed port, or there is no connection.
         var line = Assert.Single(Lines(stdout), l => l.Contains(id.ToString("D"), StringComparison.Ordinal));
         Assert.Contains("reconciliation needed (stored_reason); local results retained, remote publication fenced.", line, StringComparison.Ordinal);
         Assert.Contains($"atf prfactory release {id:D}", line, StringComparison.Ordinal);
@@ -230,7 +230,7 @@ public sealed partial class OldServerItemsTests
 
         var (exit, stdout, stderr) = await rig.RunAsync("status");
 
-        Assert.Equal(0, exit);
+        Assert.Equal(1, exit); // The server is a closed port, or there is no connection.
         Assert.Contains($"PRFactory enabled: {Connected}", stdout, StringComparison.Ordinal);
         Assert.Contains("Repo-less intake: enabled", stdout, StringComparison.Ordinal);
         AssertListed(stdout, b, OldB);
@@ -249,7 +249,7 @@ public sealed partial class OldServerItemsTests
 
         var (exit, stdout, _) = await rig.RunAsync("status");
 
-        Assert.Equal(0, exit);
+        Assert.Equal(1, exit); // The server is a closed port, or there is no connection.
         Assert.Contains("PRFactory disabled.", stdout, StringComparison.Ordinal);
         AssertListed(stdout, b, OldB);
         AssertListed(stdout, c, OldC);
@@ -258,14 +258,14 @@ public sealed partial class OldServerItemsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task Status_without_a_database_is_unchanged(bool connected)
+    public async Task Status_without_a_database_prints_the_details_and_one_reason(bool connected)
     {
         await using var rig = await CommandRig.CreateAsync(connected, database: false);
 
         var (exit, stdout, stderr) = await rig.RunAsync("status");
 
-        Assert.Equal(0, exit);
-        Assert.Empty(stderr);
+        Assert.Equal(1, exit);
+        Assert.StartsWith("error: ", Assert.Single(Lines(stderr)), StringComparison.Ordinal);
         string[] expected = connected ? [$"PRFactory enabled: {Connected}", "Repo-less intake: enabled (declared tenant-wide token)"]
             : ["PRFactory disabled."];
         Assert.Equal(expected, Lines(stdout));
@@ -321,12 +321,13 @@ public sealed partial class OldServerItemsTests
         var (exit, stdout, stderr) = await rig.RunAsync("status");
 
         Assert.Equal(expected, exit);
-        Assert.Contains("error: the fenced work items could not be listed", stderr, StringComparison.Ordinal);
+        // Without a connection the list error is a detail; a refused state directory still writes it to stderr.
+        Assert.Contains("error: the fenced work items could not be listed", fault == "shared" ? stderr : stdout, StringComparison.Ordinal);
         if (fault == "query") { Assert.Contains("PRFactory disabled.", stdout, StringComparison.Ordinal); }
         if (fault == "damaged")
         {
             Assert.Contains($"PRFactory enabled: {Connected}", stdout, StringComparison.Ordinal);
-            Assert.Contains("run atf start", stderr, StringComparison.Ordinal);
+            Assert.Contains("run atf start", stdout, StringComparison.Ordinal);
         }
     }
 

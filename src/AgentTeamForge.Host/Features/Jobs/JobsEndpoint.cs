@@ -22,7 +22,8 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
     GetJob? connectorGet = null, Func<string, string, AttemptClaim?>? takeNativeClaude = null,
     RemoveWorktree? removeWorktree = null, WorktreeCleanup? worktreeCleanup = null, Func<string?, string?, string, bool?>? agentLive = null, InteractiveRetentionConfiguration? retentionSettings = null, Action<string, string>? releaseNativeTurn = null, AgentTeamForge.Business.Features.Usage.SessionTokenUsage? usage = null,
     StopIdleAgents? stopIdle = null, ArchiveJobs? archive = null, SandboxConfiguration? sandboxSettings = null,
-    Func<IReadOnlyList<string>>? prfactoryFences = null, PhaseWorkspacePrune? workspacePrune = null)
+    Func<IReadOnlyList<string>>? prfactoryFences = null, PhaseWorkspacePrune? workspacePrune = null,
+    Func<PRFactory.PRFactoryContactState>? prfactoryConnection = null)
 {
     static string DenialDetail(string sessionId, LeadSessionDenial denial, string callerFolder)
     {
@@ -264,6 +265,9 @@ public sealed class JobsEndpoint(AcceptJob accept, GetJob get, FollowUpJob follo
             case IpcProtocol.PRFactoryFences:
                 return prfactoryFences is null ? new IpcResponse(false, JobErrors.InvalidRequest)
                     : new IpcResponse(true, Outcome: "prfactory_fences") { Fences = prfactoryFences() };
+            case IpcProtocol.PRFactoryConnection:
+                return prfactoryConnection is null ? new IpcResponse(false, JobErrors.InvalidRequest)
+                    : new IpcResponse(true, Outcome: "prfactory_connection") { Connection = prfactoryConnection() };
             case IpcProtocol.JobCapabilities:
                 _ = modelDiscovery?.Warm(configuredBackends ?? []);
                 var installed = BackendAvailability.ReadInstalled(configuredBackends ?? []);
