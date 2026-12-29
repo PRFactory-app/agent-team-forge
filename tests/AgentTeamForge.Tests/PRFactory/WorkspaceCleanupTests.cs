@@ -802,10 +802,10 @@ public sealed class WorkspaceCleanupTests
     }
 
     /// <summary>Commits an initialized submodule without local work in a checkout and returns its directory.</summary>
-    internal static string AddSubmodule(string checkout, string remotes, bool nested = false)
+    internal static string AddSubmodule(string checkout, string remotes, bool nested = false, string? name = null)
     {
         var remote = ModuleRemote(remotes, "module", nested ? ModuleRemote(remotes, "inner", null) : null);
-        Git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", remote, Module);
+        Git(checkout, ["-c", "protocol.file.allow=always", "submodule", "add", .. name is null ? Array.Empty<string>() : ["--name", name], remote, Module]);
         Git(checkout, "-c", "protocol.file.allow=always", "submodule", "update", "--init", "--recursive");
         Git(checkout, [.. Identity, "commit", "-m", "submodule"]);
         return Path.Combine(checkout, "libs", "module");
@@ -836,10 +836,10 @@ public sealed class WorkspaceCleanupTests
     }
 
     /// <summary>A clean, delivered submodule in the lead.</summary>
-    static string AddSubmodule(Phase f, bool nested = false)
+    static string AddSubmodule(Phase f, bool nested = false, string? name = null)
     {
         var remotes = Directory.CreateDirectory(Path.Combine(f.H.WorkspaceRoot + "-modules", Guid.NewGuid().ToString("N"))).FullName;
-        var module = AddSubmodule(f.Lead, remotes, nested);
+        var module = AddSubmodule(f.Lead, remotes, nested, name);
         Git(f.Lead, "push", "-f", "origin", "HEAD:refs/heads/" + f.Workspace.PublishBranch);
         return module;
     }
@@ -883,10 +883,12 @@ public sealed class WorkspaceCleanupTests
     [Theory]
     [InlineData("nested")]
     [InlineData("absent")]
+    [InlineData("absent-named")]
     public async Task Work_in_a_nested_or_absent_submodule_keeps_the_checkout(string place)
     {
         using var f = await Phase.Finish();
-        var module = AddSubmodule(f, nested: place == "nested");
+        // A submodule name can be different from its path. The result must give the path.
+        var module = AddSubmodule(f, nested: place == "nested", name: place == "absent-named" ? "engine" : null);
         if (place == "nested") { Work(Path.Combine(module, "inner"), "new"); }
         else
         {
@@ -896,10 +898,13 @@ public sealed class WorkspaceCleanupTests
             Assert.False(File.Exists(Path.Combine(module, ".git")));
         }
 
-        var result = await f.One();
-
-        Kept(result, place == "nested" ? PhaseWorkspaceReasons.Dirty : PhaseWorkspaceReasons.NotDelivered);
-        Assert.All(result.Details!, line => Assert.StartsWith(place == "nested" ? Module + "/inner: " : Module + ": commit ", line));
+        foreach (var dryRun in new[] { true, false })
+        {
+            var result = await f.One(dryRun);
+            Kept(result, place == "nested" ? PhaseWorkspaceReasons.Dirty : PhaseWorkspaceReasons.NotDelivered);
+            Assert.NotEmpty(result.Details!);
+            Assert.All(result.Details!, line => Assert.StartsWith(place == "nested" ? Module + "/inner: " : Module + ": commit ", line));
+        }
         Assert.True(Directory.Exists(f.Lead));
         Assert.True(Directory.Exists(f.Child));
     }

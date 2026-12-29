@@ -34,7 +34,7 @@ internal static class SubmoduleCheck
     {
         var modules = await JobWorktree.GitAsync(checkout, Timeout, ct, "rev-parse", "--path-format=absolute", "--git-path", "modules");
         if (string.IsNullOrEmpty(modules) || await Gitlinks(checkout, ct) is not { } top) { return null; }
-        var scan = new Scan(SandboxedWorktrees.IsRegistered(checkout), ct);
+        var scan = new Scan(checkout, SandboxedWorktrees.IsRegistered(checkout), ct);
         var present = Directory.Exists(modules);
         foreach (var path in top) { present |= await scan.Submodule(Path.Combine(checkout, path), path); }
         await scan.GitData(modules);
@@ -55,7 +55,7 @@ internal static class SubmoduleCheck
 
     static string Physical(string path) => PhysicalPath.Resolve(path) ?? Path.GetFullPath(path);
 
-    sealed class Scan(bool sandboxed, CancellationToken ct)
+    sealed class Scan(string checkout, bool sandboxed, CancellationToken ct)
     {
         const string NoAnswer = "git gave no answer";
         const string Sandboxed = "ATF does not run git in a submodule of a sandboxed worktree";
@@ -139,11 +139,11 @@ internal static class SubmoduleCheck
         public async Task GitData(string modules)
         {
             var checkedOut = gitDirectories.ToArray();
-            Walk(modules, modules, "");
+            await Walk(modules, modules, "", await Paths(checkout));
             foreach (var (gitDirectory, name) in checkedOut)
             {
                 var nested = Path.Combine(gitDirectory, "modules");
-                Walk(nested, nested, name + "/");
+                await Walk(nested, nested, name + "/", await Paths(Path.Combine(checkout, name)));
             }
             foreach (var (gitDirectory, name) in gitDirectories)
             {
@@ -173,12 +173,29 @@ internal static class SubmoduleCheck
             }
         }
 
+        /// <summary>The path of each submodule name that the .gitmodules file of a parent defines; empty when there is none.</summary>
+        async Task<Dictionary<string, string>> Paths(string parent)
+        {
+            var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+            var file = Path.Combine(parent, ".gitmodules");
+            if (!File.Exists(file)) { return paths; }
+            var listing = await JobWorktree.RunAsync(checkout, Timeout, ct, "config", "-z", "-f", file, "--get-regexp", @"^submodule\..*\.path$");
+            if (listing is not { ExitCode: 0 }) { return paths; }
+            foreach (var entry in listing.Output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                // Each entry is "submodule.<name>.path", a line break and the path.
+                if (entry.Split('\n', 2) is [var key, var path]) { paths[key["submodule.".Length..^".path".Length]] = path; }
+            }
+            return paths;
+        }
+
         /// <summary>A directory with a HEAD file is git data; a directory above it is a part of a submodule name.</summary>
-        void Walk(string root, string directory, string prefix)
+        async Task Walk(string root, string directory, string prefix, Dictionary<string, string> paths)
         {
             if (!Directory.Exists(directory) || !walked.Add(Physical(directory))) { return; }
             var relative = directory == root ? "" : Path.GetRelativePath(root, directory).Replace(Path.DirectorySeparatorChar, '/');
-            var name = relative.Length == 0 ? prefix.TrimEnd('/') : prefix + relative;
+            // The result gives the path; the name of the git data stays when no definition exists.
+            var name = relative.Length == 0 ? prefix.TrimEnd('/') : prefix + paths.GetValueOrDefault(relative, relative);
             try
             {
                 if (directory != root && File.Exists(Path.Combine(directory, "HEAD")))
@@ -186,7 +203,7 @@ internal static class SubmoduleCheck
                     var physical = Physical(directory);
                     if (!gitDirectories.TryGetValue(physical, out var known)) { gitDirectories[physical] = known = name; }
                     var nested = Path.Combine(directory, "modules");
-                    Walk(nested, nested, known + "/");
+                    await Walk(nested, nested, known + "/", await Paths(Path.Combine(checkout, known)));
                     return;
                 }
                 var entries = new DirectoryInfo(directory).GetFileSystemInfos();
@@ -195,7 +212,7 @@ internal static class SubmoduleCheck
                     Unknown.Add($"{(name.Length == 0 ? "modules" : name)}: {NoAnswer}");
                     return;
                 }
-                foreach (var entry in entries) { Walk(root, entry.FullName, prefix); }
+                foreach (var entry in entries) { await Walk(root, entry.FullName, prefix, paths); }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
