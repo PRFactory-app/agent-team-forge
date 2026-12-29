@@ -71,7 +71,8 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                 if ((live.Model, live.Effort) == selection)
                 {
                     var reusedSubmission = new Submission();
-                    var reused = live with { StartupProgress = reusedSubmission.Track(request.StartupProgress), LiveReuse = true, JobId = request.JobId };
+                    // The limit of a replacement tab belongs to the turn that opened it.
+                    var reused = live with { StartupProgress = reusedSubmission.Track(request.StartupProgress), LiveReuse = true, JobId = request.JobId, ReadyBy = null };
                     if (_control is HerdrAgentControl control) { control.TransferOwnership(reused); }
                     return _kind == InteractiveAgentKind.Pi
                         ? NewRun(request, reused, started, reusedSubmission)
@@ -87,7 +88,10 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
 
         if (request.ResumeSessionId is { } resumed) { RetireReleasedPane(resumed); }
         var submission = new Submission();
-        var launch = StartLaunch(request, submission, readyBy: null);
+        InteractiveLaunch launch;
+        try { launch = StartLaunch(request, submission, readyBy: null); }
+        // The open tab was closed and its replacement did not start, so no tab got the prompt.
+        catch (BackendNotStartedException e) when (fromOpenTab) { throw new BackendNotStartedException(e.Message, e) { PromptNotSent = true }; }
         return NewRun(request, launch, started, submission, fromOpenTab);
     }
 

@@ -2797,9 +2797,9 @@ public class HerdrTerminalTests
             return restarted;
         }
 
-        public JobView Send(string? model = null, string key = "next")
+        public JobView Send(string? model = null, string key = "next", string? jobId = null)
         {
-            var child = Follow.Execute(new FollowUpRequest(Parent.JobId, "next turn", key) { Model = model }).Job!;
+            var child = Follow.Execute(new FollowUpRequest(jobId ?? Parent.JobId, "next turn", key) { Model = model }).Job!;
             Dispatcher.Signal();
             return child;
         }
@@ -2911,7 +2911,35 @@ public class HerdrTerminalTests
             var halfAndPoll = TimeSpan.FromSeconds(90.25).Ticks;
             if (!vanishes) { Assert.InRange(close.Timestamp - from, 0, halfAndPoll); }
             Assert.InRange(prompted.Timestamp - from, 0, TimeSpan.FromSeconds(180).Ticks);
+
+            // The limit of the replacement belongs to that turn only; the next turn reuses the tab.
+            fake.Clock.Advance(TimeSpan.FromSeconds(200));
+            var next = await run.End(run.Send(key: "later", jobId: job.JobId).JobId);
+
+            Assert.Equal((JobStatus.Completed, "BRAVO"), (next.Status, next.Result));
+            var prompts = fake.Snapshot().Where(c => c.Args is ["--session", _, "agent", "prompt", ..]).ToArray();
+            Assert.Equal([NewPane, NewPane], prompts.Select(c => c.Args[4]));
+            Assert.Equal(2, Tabs(fake));
         }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task New_tab_that_does_not_start_is_not_sent_only_after_an_open_tab(bool openTab)
+    {
+        var fake = new FakeHerdr { SharedRunning = true, BootstrapFromTab = true, DistinctTabs = true };
+        await using var run = await Restarted.Create(fake, shared: true, livePane: openTab);
+        // Not a Herdr error, so the resume does not wait for the agent; the cleanup of the new tab succeeds.
+        fake.OnAgentStart = () => throw new NotSupportedException("lost the start");
+
+        var child = run.Send(model: "sonnet");
+        var job = await run.End(child.JobId);
+
+        if (openTab) { AssertNotSent(job, fake, "prompt_not_sent", "lost the start"); }
+        else { Assert.Equal((JobStatus.Failed, "backend_not_started", "unconfirmed"), (job.Status, job.ReasonCode, job.Delivery!.State)); }
+        Assert.Equal(0, Prompts(fake));
+        Assert.False(run.Fixture.Store.IsSessionFenced(child.JobId));
     }
 
     [Theory]
