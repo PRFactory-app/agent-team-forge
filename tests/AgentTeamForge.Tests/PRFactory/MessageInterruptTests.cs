@@ -551,7 +551,7 @@ public sealed class MessageInterruptTests
             };
         };
 
-        await rig.H.Server.Client().RegisterMachineAsync(Cancel);
+        await rig.H.Server.Client().RegisterMachineAsync("test-host", "test-host:test-user", Cancel);
         await rig.Tick(2);
 
         Assert.Single(registration.GetProperty("capabilities").EnumerateArray(), c => c.GetString() == "message-interrupt-v1");

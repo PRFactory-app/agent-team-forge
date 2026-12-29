@@ -465,7 +465,7 @@ public sealed class PullRequestTests
                     Content = new StringContent("{\"machineId\":\"8ad6f5c0-a4f0-42dc-8c29-59677ea37949\",\"heartbeatIntervalSeconds\":30}")
                 };
             }));
-            await new PRFactoryClient(http).RegisterMachineAsync(CancellationToken.None);
+            await new PRFactoryClient(http).RegisterMachineAsync("test-host", "test-host:test-user", CancellationToken.None);
             Assert.Equal(listed, registered.Contains("pull-request-v1"));
         }
     }

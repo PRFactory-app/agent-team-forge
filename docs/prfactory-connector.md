@@ -65,7 +65,8 @@ server rejects the token (revoked), run `atf login` again.
    server's address, and without the fence reason), also when PRFactory is
    disabled. The running daemon answers this list from its database; if it cannot
    (for example when the daemon is not running), `status` says so and exits
-   non-zero. `atf prfactory disconnect` removes the settings and token.
+   non-zero. `atf prfactory disconnect` removes the settings and token, and keeps
+   the [machine identity](#machine-identity).
 4. A work item the connector fenced (`reconciliation needed` in the status
    output) is never re-claimed on its own. `atf prfactory release WORK_ITEM_ID`
    forgets that team, so the next poll can claim the item afresh. It finds the
@@ -100,6 +101,31 @@ Null or omitted repository IDs use TeamWorkspace's private scratch directory,
 retained across follow-ups and restarts. They never run Git preparation,
 plan-basis discovery or publication and complete with null branch/SHA. Text
 artefacts, human questions, cancellation and attachments work in scratch too.
+
+## Machine identity
+
+PRFactory knows this installation (one ATF state directory) by a fingerprint
+saved in `prfactory-machine.json` there. The host name is only the name that
+people see. A changed host name keeps the same machine and its pins; PRFactory
+shows the new name after the next registration, for example when the daemon
+restarts. Two state directories are two machines.
+
+The first `atf login` or `atf prfactory connect` creates the identity. A later
+connection and `atf prfactory disconnect` keep it.
+
+- **Machine images and copies.** Make the image or copy **before** `atf login`
+  or `atf prfactory connect`. A copy made after the connection has the same
+  identity and the same token, and PRFactory sees one machine.
+- **Upgrading a connected installation.** Start the new version once
+  **before** the host name changes. Its identity becomes the `host name:user
+  name` that the older version sent. If the name changes first, PRFactory can
+  show a new machine.
+- **Damaged or unreadable identity.** The machine is not registered, and
+  `atf prfactory status` shows the file and the correction. Restore the file
+  from a backup, or correct its permissions. Only if that is not possible: run
+  `atf prfactory disconnect`, delete the file, and connect again. That makes a
+  new machine in PRFactory, and the pins stay on the old machine. ATF never
+  deletes or replaces the file itself.
 
 ## How it works
 
