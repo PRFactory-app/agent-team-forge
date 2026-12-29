@@ -34,6 +34,7 @@ public static class PRFactoryConnection
     const string LimitName = "prfactory-limit.json";
     // Who approved the `atf login` device link; not secret. Its presence marks the token file as a linked credential.
     const string LinkName = "prfactory-link.json";
+    const string IntakeOffName = "prfactory-intake-off";
 
     public static int Run(StateDirectory state, string action, IReadOnlyDictionary<string, string> options, IReadOnlyList<string> args, TextReader tokenInput)
     {
@@ -60,6 +61,10 @@ public static class PRFactoryConnection
                     return PrintFences(state);
                 }
                 Console.WriteLine($"PRFactory enabled: {settings.Url}");
+                if (IntakeIsOff(state))
+                {
+                    Console.WriteLine("Intake: off (atf drain prepared this machine for a stop). Run atf start to turn it on.");
+                }
                 if (LoadLink(state) is { } link)
                 {
                     Console.WriteLine($"Linked with atf login: {link.TenantName} as {link.ApprovedBy}");
@@ -527,6 +532,13 @@ public static class PRFactoryConnection
             .ToArray();
         WritePrivate(Path.Combine(state.Path, JoinsName), JsonSerializer.SerializeToUtf8Bytes(prompts, PRFactorySettingsJson.Default.StringArray));
     }
+
+    /// <summary>The file exists while ATF takes no work from PRFactory: from atf drain until atf start.</summary>
+    public static bool IntakeIsOff(StateDirectory state) => File.Exists(Path.Combine(state.Path, IntakeOffName));
+
+    public static void TurnIntakeOff(StateDirectory state) => WritePrivate(Path.Combine(state.Path, IntakeOffName), "off"u8.ToArray());
+
+    public static void TurnIntakeOn(StateDirectory state) => File.Delete(Path.Combine(state.Path, IntakeOffName));
 
     public static void WritePrivate(string path, byte[] content)
     {

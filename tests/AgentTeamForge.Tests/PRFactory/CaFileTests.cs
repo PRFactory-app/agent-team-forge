@@ -12,41 +12,13 @@ namespace AgentTeamForge.Tests.PRFactory;
 
 public sealed class CaFileTests
 {
-    static (X509Certificate2 Ca, X509Certificate2 Leaf) Issue(string host = "localhost", bool expired = false, string eku = "1.3.6.1.5.5.7.3.1")
-    {
-        using var caKey = RSA.Create(2048);
-        var caRequest = new CertificateRequest("CN=Test CA", caKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        caRequest.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
-        caRequest.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
-        var ca = caRequest.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-30), DateTimeOffset.UtcNow.AddDays(30));
-
-        using var leafKey = RSA.Create(2048);
-        var leafRequest = new CertificateRequest($"CN={host}", leafKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
-        var san = new SubjectAlternativeNameBuilder();
-        san.AddDnsName(host);
-        leafRequest.CertificateExtensions.Add(san.Build());
-        leafRequest.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid(eku)], false));
-        var from = expired ? DateTimeOffset.UtcNow.AddDays(-20) : DateTimeOffset.UtcNow.AddDays(-1);
-        var to = expired ? DateTimeOffset.UtcNow.AddDays(-10) : DateTimeOffset.UtcNow.AddDays(10);
-        using var signed = leafRequest.Create(ca, from, to, RandomNumberGenerator.GetBytes(8));
-        var leaf = signed.CopyWithPrivateKey(leafKey);
-        return (ca, X509CertificateLoader.LoadPkcs12(leaf.Export(X509ContentType.Pfx), null));
-    }
-
-    static string WritePem(string dir, X509Certificate2 ca)
-    {
-        var path = Path.Combine(dir, "ca.pem");
-        File.WriteAllText(path, ca.ExportCertificatePem());
-        return path;
-    }
-
     [Fact]
     public void Connect_stores_the_absolute_ca_path_and_reconnect_without_it_keeps_it()
     {
         using var dir = new TempStateDir();
         var state = StateDirectory.Open(dir.Path);
-        var (ca, _) = Issue();
-        var pem = WritePem(dir.Path, ca);
+        var (ca, _) = TestTls.Issue();
+        var pem = TestTls.WritePem(dir.Path, ca);
         var options = new Dictionary<string, string> { ["url"] = "https://prfactory.test", ["token-scope"] = "tenant-wide", ["ca-file"] = pem };
         Assert.Equal(0, PRFactoryConnection.Run(state, "connect", options, [], new StringReader("t")));
         Assert.Equal(pem, PRFactoryConnection.LoadSettings(state)!.CaFile);
@@ -65,8 +37,8 @@ public sealed class CaFileTests
     public async Task Private_ca_server_is_accepted_with_the_ca_file_and_rejected_without_it()
     {
         using var dir = new TempStateDir();
-        var (ca, leaf) = Issue();
-        var pem = WritePem(dir.Path, ca);
+        var (ca, leaf) = TestTls.Issue();
+        var pem = TestTls.WritePem(dir.Path, ca);
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -102,22 +74,22 @@ public sealed class CaFileTests
     [Fact]
     public void Extra_root_never_excuses_name_mismatch_or_expiry()
     {
-        var (ca, leaf) = Issue();
+        var (ca, leaf) = TestTls.Issue();
         X509Certificate2Collection roots = [ca];
         Assert.True(PRFactoryTrust.Validate(roots, leaf, SslPolicyErrors.RemoteCertificateChainErrors));
         Assert.False(PRFactoryTrust.Validate(roots, leaf, SslPolicyErrors.RemoteCertificateChainErrors | SslPolicyErrors.RemoteCertificateNameMismatch));
         Assert.False(PRFactoryTrust.Validate(roots, leaf, SslPolicyErrors.RemoteCertificateNameMismatch));
 
-        var (expiredCa, expired) = Issue(expired: true);
+        var (expiredCa, expired) = TestTls.Issue(expired: true);
         Assert.False(PRFactoryTrust.Validate([expiredCa], expired, SslPolicyErrors.RemoteCertificateChainErrors));
-        var (otherCa, _) = Issue();
+        var (otherCa, _) = TestTls.Issue();
         Assert.False(PRFactoryTrust.Validate([otherCa], leaf, SslPolicyErrors.RemoteCertificateChainErrors));
     }
 
     [Fact]
     public void Extra_root_still_requires_server_auth_eku()
     {
-        var (ca, clientOnly) = Issue(eku: "1.3.6.1.5.5.7.3.2");
+        var (ca, clientOnly) = TestTls.Issue(eku: "1.3.6.1.5.5.7.3.2");
         Assert.False(PRFactoryTrust.Validate([ca], clientOnly, SslPolicyErrors.RemoteCertificateChainErrors));
     }
 

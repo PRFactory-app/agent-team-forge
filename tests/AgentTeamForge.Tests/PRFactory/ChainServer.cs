@@ -101,6 +101,8 @@ sealed class ChainServer(PRFactoryWorkItem item)
     public Action? OnBlobUpload { get; set; }
     /// <summary>Sees every request first; a non-null answer replaces the server's own.</summary>
     public Func<HttpRequestMessage, HttpResponseMessage?>? Intercept { get; set; }
+    /// <summary>A request that gets no answer until its caller cancels it.</summary>
+    public Func<HttpRequestMessage, bool>? Hang { get; set; }
 
     public sealed record BlobRequest(string ContentType, byte[] Payload, Dictionary<string, string> Fields, byte[] File);
 
@@ -144,6 +146,7 @@ sealed class ChainServer(PRFactoryWorkItem item)
     Task<HttpResponseMessage> Send(HttpRequestMessage request, CancellationToken ct)
     {
         var path = request.RequestUri!.AbsolutePath;
+        if (Hang?.Invoke(request) == true) { return Unanswered(ct); }
         if (!path.EndsWith("/approved-mockup", StringComparison.Ordinal)) { return Task.FromResult(Reply(request)); }
         var id = Guid.Parse(path.Split('/')[4]);
         lock (this)
@@ -152,6 +155,12 @@ sealed class ChainServer(PRFactoryWorkItem item)
                 request.Headers.Authorization?.ToString(), request.Content is not null));
         }
         return Mockup?.Invoke(id, ct) ?? Task.FromResult(NotAvailable());
+    }
+
+    static async Task<HttpResponseMessage> Unanswered(CancellationToken ct)
+    {
+        await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+        throw new System.Diagnostics.UnreachableException();
     }
 
     HttpResponseMessage Reply(HttpRequestMessage request)

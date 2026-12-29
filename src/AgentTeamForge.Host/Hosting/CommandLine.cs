@@ -11,6 +11,7 @@ internal static class CommandLine
         ("doctor", "doctor [--state-dir DIR]", ["state-dir"]),
         ("start", "start [--state-dir DIR]", ["state-dir"]),
         ("stop", "stop [--state-dir DIR]", ["state-dir"]),
+        ("drain", "drain [--timeout-seconds SECONDS] [--state-dir DIR]", ["timeout-seconds", "state-dir"]),
         ("web", "web [--open] [--rotate-token] [--state-dir DIR]", ["+open", "+rotate-token", "state-dir", "port"]),
         ("uninstall", "uninstall [--purge] [--force] [--state-dir DIR]", ["+purge", "+force", "state-dir", "+teardown-only"]),
         ("login", "login [--url HTTPS_URL] [--ca-file PEM_FILE] [--no-browser] [--state-dir DIR] (link this machine to a PRFactory workspace in the browser)",
@@ -28,6 +29,8 @@ internal static class CommandLine
         ("client", "client ACTION [JOB] --state-dir DIR [options]", null),
         ("fake-backend", "fake-backend", null),
     ];
+
+    public static string UsageOf(string command) => Commands.First(c => c.Command == command).Usage;
 
     public static string Usage => "usage: atf --version | "
         + string.Join(" | ", Commands.Where(c => c.Options is not null).Select(c => c.Usage))

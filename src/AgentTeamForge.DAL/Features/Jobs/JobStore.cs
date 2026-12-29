@@ -505,6 +505,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
             ("$parent", job.ParentJobId), ("$requestedParent", requestedParent), ("$wtpath", worktreePath), ("$wtbranch", worktreeBranch),
             ("$wtbase", job.WorktreeBase), ("$wtcommon", job.WorktreeCommonDir), ("$timeout", job.TimeoutSeconds),
             ("$deadline", queueDeadline), ("$lead", job.LeadSessionId), ("$now", now));
+        RecordManagedRoot(connection, tx, jobId, job.LeadSessionId, job.ParentJobId, now);
         if (job.WakeTargetKey is not null && job.WakeGeneration is not null)
         {
             Execute(connection, tx, """
@@ -1473,6 +1474,26 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     });
 
     public JobRecord? GetJob(string jobId) => Read(connection => GetJob(connection, null, jobId));
+
+    /// <summary>
+    /// A job that an agent started through its nested bridge keeps the id of the top job in the event
+    /// <c>managed_root:&lt;id&gt;</c>. The binding key of the lead session loses it when the nested team closes.
+    /// </summary>
+    static void RecordManagedRoot(SqliteConnection connection, SqliteTransaction tx, string jobId, string? leadSessionId,
+        string? parentJobId, string now)
+    {
+        const string prefix = "managed_root:";
+        string? RootOf(string id) => TextValue(connection, tx,
+            "SELECT substr(kind, 14) FROM events WHERE job_id=$id AND kind LIKE 'managed_root:%' LIMIT 1", ("$id", id));
+        var binding = leadSessionId is null ? null
+            : TextValue(connection, tx, "SELECT binding_key FROM lead_sessions WHERE session_id=$id", ("$id", leadSessionId));
+        var root = binding is not null && binding.StartsWith("managed-child:", StringComparison.Ordinal)
+            ? RootOf(binding["managed-child:".Length..]) ?? binding["managed-child:".Length..]
+            : parentJobId is null ? null : RootOf(parentJobId);
+        if (root is null) { return; }
+        Execute(connection, tx, "INSERT INTO events(job_id, kind, created_at) VALUES ($id, $kind, $now)",
+            ("$id", jobId), ("$kind", prefix + root), ("$now", now));
+    }
 
     /// <summary>Used after an interrupt to catch a queued child stopped before Esc finished.</summary>
     public bool HasQueuedFollowUp(string parentJobId) => Read(connection =>

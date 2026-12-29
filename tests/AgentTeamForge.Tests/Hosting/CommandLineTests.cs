@@ -1,3 +1,4 @@
+using AgentTeamForge.Host.Features.Drain;
 using AgentTeamForge.Host.Hosting;
 using AgentTeamForge.Tests.Support;
 
@@ -97,5 +98,28 @@ public sealed class CommandLineTests
         var (badExit, _, stderr) = await rig.RunToExitAsync(["worktrees", "prune", "--bogus", "--state-dir", rig.StateDir]);
         Assert.Equal(64, badExit);
         Assert.Contains("--bogus", stderr);
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("x")]
+    [InlineData("2147483648")]
+    [InlineData("true")] // The value that the parser gives an option without a value.
+    public async Task Drain_with_an_invalid_time_limit_returns_64_and_writes_no_intake_file(string value)
+    {
+        using var dir = new TempStateDir();
+        var error = new StringWriter();
+        var effects = 0;
+
+        var exit = await DrainCommand.RunAsync(
+            new Dictionary<string, string> { ["state-dir"] = dir.Path, ["timeout-seconds"] = value },
+            (_, _) => { effects++; throw new InvalidOperationException(); }, new StringWriter(), error,
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal(64, exit);
+        Assert.Contains("usage: atf drain", error.ToString(), StringComparison.Ordinal);
+        Assert.False(File.Exists(dir.File("prfactory-intake-off")));
+        Assert.Equal(0, effects);
     }
 }

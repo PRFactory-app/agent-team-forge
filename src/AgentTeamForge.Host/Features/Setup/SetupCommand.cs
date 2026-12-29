@@ -577,15 +577,16 @@ public static class SetupCommand
         catch (IOException) { return false; }
     }
 
-    public static int Stop(IReadOnlyDictionary<string, string> options)
+    public static int Stop(IReadOnlyDictionary<string, string> options, TimeSpan? wait = null)
     {
+        var limit = wait ?? TimeSpan.FromSeconds(5);
         // Loose permissions do not block stop: it reads no secret and signals only a PID verified as this
         // state's own daemon (IsOurDaemon), and refusing would leave that daemon serving an exposed directory.
         var state = StateDirectory.Open(ResolveStateDir(options),
             problem => Console.Error.WriteLine($"warning: {problem}; stopping the daemon anyway"));
         if (OperatingSystem.IsWindows())
         {
-            return StopWindows(state);
+            return StopWindows(state, limit);
         }
 
         if (LockIsFree(state))
@@ -619,7 +620,7 @@ public static class SetupCommand
                 return StoppedDuringCheck(state);
             }
 
-            return AwaitExit(pid.Value, () => DarwinProcess.Info(pid.Value) is not { } entry || entry.Token != token || entry.IsZombie);
+            return AwaitExit(pid.Value, limit, () => DarwinProcess.Info(pid.Value) is not { } entry || entry.Token != token || entry.IsZombie);
         }
 
         using var process = Pidfd.Open(pid.Value);
@@ -646,16 +647,16 @@ public static class SetupCommand
         }
 
         // The pidfd pins this process: signal 0 fails once it is reaped, even if the PID is reused.
-        return AwaitExit(pid.Value, () => !Pidfd.Signal(process, 0) || LinuxZombie(pid.Value));
+        return AwaitExit(pid.Value, limit, () => !Pidfd.Signal(process, 0) || LinuxZombie(pid.Value));
     }
 
     /// <summary>
     /// Waits for the signalled process itself, not for the lock: a waiting starter (a bridge or launchd)
     /// may take the lock over the moment this daemon releases it, and that is not a failed stop.
     /// </summary>
-    static int AwaitExit(int pid, Func<bool> exited)
+    static int AwaitExit(int pid, TimeSpan limit, Func<bool> exited)
     {
-        for (var i = 0; i < 50; i++)
+        for (var i = 0; i < limit.TotalSeconds * 10; i++)
         {
             if (exited())
             {
@@ -664,7 +665,7 @@ public static class SetupCommand
             }
             Thread.Sleep(100);
         }
-        Console.Error.WriteLine($"error: daemon {pid} did not stop within 5 seconds");
+        Console.Error.WriteLine($"error: daemon {pid} did not stop within {limit.TotalSeconds:0} seconds");
         return 1;
     }
 
@@ -774,7 +775,7 @@ public static class SetupCommand
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    static async Task<DaemonLock?> AcquireStartGateAsync(StateDirectory state)
+    internal static async Task<DaemonLock?> AcquireStartGateAsync(StateDirectory state)
     {
         for (var i = 0; i < 300; i++)
         {
@@ -865,7 +866,7 @@ public static class SetupCommand
         catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or OperationCanceledException or TimeoutException) { return false; }
     }
 
-    static int StopWindows(StateDirectory state)
+    static int StopWindows(StateDirectory state, TimeSpan limit)
     {
         if (LockIsFree(state))
         {
@@ -882,7 +883,7 @@ public static class SetupCommand
         {
             using var process = Process.GetProcessById(pid.Value);
             process.Kill();
-            return AwaitExit(pid.Value, () => process.HasExited);
+            return AwaitExit(pid.Value, limit, () => process.HasExited);
         }
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -919,7 +920,7 @@ public static class SetupCommand
         catch (Exception ex) when (ex is IOException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return false; }
     }
 
-    static bool LockIsFree(StateDirectory state)
+    internal static bool LockIsFree(StateDirectory state)
     {
         using var probe = DaemonLock.TryAcquire(state.LockFile);
         return probe is not null;

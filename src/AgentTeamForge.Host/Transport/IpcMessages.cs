@@ -8,6 +8,7 @@ public sealed record IpcRequest
 {
     public int ProtocolVersion { get; init; }
     public required string Op { get; init; }
+    public string? DrainRun { get; init; }
     public string? Credential { get; init; }
     public string? Principal { get; init; }
     public string? LeadSessionId { get; init; }
@@ -91,6 +92,7 @@ public sealed record IpcResponse(bool Ok, string? Error = null, string? Outcome 
     public JobRecovery? Recovery { get; init; }
     public string? OwnerLead { get; init; }
     public IReadOnlyList<string>? Fences { get; init; }
+    public AgentTeamForge.Host.Features.Drain.DrainState? Drain { get; init; }
     public DateTimeOffset? ReachExpiresAt { get; init; }
 
     // Flat aliases keep the external MCP replies usable by win-agent-teams skills.
@@ -176,6 +178,10 @@ public static class IpcProtocol
     public const string ExternalLeadRead = "external_lead_read";
     public const string HumanInputRequest = "human_input_request";
     public const string PRFactoryFences = "prfactory_fences";
+    public const string DrainStatus = "drain_status";
+    public const string DrainHandover = "drain_handover";
+    /// <summary>A handover was asked for, but atf start has turned the intake on.</summary>
+    public const string IntakeOn = "intake_on";
 
     public const string UnsupportedVersion = "unsupported_version";
     public const string Unauthenticated = "unauthenticated";
@@ -193,6 +199,7 @@ public static class IpcProtocol
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower, DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(NativeClaudeOffer))]
+[JsonSerializable(typeof(AgentTeamForge.Host.Features.Drain.DrainState))]
 [JsonSerializable(typeof(IpcRequest))]
 [JsonSerializable(typeof(IpcResponse))]
 [JsonSerializable(typeof(JobView))]

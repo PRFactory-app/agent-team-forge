@@ -401,6 +401,56 @@ atf client stop JOB_ID --state-dir "$STATE"
 Submit and follow-up also accept `--timeout S` and `--queue-ttl S`. Submit
 accepts `--worktree`; follow-ups reuse the parent's worktree.
 
+## Prepare a machine for a stop
+
+Use this command before you restart, stop or delete a machine:
+
+```sh
+atf drain [--timeout-seconds SECONDS] [--state-dir DIR]
+```
+
+ATF then takes no new PRFactory work and waits for the work that runs. This wait includes local jobs that you start
+during the wait. At the end, the daemon stops.
+
+| Option | Meaning |
+|---|---|
+| no `--timeout-seconds` | The default. There is no limit, and ATF hands nothing over. |
+| `--timeout-seconds 600` | After 600 seconds, ATF hands the unfinished work over to another machine. |
+| `--timeout-seconds 0` | ATF hands the work over at once. |
+
+`SECONDS` is a whole number, 0 or more. The handover and the daemon stop take at most 5 minutes more.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | No work is left on this machine, and the daemon stopped. |
+| 1 | Work is left, the daemon did not stop, or ATF could not read the stored work. Each line on stderr names a ticket or job and its reason. |
+| 64 | An argument is wrong. ATF changed nothing. |
+| 78 | ATF refuses the state directory. |
+
+The command reads no input, so you can use it in a script:
+
+```sh
+if atf drain --timeout-seconds 600; then
+  systemctl poweroff
+fi
+```
+
+The intake of PRFactory work stays off until you run `atf start`. A client command or the login autostart can start
+the daemon, but they do not turn the intake on. `atf prfactory status` shows that the intake is off.
+
+The handover pushes a WIP branch:
+
+- All untracked files that Git does not ignore are in the branch. This includes build output.
+- Files that Git ignores are not in the branch.
+- Unfinished local jobs are stopped. They have no handover.
+
+A step can stay because its stopped turn has no saved session. To hand it over, run `atf drain --timeout-seconds 0`
+again, or stop the ticket in PRFactory.
+
+If you interrupt the command, ATF starts no handover step after the step in progress, and the work continues.
+
+The command is tested on Linux only.
+
 ## Job states
 
 | Status | Meaning |

@@ -588,6 +588,19 @@ dispatch. Cleanup of released, inactive worktrees requires both receipts. A
 successfully completed phase without a release follows the removal rules in
 [Workspaces and publication](#workspaces-and-publication).
 
+### Handover that this machine starts (`atf drain`)
+
+At the time limit of `atf drain`, ATF uses the same WIP publication and release as for a handover that PRFactory
+requests. The publication ID ends with `:atf-drain`, and the release reason is `machine-drain`.
+
+The rule for unfinished work is different. A requested handover holds the step while a checkout has uncommitted
+changes. A drain stops the turns, commits the changes of the lead and of each member, and merges each member branch
+into the lead branch. It keeps the ticket on the machine if this is not safe, for example on a merge conflict, a
+nested repository or unfinished work of a nested ATF job.
+
+If the handover fails, the next connector tick continues each stopped turn in its session. ATF reports no failure
+for such a turn.
+
 ## Conflict resolution and review (`conflict-resolution-v1`)
 
 The worker sends the capability at registration and in the poll only when the

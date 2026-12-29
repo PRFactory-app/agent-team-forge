@@ -22,6 +22,8 @@ public sealed class PRFactoryWorkspace(TeamWorkspace workspaces)
         }
     }
 
+    public Task CollectForHandoverAsync(string key) => workspaces.CollectForHandoverAsync(key);
+
     public void GatherDocuments(WorkspaceSnapshot workspace, int memberOrder, IEnumerable<string> paths) =>
         workspaces.GatherDocuments(workspace.Key, memberOrder, paths);
 }

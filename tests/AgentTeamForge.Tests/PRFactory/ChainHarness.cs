@@ -130,7 +130,7 @@ sealed class ChainHarness : IDisposable
     public PRFactoryWorkItems Adapter(bool baseWip = false, Func<SubmitJobRequest, JobResult>? submit = null,
         Func<string, string?>? sandboxDowngrade = null, PRFactoryClient? client = null, TimeProvider? clock = null,
         Func<FollowUpRequest, JobResult>? followUp = null, Func<string, JobResult>? interruptJob = null,
-        Func<JobRecord, string?>? interruptBlock = null, Func<string, string?>? leadSessionFor = null) => new(ChainServer.Url,
+        Func<JobRecord, string?>? interruptBlock = null, Func<string, string?>? leadSessionFor = null, Func<bool>? intakeOff = null) => new(ChainServer.Url,
         Server.Item.RepositoryId is { } repositoryId
             ? SecondaryId is { } secondary ? [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch), new RepositoryMapping(secondary, SecondaryRepo!)]
                 : [new RepositoryMapping(repositoryId, Repo, ExternalMembers, BaseBranch: MappingBaseBranch)] : [], Teams, client ?? Server.Client(),
@@ -142,7 +142,8 @@ sealed class ChainHarness : IDisposable
         handovers: baseWip ? new PRFactoryHandoverStore(Database) : null,
         repositorySets: SecondaryId is null ? null : new PRFactoryRepositorySet(new PRFactoryRepositorySetStore(Database),
             new PRFactoryWorkspace(Workspaces), new PRFactoryWorkspaceStore(Database), new PRFactoryHandoverStore(Database)),
-        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, clock: clock, checkpoints: Checkpoints, hasAccepted: Accept.HasAccepted);
+        sandboxDowngrade: sandboxDowngrade, cancelAndClose: cancelAndClose, clock: clock, checkpoints: Checkpoints, hasAccepted: Accept.HasAccepted,
+        intakeOff: intakeOff, isSessionFenced: Store.IsSessionFenced);
 
     DispatchJob? dispatcher;
     /// <summary>Only asked which turns may be interrupted; the test still plays the backend.</summary>
