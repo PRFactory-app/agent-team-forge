@@ -106,8 +106,8 @@
   next number is 0.3.0.
 - Goal of 0.3.0: ATF runs on a machine with no person at it. The goal is
   reached when all of these conditions are true:
-  1. A machine can be stopped without loss of work (`atf drain`, in 0.2.22).
-  2. A machine keeps its identity when its host name changes (in 0.2.22).
+  1. A machine can be stopped without loss of work (`atf drain`, in 0.2.23).
+  2. A machine keeps its identity when its host name changes (in 0.2.23).
   3. `docs/cloud-machines.md` is published, and its script ran from the start
      to the end on a new Linux machine.
   4. One command shows with its exit code if the machine is connected to
