@@ -460,8 +460,7 @@ public sealed partial class WorkspaceFailureTests : IDisposable
     string Script(string fault)
     {
         var path = _tools.File("git");
-        File.WriteAllText(path, $"#!/bin/sh\n{fault}\nexec git \"$@\"\n");
-        if (!OperatingSystem.IsWindows()) { File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        FakeExecutable.Write(path, $"#!/bin/sh\n{fault}\nexec git \"$@\"\n");
         return path;
     }
 

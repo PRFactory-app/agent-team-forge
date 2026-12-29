@@ -194,8 +194,7 @@ public sealed class TabRestartOwnershipTests
         var marker = state.File("agent-ran");
         // terminal-token's contract: create the PID sidecar only if it does not exist yet.
         var atf = state.File("atf");
-        File.WriteAllText(atf, "#!/bin/sh\nset -C\n(umask 077; printf '%s 1' \"$3\" > \"$5\") 2>/dev/null || exit 1\n");
-        File.SetUnixFileMode(atf, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(atf, "#!/bin/sh\nset -C\n(umask 077; printf '%s 1' \"$3\" > \"$5\") 2>/dev/null || exit 1\n");
         var wrapper = MacTabControl.WrapperText(launch, "task", sidecar, atf);
         Assert.Contains("fi\nif [ ! -x ", wrapper);
         wrapper = wrapper.Replace("fi\nif [ ! -x ", "fi\ntouch " + MacTabControl.ShellQuote(marker) + "\nif [ ! -x ", StringComparison.Ordinal);

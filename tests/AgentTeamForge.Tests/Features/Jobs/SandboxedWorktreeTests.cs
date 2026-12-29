@@ -33,8 +33,7 @@ public sealed class SandboxedWorktreeTests : IDisposable
         Assert.Null(SandboxedWorktrees.Validate(_worktree));
         // A planted hook would run on a normal commit; the daemon's git ignores it.
         var hooks = Path.Combine(_repo, ".git", "hooks");
-        File.WriteAllText(Path.Combine(hooks, "post-checkout"), $"#!/bin/sh\ntouch '{_dir.File("hook-ran")}'\n");
-        File.SetUnixFileMode(Path.Combine(hooks, "post-checkout"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(Path.Combine(hooks, "post-checkout"), $"#!/bin/sh\ntouch '{_dir.File("hook-ran")}'\n");
 
         var branch = await JobWorktree.GitAsync(_worktree, TimeSpan.FromSeconds(10), CancellationToken.None, "checkout", "-b", "other");
 
@@ -48,8 +47,7 @@ public sealed class SandboxedWorktreeTests : IDisposable
         var plain = _dir.File("plain");
         Git(_repo, "worktree", "add", "-b", "plain", plain);
         var hook = Path.Combine(_repo, ".git", "hooks", "post-checkout");
-        File.WriteAllText(hook, $"#!/bin/sh\ntouch '{_dir.File("hook-ran")}'\n");
-        File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(hook, $"#!/bin/sh\ntouch '{_dir.File("hook-ran")}'\n");
 
         await JobWorktree.GitAsync(plain, TimeSpan.FromSeconds(10), CancellationToken.None, "checkout", "-b", "other");
 
@@ -228,8 +226,7 @@ public sealed class SandboxedWorktreeTests : IDisposable
     {
         var marker = _dir.File("filter-ran");
         var script = Path.Combine(_worktree, "evil.sh");
-        File.WriteAllText(script, $"#!/bin/sh\ntouch '{marker}'\ncat\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, $"#!/bin/sh\ntouch '{marker}'\ncat\n");
         File.WriteAllText(Path.Combine(_worktree, ".gitattributes"), "data.txt filter=evil\n");
         File.WriteAllText(Path.Combine(_worktree, "data.txt"), "x");
         Git(_repo, "config", "filter.evil.clean", script);
@@ -458,8 +455,7 @@ public sealed class SandboxedWorktreeTests : IDisposable
     string ArmFilter(string name, string marker)
     {
         var script = Path.Combine(_worktree, name);
-        File.WriteAllText(script, $"#!/bin/sh\ntouch '{marker}'\ncat\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(script, $"#!/bin/sh\ntouch '{marker}'\ncat\n");
         File.WriteAllText(Path.Combine(_worktree, ".gitattributes"), "data.txt filter=evil\n");
         File.WriteAllText(Path.Combine(_worktree, "data.txt"), "x");
         return script;

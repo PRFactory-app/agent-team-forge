@@ -574,8 +574,7 @@ public sealed class DeliveryTests
             var output = Dir.File("out-" + Guid.NewGuid().ToString("N"));
             File.WriteAllLines(output, lines);
             var script = Dir.File("cli-" + Guid.NewGuid().ToString("N"));
-            File.WriteAllText(script, $"#!/bin/sh\ncat > /dev/null\ncat '{output}'\n");
-            if (!OperatingSystem.IsWindows()) { File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+            FakeExecutable.Write(script, $"#!/bin/sh\ncat > /dev/null\ncat '{output}'\n");
             return script;
         }
         public void End(string id, bool failed, string result)

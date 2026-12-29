@@ -176,8 +176,7 @@ public sealed class ExternalJoinScenarios
         var fakeBin = fake.File("bin");
         Directory.CreateDirectory(fakeBin);
         var codex = Path.Combine(fakeBin, "codex");
-        File.WriteAllText(codex, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$ATF_TEST_WAKE_LOG\"\n");
-        File.SetUnixFileMode(codex, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(codex, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$ATF_TEST_WAKE_LOG\"\n");
         var codexHome = fake.File("codex-home");
         Directory.CreateDirectory(Path.Combine(codexHome, "sessions"));
         var thread = Guid.NewGuid().ToString("D");

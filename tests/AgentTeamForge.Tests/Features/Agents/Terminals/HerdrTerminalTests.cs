@@ -1796,8 +1796,7 @@ public class HerdrTerminalTests
         var bin = state.File("bin");
         Directory.CreateDirectory(bin);
         // Stands in for `herdr --session NAME server`: records its PID and process group, then stays alive.
-        File.WriteAllText(Path.Combine(bin, "herdr"), "#!/bin/sh\necho $$ $(ps -o pgid= -p $$) > \"$HOME/server.tmp\"\nmv \"$HOME/server.tmp\" \"$HOME/server\"\nexec sleep 60\n");
-        File.SetUnixFileMode(Path.Combine(bin, "herdr"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(Path.Combine(bin, "herdr"), "#!/bin/sh\necho $$ $(ps -o pgid= -p $$) > \"$HOME/server.tmp\"\nmv \"$HOME/server.tmp\" \"$HOME/server\"\nexec sleep 60\n");
         var seed = new Dictionary<string, string?> { ["PATH"] = bin + ":/usr/bin:/bin", ["HOME"] = state.Path };
 
         await new HerdrProcessRunner().StartDetachedAsync(HerdrCommands.SharedServerStartInfo("atf-test-pgid", seed, null, state.Path),

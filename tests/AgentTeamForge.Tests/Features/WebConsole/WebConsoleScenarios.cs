@@ -364,8 +364,7 @@ public sealed class WebConsoleScenarios
         var openerDir = temp.File("bin");
         Directory.CreateDirectory(openerDir);
         var opener = Path.Combine(openerDir, OperatingSystem.IsMacOS() ? "open" : "xdg-open");
-        File.WriteAllText(opener, "#!/bin/sh\nexit 0\n");
-        File.SetUnixFileMode(opener, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(opener, "#!/bin/sh\nexit 0\n");
 
         async Task<string> Run(params string[] args)
         {

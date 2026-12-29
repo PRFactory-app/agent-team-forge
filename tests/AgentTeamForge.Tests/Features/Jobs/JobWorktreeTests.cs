@@ -298,8 +298,7 @@ public sealed class JobWorktreeTests
 
         // Only git in the submitted cwd answers after the deadline.
         var slowGit = Path.Combine(tools.Path, "git");
-        File.WriteAllText(slowGit, $"#!/bin/sh\nif [ \"$2\" = '{source.Path}' ]; then sleep 3; fi\nexec git \"$@\"\n");
-        File.SetUnixFileMode(slowGit, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(slowGit, $"#!/bin/sh\nif [ \"$2\" = '{source.Path}' ]; then sleep 3; fi\nexec git \"$@\"\n");
         JobWorktree.GitProgram.Value = slowGit;
         JobWorktree.CheckTimeout.Value = TimeSpan.FromSeconds(1);
         try
@@ -865,12 +864,7 @@ public sealed class JobWorktreeTests
 
     static void Executable(string path, string body)
     {
-        File.WriteAllText(path, "#!/bin/sh\n" + body + "\n");
-        // Git for Windows runs shebang hooks with its bundled sh; Windows has no Unix execute bit.
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
+        FakeExecutable.Write(path, "#!/bin/sh\n" + body + "\n");
     }
 
     static (BackendCatalog Catalog, AcceptJob Accept) Fake(JobFixture f)

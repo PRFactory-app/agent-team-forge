@@ -279,7 +279,7 @@ public sealed class PRFactoryHandover(PRFactoryClient client, PRFactoryHandoverS
     }
 
     /// <summary>Retire only this daemon's inactive worktrees after a matching server receipt and retention.</summary>
-    public async Task CleanupReleasedAsync(WorkspaceSnapshot workspace, Func<bool> inactive, TimeSpan retention)
+    public async Task CleanupReleasedAsync(WorkspaceSnapshot workspace, Func<bool> inactive, TimeSpan retention, bool ownsMockup = false)
     {
         var release = store.Release(workspace.Key);
         if (!inactive() || release is null || DateTimeOffset.UtcNow < release.AcknowledgedAt + retention)
@@ -347,6 +347,7 @@ public sealed class PRFactoryHandover(PRFactoryClient client, PRFactoryHandoverS
         try
         {
             if (Directory.Exists(workspace.StagingPath)) { Directory.Delete(workspace.StagingPath); }
+            if (ownsMockup) { File.Delete(ApprovedMockupOfJob.PathIn(workspace)); }
             Directory.Delete(root); // Unknown artifacts keep the root for inspection.
         }
         catch (IOException ex)

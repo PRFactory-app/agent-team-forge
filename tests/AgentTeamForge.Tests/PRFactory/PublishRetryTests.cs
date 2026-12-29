@@ -4,6 +4,7 @@ using System.Text.Json;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
+using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.PRFactory;
 
@@ -26,8 +27,7 @@ public sealed class PublishRetryTests
     static void RefusePush(ChainHarness h, string message)
     {
         var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
-        File.WriteAllText(hook, $"#!/bin/sh\ncat <<'MESSAGE' >&2\n{message}\nMESSAGE\nexit 1\n");
-        if (!OperatingSystem.IsWindows()) { File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        FakeExecutable.Write(hook, $"#!/bin/sh\ncat <<'MESSAGE' >&2\n{message}\nMESSAGE\nexit 1\n");
     }
 
     static void AllowPush(ChainHarness h) => File.Delete(Path.Combine(h.Remote, "hooks", "pre-receive"));
@@ -470,8 +470,7 @@ public sealed class PublishRetryTests
         AllowPush(h);
         var pushes = Path.Combine(h.Remote, "pushes");
         var hook = Path.Combine(h.Remote, "hooks", "post-receive");
-        File.WriteAllText(hook, $"#!/bin/sh\necho push >> '{pushes}'\n");
-        if (!OperatingSystem.IsWindows()) { File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        FakeExecutable.Write(hook, $"#!/bin/sh\necho push >> '{pushes}'\n");
         if (recovered) { Directory.Delete(source.Lead, recursive: true); }
         h.Checkpoints = new(name =>
         {
@@ -609,8 +608,7 @@ public sealed class PublishRetryTests
         // A GitHub-shaped remote whose transport is the local bare repository.
         const string url = "git@github.com:acme/demo.git";
         var ssh = Path.Combine(h.Remote, "fake-ssh");
-        File.WriteAllText(ssh, $"#!/bin/sh\nfor last; do :; done\nexec ${{last%% *}} '{h.Remote}'\n");
-        File.SetUnixFileMode(ssh, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(ssh, $"#!/bin/sh\nfor last; do :; done\nexec ${{last%% *}} '{h.Remote}'\n");
         ChainHarness.Git(h.Repo, "config", "core.sshCommand", ssh);
         ChainHarness.Git(h.Repo, "remote", "set-url", "origin", url);
         var source = await FailSource(h);

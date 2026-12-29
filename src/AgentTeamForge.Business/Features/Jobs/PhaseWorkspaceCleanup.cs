@@ -47,7 +47,7 @@ public static class PhaseWorkspaceReasons
 /// What ATF uploaded for one phase. A name is relative to the ticket folder. A null folder means that the claim cannot be read.
 /// </summary>
 public sealed record PhaseUploads(string? TicketFolder, IReadOnlySet<(string Name, string Sha256)> Documents,
-    IReadOnlySet<(string Name, string Sha256)> Attachments);
+    IReadOnlySet<(string Name, string Sha256)> Attachments, bool ApprovedMockup = false);
 
 /// <summary>One directory that the phase cleanup examines. Without a workspace snapshot, ATF has no record of its checkouts.</summary>
 public sealed record PhaseWorkspaceTarget(string Path, string? Key, WorkspaceSnapshot? Workspace, WorkspaceTeam? Team, string? Error = null);
@@ -96,6 +96,8 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
 {
     const string Removing = ".removing-";
     const string Manifest = "repositories.json";
+    /// <summary>The downloaded mockup in a workspace root; ATF owns it only when the phase's claim has a version.</summary>
+    public const string ApprovedMockup = "approved-mockup.html";
     static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
     static readonly TimeSpan RemoteTimeout = TimeSpan.FromMinutes(2);
     static readonly TimeSpan Retention = TimeSpan.FromHours(24);
@@ -249,6 +251,9 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         }
 
         var stagedStays = !AllUploaded(staging, evidence);
+        // The files that ATF wrote into the root itself; they go when nothing else is left.
+        var mockup = Path.Combine(root, ApprovedMockup);
+        string[] own = evidence.ApprovedMockup && !IsLink(mockup) ? [Path.Combine(root, Manifest), mockup] : [Path.Combine(root, Manifest)];
         if (dryRun)
         {
             if (removal is not null) { return Kept(RemoveFailed, [removal.Error ?? "A real run will complete the removal."]); }
@@ -256,7 +261,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
             {
                 return new(target.Path, null, "would_remove", stagedStays ? StagedDocuments : null, stagedStays ? [staging] : null);
             }
-            var (rest, restDetails) = Remainder(root, staging, stagedStays);
+            var (rest, restDetails) = Remainder(root, staging, stagedStays, own);
             return rest is null ? new(target.Path, null, "would_remove") : Kept(rest, restDetails);
         }
 
@@ -273,30 +278,32 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
 
         // 8. The rest of the root.
         if (!stagedStays && Directory.Exists(staging)) { Directory.Delete(staging, recursive: true); }
-        var manifest = Path.Combine(root, Manifest);
-        if (Directory.EnumerateFileSystemEntries(root).All(e => e == manifest)) { File.Delete(manifest); }
+        if (Directory.EnumerateFileSystemEntries(root).All(e => own.Contains(e) && File.Exists(e)))
+        {
+            foreach (var file in own) { File.Delete(file); }
+        }
         if (!Directory.EnumerateFileSystemEntries(root).Any()) { Directory.Delete(root); }
         workspaces.EndRemoval(key);
         if (!Directory.Exists(root)) { return new(target.Path, null, "removed"); }
-        var (reason, details) = Remainder(root, staging, stagedStays);
+        var (reason, details) = Remainder(root, staging, stagedStays, own);
         // A secondary workspace that stays keeps the root; it is not an unknown file.
-        if (present.Length != 0 && reason == UnknownFiles && !stagedStays && OnlyWorkspaces(root)) { reason = null; details = null; }
+        if (present.Length != 0 && reason == UnknownFiles && !stagedStays && OnlyWorkspaces(root, own)) { reason = null; details = null; }
         return new(target.Path, null, present.Length != 0 ? "removed" : "kept", reason, details);
     }
 
     /// <summary>Why the root stays after its checkouts are gone; a null reason when it can go.</summary>
-    static (string? Reason, IReadOnlyList<string>? Details) Remainder(string root, string staging, bool stagedStays)
+    static (string? Reason, IReadOnlyList<string>? Details) Remainder(string root, string staging, bool stagedStays, string[] own)
     {
         if (stagedStays) { return (StagedDocuments, [staging]); }
         string[] other = [.. Directory.EnumerateFileSystemEntries(root)
-            .Where(e => e != staging && Path.GetFileName(e) != Manifest).Select(e => Path.GetFileName(e)!).Order(StringComparer.Ordinal).Take(20)];
+            .Where(e => e != staging && !own.Contains(e)).Select(e => Path.GetFileName(e)!).Order(StringComparer.Ordinal).Take(20)];
         return other.Length == 0 ? (null, null) : (UnknownFiles, other);
     }
 
-    bool OnlyWorkspaces(string root)
+    bool OnlyWorkspaces(string root, string[] own)
     {
         var roots = workspaces.List().Select(r => r.Workspace?.Root).OfType<string>().Select(Path.GetFullPath).ToHashSet(StringComparer.Ordinal);
-        return Directory.EnumerateFileSystemEntries(root).All(e => roots.Contains(e) || Path.GetFileName(e) == Manifest);
+        return Directory.EnumerateFileSystemEntries(root).All(e => roots.Contains(e) || own.Contains(e));
     }
 
     /// <summary>The first path that the cleanup must not touch: outside the workspace root, a link, or a file where a directory belongs.</summary>

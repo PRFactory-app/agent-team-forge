@@ -24,6 +24,10 @@ public sealed class AcceptJob(JobStore store, BoundPrincipal principal, SpikeLim
 
     readonly IReadOnlyCollection<string> _backends = backends ?? [BackendCatalog.Fake];
 
+    /// <summary>Whether a submission with this key was accepted before, also when the caller never got the answer.</summary>
+    public bool HasAccepted(SubmitJobRequest request) => store.HasAcceptedKey(principal.Principal, principal.Team, Operation,
+        request.LeadSessionId is null ? request.IdempotencyKey : request.LeadSessionId + ":" + request.IdempotencyKey);
+
     public JobResult Execute(SubmitJobRequest request)
     {
         var behavior = request.Behavior ?? FakeBehavior.Complete;

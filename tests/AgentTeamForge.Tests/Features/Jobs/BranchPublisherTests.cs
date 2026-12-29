@@ -364,8 +364,7 @@ public sealed class BranchPublisherTests
     static void RefusePush(string remote, string message)
     {
         var hook = Path.Combine(remote, "hooks", "pre-receive");
-        File.WriteAllText(hook, $"#!/bin/sh\ncat <<'MESSAGE' >&2\n{message}\nMESSAGE\nexit 1\n");
-        if (!OperatingSystem.IsWindows()) { File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        FakeExecutable.Write(hook, $"#!/bin/sh\ncat <<'MESSAGE' >&2\n{message}\nMESSAGE\nexit 1\n");
     }
 
     static async Task<string> Git(string cwd, params string[] args) =>

@@ -53,6 +53,8 @@ public sealed class DispatchJob : IDisposable
     readonly string codexHome = CodexPaths.Home(Environment.GetEnvironmentVariable, Environment.CurrentDirectory);
     internal Func<string, string, string, CancellationToken, Task<CodexSubmission>> SubmitNativeCodex { get; init; } = CodexQueueWake.SubmitAsync;
     /// <summary>This machine's sandbox settings, read at each sandboxed launch so a change applies to the next launch.</summary>
+    /// <summary>The downloaded approved mockup that a job's agent may read, or null (PRFactory connector).</summary>
+    public Func<string, string?> ApprovedMockup { get; set; } = static _ => null;
     public Func<SandboxSettings> SandboxSettings { get; init; } = () => Agents.Backends.SandboxSettings.Default;
     string? _haltReason;
 
@@ -1067,10 +1069,17 @@ public sealed class DispatchJob : IDisposable
                             End(run, JobStatus.Failed, SandboxedWorktrees.TamperedReason, untrusted);
                             return;
                         }
+                        string? mockup = null;
+                        try { mockup = ApprovedMockup(claim.Job.JobId); }
+                        catch (Exception ex) when (ex is not OutOfMemoryException)
+                        {
+                            // The mockup never fails a job: the agent starts without the read permission.
+                            log($"job {claim.Job.JobId} approved mockup lookup failed: {ex.Message}");
+                        }
                         request = request with
                         {
                             Sandbox = SandboxLaunch.Create(launchDirectory, claim.Job.Backend, sandboxDirectory, claim.Job.JobId, trustedLayout: layout,
-                                settings: SandboxSettings(), stateRoot: stateRoot)
+                                settings: SandboxSettings(), stateRoot: stateRoot, approvedMockup: mockup)
                         };
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

@@ -502,6 +502,30 @@ Registration advertises `authority-disposition-v1`, `remote-publication-v1`,
 Not advertised yet: `human-wait-v1` (needs the server's `questionId` wire), readiness probes,
 external-member human waits and `hostingDecisionWrite`.
 
+## Approved mockup
+
+PRFactory can give an approved mockup to a work item. The agent needs no
+connection to PRFactory, because ATF downloads the file before the lead starts.
+
+- **Field.** `approvedMockupVersion` (integer or null) in the claim and
+  `atf-acceptance` responses. ATF ignores the value of the poll response. The
+  first value is saved with the claim and does not change.
+- **Route.** `GET /api/worker/work-items/{id}/approved-mockup` with the worker
+  token. 200 gives `text/html`. ATF sends no lease token, body or query.
+- **File.** `<workspace root>/approved-mockup.html`, outside all checkouts. The
+  file appears only when it is complete.
+- **Instruction.** The lead and each member get
+  `PRFACTORY_MOCKUP_PATH=<absolute path>` after `PRFACTORY_PRIMARY_REPO_PATH`.
+  The line is there also when the download failed, so the file can be absent.
+- **Failure.** ATF makes two attempts, 60 seconds together at most. A rejected
+  token, an empty body or another content type is a failed attempt. ATF logs
+  each reason and starts the agent. The ticket page shows one notice:
+  `The agent started without the approved mockup: <reason>`.
+- **Waiting.** The download runs beside the connector tick, so only its own
+  work item waits. After a restart before the lead started, ATF downloads again.
+- **Sandbox.** Sandboxed Claude gets one Read rule for this file. Sandboxed
+  Codex can already read it. Neither can change it.
+
 ## Safety mode (Epic 52, `sandbox-v1`)
 
 `sandbox-v1` means that ATF reads each repository's `safetyMode` and reports
@@ -544,8 +568,11 @@ absent, ATF does not call the legacy WIP, base-conflict or release routes. The
 PRFactory server advertises this capability (PRFactory #263).
 
 For a capable server, the daemon fetches the claimed base branch before the
-lead's first turn. A clean lead with no commits moves to the new base; a lead
-with committed work rebases. A durable original HEAD lets a restart abort and
+lead's first turn. A clean lead with no commits moves to the new base. A lead
+with committed work rebases from the newest commit that it shares with the base.
+A lead that already contains the current base starts without a rebase. If the
+shared commit is not a descendant of the recorded base, the rebase starts at the
+recorded base. A durable original HEAD lets a restart abort and
 restore an interrupted rebase. Conflicts stop dispatch, retain files and are
 reported with repository-relative paths. ATF checks again after 15 seconds and
 then less often, at most every 5 minutes. The repository-result reports the

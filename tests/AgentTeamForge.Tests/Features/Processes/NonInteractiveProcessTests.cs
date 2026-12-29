@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using AgentTeamForge.Business.Features.Processes;
+using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Processes;
 
@@ -56,8 +57,7 @@ public sealed class NonInteractiveProcessTests
             var second = Directory.CreateDirectory(Path.Combine(root, "second")).FullName;
             File.WriteAllText(Path.Combine(first, "atf-probe"), "#!/bin/sh\nexit 1\n");
             File.SetUnixFileMode(Path.Combine(first, "atf-probe"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            File.WriteAllText(Path.Combine(second, "atf-probe"), "#!/bin/sh\nexit 7\n");
-            File.SetUnixFileMode(Path.Combine(second, "atf-probe"), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            FakeExecutable.Write(Path.Combine(second, "atf-probe"), "#!/bin/sh\nexit 7\n");
 
             var info = new ProcessStartInfo("atf-probe") { UseShellExecute = false };
             info.Environment["PATH"] = $"{first}:{second}:/usr/bin:/bin";

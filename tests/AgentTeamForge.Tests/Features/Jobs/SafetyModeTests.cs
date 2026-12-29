@@ -7,6 +7,7 @@ using AgentTeamForge.DAL.Features.Sessions;
 using AgentTeamForge.DAL.Features.Wake;
 using AgentTeamForge.DAL.Sqlite;
 using AgentTeamForge.Host.Features.Jobs;
+using AgentTeamForge.Host.Features.PRFactory;
 using AgentTeamForge.Host.Features.Setup;
 using AgentTeamForge.Host.Transport;
 using AgentTeamForge.Tests.Support;
@@ -242,6 +243,83 @@ public sealed class SafetyModeTests
 
         if (valid) { Assert.Equal(mode, ProfileFile.Load(state).SafetyMode); }
         else { Assert.Throws<AgentTeamForge.Host.Hosting.StateDirectoryException>(() => ProfileFile.Load(state)); }
+    }
+
+    static async Task RunSandboxed(JobFixture f, IJobBackend backend, Func<string, string?> mockup, Action<string>? log = null)
+    {
+        var catalog = new BackendCatalog().Register(BackendCatalog.Claude, () => backend);
+        using var dispatcher = new DispatchJob(f.Store, catalog, f.Limits, DurabilityCheckpoints.None, new AdmissionGate(), log ?? (_ => { }),
+            stateRoot: Path.GetDirectoryName(f.DatabasePath))
+        { ApprovedMockup = mockup };
+        await dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, CancellationToken.None);
+    }
+
+    static ScriptedBackend Answering(List<string> settings) => new(r =>
+    {
+        if (r.Sandbox?.ClaudeSettingsPath is { } path) { settings.Add(File.ReadAllText(path)); }
+        return [new BackendEvidence.Session(r.Correlation, "s-1"), new BackendEvidence.Result(r.Correlation, "ok")];
+    });
+
+    // T23
+    [Theory]
+    [InlineData(3)]
+    [InlineData(null)]
+    public async Task A_follow_up_of_a_sandboxed_claude_job_keeps_the_mockup_permission(int? version)
+    {
+        using var f = new JobFixture();
+        using var work = new TempStateDir();
+        var root = work.File("phase");
+        var lead = Directory.CreateDirectory(Path.Combine(root, "lead")).FullName;
+        Git(lead, "init");
+        var mockup = Path.Combine(root, "approved-mockup.html");
+        File.WriteAllText(mockup, "<p>approved</p>");
+        var accept = Accept(f);
+        var job = accept.Execute(new SubmitJobRequest("k", "task", null, false) { Backend = BackendCatalog.Claude, Cwd = lead, SafetyMode = SafetyMode.Sandboxed }).Job!;
+        const string server = "https://example.test";
+        var id = Guid.NewGuid();
+        var teams = new PRFactoryTeamStore(f.Database);
+        teams.CreateIfAbsent(server, id, System.Text.Json.JsonSerializer.Serialize(new PRFactoryWorkItem { Id = id, ApprovedMockupVersion = version },
+            PRFactoryWorkItemJson.Default.PRFactoryWorkItem), Guid.NewGuid());
+        teams.RecordMember(server, id, "lead", 0, job.JobId);
+        var workspaces = new PRFactoryWorkspaceStore(f.Database);
+        workspaces.Save(new WorkspaceSnapshot($"{server}|{id:D}", null, null, null, null, "base", null, null, "publish", root, lead,
+            Path.Combine(root, "documents"), false, []));
+        var lookup = new ApprovedMockupOfJob(new PRFactoryAuthorityStore(f.Database), teams, workspaces);
+        var settings = new List<string>();
+        var backend = Answering(settings);
+
+        await RunSandboxed(f, backend, lookup.Find);
+        var followUp = new FollowUpJob(f.Store, JobFixture.Operator, accept).Execute(new FollowUpRequest(job.JobId, "again", "again"));
+        Assert.Null(followUp.Error);
+        await RunSandboxed(f, backend, lookup.Find);
+
+        var rule = "Read(//" + mockup.TrimStart('/') + ")";
+        Assert.Equal(2, settings.Count);
+        Assert.All(settings, text => Assert.Equal(version is null ? 0 : 1, text.Split(rule).Length - 1));
+    }
+
+    // T24
+    [Fact]
+    public async Task A_failed_mockup_lookup_does_not_stop_the_launch()
+    {
+        using var f = new JobFixture();
+        var accept = Accept(f);
+        var settings = new List<string>();
+        var backend = Answering(settings);
+        var log = new List<string>();
+        string[] keys = ["a", "b"];
+        var jobs = keys.Select(key => accept.Execute(new SubmitJobRequest(key, "task", null, false)
+        { Backend = BackendCatalog.Claude, SafetyMode = SafetyMode.Sandboxed }).Job!).ToArray();
+
+        foreach (var _ in jobs)
+        {
+            await RunSandboxed(f, backend, _ => throw new InvalidOperationException("lookup broke"), log.Add);
+        }
+
+        Assert.All(jobs, job => Assert.Equal(JobStatus.Completed, f.Store.GetJob(job.JobId)!.Status));
+        Assert.Equal(2, settings.Count);
+        Assert.All(settings, text => Assert.DoesNotContain("Read(//", text));
+        Assert.Contains(log, l => l.Contains("lookup broke", StringComparison.Ordinal));
     }
 
     static string Git(string cwd, params string[] args)

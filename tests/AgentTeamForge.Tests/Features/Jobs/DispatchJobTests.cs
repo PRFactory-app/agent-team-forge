@@ -21,14 +21,13 @@ public sealed class DispatchJobTests
         using var foreign = Process.Start("/bin/sleep", ["300"])!;
         var script = state.File("fake-cursor");
         var pidFile = state.File("worker.pid");
-        File.WriteAllText(script, "#!/bin/sh\n" +
+        FakeExecutable.Write(script, "#!/bin/sh\n" +
             "cat >/dev/null\n" +
             "setsid sleep 300 </dev/null >/dev/null 2>&1 &\n" +
             "echo $! > '" + pidFile + "'\n" +
             (exit == 0 ? "echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"session_id\":\"s\"}'\n"
                 : "echo failed >&2\n") +
             "exit " + exit + "\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         var job = f.Submit("k");
         var claim = f.Store.BeginNextAttempt()!;
         try
@@ -57,14 +56,13 @@ public sealed class DispatchJobTests
         using var f = new JobFixture();
         var dir = Path.GetDirectoryName(state.File("x"))!;
         var script = state.File("fake-cursor");
-        File.WriteAllText(script, "#!/bin/sh\n" +
+        FakeExecutable.Write(script, "#!/bin/sh\n" +
             "cat >/dev/null\n" +
             "setsid sleep 300 </dev/null >/dev/null 2>&1 &\n" +
             "if mkdir '" + dir + "/first' 2>/dev/null; then echo $! > '" + dir + "/held.pid'\n" +
             "  while [ ! -e '" + dir + "/release' ]; do sleep 0.05; done\n" +
             "else echo $! > '" + dir + "/done.pid'; fi\n" +
             "echo '{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"done\",\"session_id\":\"s\"}'\n");
-        File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         f.Submit("held");
         var held = f.Store.BeginNextAttempt()!;
         f.Submit("done");

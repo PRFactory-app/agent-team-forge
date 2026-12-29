@@ -18,18 +18,32 @@ public static class FakeExecutable
             return;
         }
 
-        using var process = Process.Start(new ProcessStartInfo("/bin/sh", ["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh", path])
+        var start = new ProcessStartInfo("/bin/sh", ["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh", path])
         {
             RedirectStandardInput = true,
+            RedirectStandardError = true,
             StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
             UseShellExecute = false,
-        }) ?? throw new InvalidOperationException("/bin/sh did not start");
-        process.StandardInput.Write(content);
-        process.StandardInput.Close();
-        process.WaitForExit();
-        if (process.ExitCode != 0)
+        };
+        start.Environment["LC_ALL"] = "C";
+        using var process = Process.Start(start) ?? throw new InvalidOperationException("/bin/sh did not start");
+        IOException? broken = null;
+        try
         {
-            throw new InvalidOperationException($"writing {path} failed with exit code {process.ExitCode}");
+            process.StandardInput.Write(content);
+            process.StandardInput.Close();
+        }
+        catch (IOException exception)
+        {
+            // The shell exited before it read all of a large script; its error text says why.
+            broken = exception;
+        }
+
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0 || broken is not null)
+        {
+            throw new InvalidOperationException($"writing {path} failed with exit code {process.ExitCode}: {error.Trim()}", broken);
         }
     }
 }

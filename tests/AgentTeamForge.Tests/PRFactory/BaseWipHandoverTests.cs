@@ -1,6 +1,7 @@
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
+using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.PRFactory;
 
@@ -101,8 +102,7 @@ public sealed class BaseWipHandoverTests
         h.Server.BaseWipSupported = true;
         h.Server.WipFailureReportStatus = System.Net.HttpStatusCode.InternalServerError;
         var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
-        File.WriteAllText(hook, "#!/bin/sh\nexit 1\n");
-        File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        FakeExecutable.Write(hook, "#!/bin/sh\nexit 1\n");
         await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
         var (lead, _) = h.StartOne();
         ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
@@ -174,6 +174,80 @@ public sealed class BaseWipHandoverTests
         Assert.Single(h.Teams.MemberJobs(ChainServer.Url, item.Id));
     }
 
+    [Fact]
+    public async Task Blocked_ticket_that_contains_the_current_base_starts_at_the_next_automatic_check()
+    {
+        using var h = ContinuationOnNewerBase(out var item, out var current);
+        var clock = new MessageInterruptTests.TestClock();
+        var moved = false;
+        h.Server.Intercept = request =>
+        {
+            if (!moved && request.RequestUri!.AbsolutePath.EndsWith("/handover-request", StringComparison.Ordinal))
+            {
+                moved = true;
+                ChainHarness.Commit(h.Repo, "base.txt", "remote edit");
+                ChainHarness.Git(h.Repo, "push", "origin", "main");
+            }
+            return null;
+        };
+        await TickBaseWip(h, clock, 4);
+        Assert.Single(h.Server.BaseConflicts);
+        Assert.Empty(h.Teams.MemberJobs(ChainServer.Url, item.Id));
+
+        ChainHarness.Git(h.Repo, "reset", "--hard", current);
+        ChainHarness.Git(h.Repo, "push", "--force", "origin", "main");
+        clock.Advance(TimeSpan.FromSeconds(15));
+        await TickBaseWip(h, clock);
+
+        Assert.Single(h.Teams.MemberJobs(ChainServer.Url, item.Id));
+        Assert.Single(h.Server.BaseConflicts);
+        Assert.Equal(0, h.Server.RepositoryResults.Last().GetProperty("refreshAction").GetInt32());
+    }
+
+    [Fact]
+    public async Task Wip_report_after_a_start_without_a_rebase_counts_only_ticket_commits()
+    {
+        using var h = ContinuationOnNewerBase(out _, out var current);
+        var clock = new MessageInterruptTests.TestClock();
+        await TickBaseWip(h, clock);
+        var (lead, _) = h.StartOne();
+        var head = ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
+
+        await TickBaseWip(h, clock);
+
+        var report = Assert.Single(h.Server.WipReports, r => r.GetProperty("headSha").GetString() == head);
+        Assert.Equal(2, report.GetProperty("commitCount").GetInt32());
+        Assert.Equal(current, report.GetProperty("baseCommitSha").GetString());
+    }
+
+    /// <summary>A continuation with one commit on a base two commits newer than the recorded one.</summary>
+    static ChainHarness ContinuationOnNewerBase(out PRFactoryWorkItem item, out string current)
+    {
+        item = new PRFactoryWorkItem
+        {
+            Id = Guid.NewGuid(),
+            TicketKey = "PRF-42",
+            Type = "Implementation",
+            RepositoryId = Guid.NewGuid(),
+            LeaseToken = Guid.NewGuid(),
+            AttemptCount = 1,
+            AgentType = PRFactoryAgentType.Codex,
+            Prompt = "Continue",
+            StartFromBranch = "implementation"
+        };
+        var h = new ChainHarness(item);
+        ChainHarness.Commit(h.Repo, "base.txt", "first");
+        current = ChainHarness.Commit(h.Repo, "base.txt", "second");
+        ChainHarness.Git(h.Repo, "push", "origin", "main");
+        ChainHarness.Git(h.Repo, "checkout", "-b", "implementation");
+        item.StartCommitSha = ChainHarness.Commit(h.Repo, "base.txt", "prior edit");
+        ChainHarness.Git(h.Repo, "push", "origin", "implementation");
+        ChainHarness.Git(h.Repo, "checkout", "main");
+        item.BaseSnapshot = new("main", h.BaseSha);
+        h.Server.BaseWipSupported = true;
+        return h;
+    }
+
     /// <summary>A continuation whose base gets a conflicting commit on the first pass, so its refresh stops.</summary>
     static ChainHarness ConflictingContinuation()
     {
@@ -226,15 +300,11 @@ public sealed class BaseWipHandoverTests
         h.Server.BaseWipSupported = true;
         var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
         // The second credential starts before the 2000-character limit of the reported text and ends after it.
-        File.WriteAllText(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\n"
+        FakeExecutable.Write(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\n"
             + "https://h.example/r.git?access_token=QUERYSECRET\n"
             + new string('a', 1500) + "\n"
             + "https://u:" + string.Concat(Enumerable.Repeat("USERSECRET", 100)) + "@h.example/r.git\n"
             + new string('b', 3000) + "\nEOT\nexit 1\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
         await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
         var (lead, _) = h.StartOne();
         var head = ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
@@ -271,11 +341,7 @@ public sealed class BaseWipHandoverTests
         var hooks = ChainHarness.Git(lead.Cwd!, "rev-parse", "--path-format=absolute", "--git-path", "hooks");
         Directory.CreateDirectory(hooks);
         var hook = Path.Combine(hooks, "pre-push");
-        File.WriteAllText(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\nAuthorization: Bearer SYNTHETICTOKEN\nEOT\nexit 1\n");
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-        }
+        FakeExecutable.Write(hook, "#!/bin/sh\ncat >&2 <<'EOT'\nATF-HOOK-REFUSAL\nAuthorization: Bearer SYNTHETICTOKEN\nEOT\nexit 1\n");
 
         await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
 
@@ -487,6 +553,63 @@ public sealed class BaseWipHandoverTests
         await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
         await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
         Assert.False(Directory.Exists(workspace.LeadPath), string.Join('\n', h.Logs));
+    }
+
+    /// <summary>A released handover whose cleanup is due; the lead start downloaded the mockup when the claim had a version.</summary>
+    static async Task<(ChainHarness H, string Root)> ReleasedAsync(int? mockupVersion)
+    {
+        var item = Work("Implementation");
+        item.TicketArtefactFolder = "";
+        var h = new ChainHarness(item);
+        h.Server.BaseWipSupported = true;
+        h.Server.ClaimMockupVersion = mockupVersion;
+        h.Server.Mockup = (_, _) => Task.FromResult(ChainServer.Html("<p>approved</p>"u8.ToArray()));
+        await h.TickThroughDownloadAsync(() => h.Adapter(baseWip: true));
+        var key = $"{ChainServer.Url}|{item.Id:D}";
+        var workspace = h.Workspaces.Get(key)!;
+        var released = ChainHarness.Commit(workspace.LeadPath, "work.txt", "released");
+        const string branch = "wip/source/PRF-42";
+        ChainHarness.Git(workspace.LeadPath, "push", "origin", released + ":refs/heads/" + branch);
+        var store = new PRFactoryHandoverStore(h.Database);
+        store.SaveWip(new WipRecord(key, branch, released, null, "reported", "receipt-1"));
+        store.RecordRelease(key, new WipReleaseRecord("release-1", released, DateTimeOffset.UtcNow));
+        h.Teams.Finish(ChainServer.Url, item.Id, "completed");
+        h.RunQueued(_ => { });
+        return (h, workspace.Root);
+    }
+
+    // T27
+    [Fact]
+    public async Task A_released_workspace_with_an_approved_mockup_is_removed()
+    {
+        var (h, root) = await ReleasedAsync(3);
+        using var _ = h;
+        Assert.True(File.Exists(Path.Combine(root, "approved-mockup.html")));
+
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+
+        Assert.False(Directory.Exists(root), string.Join('\n', h.Logs));
+        Assert.DoesNotContain(h.Logs, l => l.Contains("cleanup refused", StringComparison.Ordinal));
+    }
+
+    // T28
+    [Fact]
+    public async Task A_released_workspace_without_a_version_keeps_a_file_with_the_mockup_name()
+    {
+        var (h, root) = await ReleasedAsync(null);
+        var (control, controlRoot) = await ReleasedAsync(3);
+        using var _ = h;
+        using var __ = control;
+        Assert.True(File.Exists(Path.Combine(controlRoot, "approved-mockup.html")));
+        var mine = Path.Combine(root, "approved-mockup.html");
+        File.WriteAllText(mine, "mine");
+
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        await control.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+
+        Assert.False(Directory.Exists(controlRoot), string.Join('\n', control.Logs));
+        Assert.Equal("mine", File.ReadAllText(mine));
+        Assert.Contains(h.Logs, l => l.Contains("cleanup refused", StringComparison.Ordinal));
     }
 
     [Fact]

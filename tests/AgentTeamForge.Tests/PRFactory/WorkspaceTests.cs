@@ -46,6 +46,85 @@ public sealed class WorkspaceTests
     }
 
     [Fact]
+    public async Task Branch_already_on_the_current_base_starts_without_a_rebase()
+    {
+        using var f = new WorkspaceFixture();
+        var current = MoveBaseTwice(f);
+        Git(f.Repo, "checkout", "-b", "implementation");
+        var prior = Commit(f.Repo, "code.txt", "prior");
+        var workspace = await PrepareContinuation(f);
+
+        var result = await new PhaseBaseFreshness(new PRFactoryHandoverStore(f.Db), f.Workspaces).EnsureFreshAsync(workspace);
+
+        Assert.Equal("None", result.Action);
+        Assert.True(result.AgentMayRun);
+        Assert.Equal(prior, result.HeadSha);
+        Assert.Equal(prior, JobWorktree.Head(workspace.LeadPath));
+        Assert.All(workspace.Members, m => Assert.Equal(prior, JobWorktree.Head(m.Path)));
+        Assert.Equal(current, f.Workspaces.Get(workspace.Key)!.BaseSha);
+    }
+
+    [Fact]
+    public async Task Branch_that_merged_the_current_base_keeps_the_merge_commit_and_its_resolution()
+    {
+        using var f = new WorkspaceFixture();
+        Git(f.Repo, "checkout", "-b", "implementation");
+        var ticket = Commit(f.Repo, "base.txt", "ticket edit");
+        Git(f.Repo, "checkout", "main");
+        var current = MoveBaseTwice(f);
+        Git(f.Repo, "checkout", "implementation");
+        // Both sides changed base.txt; "ours" stops the merge from failing and the next write is the resolution.
+        Git(f.Repo, "-c", "user.name=Test", "-c", "user.email=test@localhost", "merge", "--no-ff", "--no-commit", "-s", "ours", current);
+        var merged = Commit(f.Repo, "base.txt", "resolved");
+        var workspace = await PrepareContinuation(f);
+
+        var result = await new PhaseBaseFreshness(new PRFactoryHandoverStore(f.Db), f.Workspaces).EnsureFreshAsync(workspace);
+
+        Assert.True(result.AgentMayRun);
+        Assert.Equal(merged, JobWorktree.Head(workspace.LeadPath));
+        Assert.Equal(ticket + " " + current, Git(workspace.LeadPath, "log", "-1", "--format=%P"));
+        Assert.Equal("resolved", File.ReadAllText(Path.Combine(workspace.LeadPath, "base.txt")));
+    }
+
+    [Fact]
+    public async Task Branch_on_an_intermediate_base_replays_only_the_ticket_commits()
+    {
+        using var f = new WorkspaceFixture();
+        MoveBaseTwice(f);
+        Git(f.Repo, "checkout", "-b", "implementation");
+        Commit(f.Repo, "code.txt", "prior");
+        var workspace = await PrepareContinuation(f);
+        Git(f.Repo, "checkout", "main");
+        var current = Commit(f.Repo, "later.txt", "later");
+        Git(f.Repo, "push", "origin", "main");
+
+        var result = await new PhaseBaseFreshness(new PRFactoryHandoverStore(f.Db), f.Workspaces).EnsureFreshAsync(workspace);
+
+        Assert.Equal("Rebased", result.Action);
+        Assert.True(result.AgentMayRun);
+        Assert.Equal("code.txt", Git(workspace.LeadPath, "log", "--format=%s", current + "..HEAD"));
+    }
+
+    [Fact]
+    public async Task Shared_commit_older_than_the_recorded_base_rebases_from_the_recorded_base()
+    {
+        using var f = new WorkspaceFixture();
+        var removed = Commit(f.Repo, "removed.txt", "removed");
+        Git(f.Repo, "push", "origin", "main");
+        var workspace = await f.Workspaces.PrepareAsync(f.Request);
+        Assert.Equal(removed, workspace.BaseSha);
+        Commit(workspace.LeadPath, "code.txt", "ticket");
+        Git(f.Repo, "reset", "--hard", f.BaseSha);
+        Git(f.Repo, "push", "--force", "origin", "main");
+
+        var result = await new PhaseBaseFreshness(new PRFactoryHandoverStore(f.Db), f.Workspaces).EnsureFreshAsync(workspace);
+
+        Assert.Equal("Rebased", result.Action);
+        Assert.True(File.Exists(Path.Combine(workspace.LeadPath, "code.txt")));
+        Assert.False(File.Exists(Path.Combine(workspace.LeadPath, "removed.txt")));
+    }
+
+    [Fact]
     public async Task Rebased_continuation_survives_restart_and_integrates_children()
     {
         using var f = new WorkspaceFixture();
@@ -480,6 +559,23 @@ public sealed class WorkspaceTests
         { WorktreePath = path, WorktreeBranch = "job", WorktreeBase = f.BaseSha };
         Assert.Null(JobWorktree.Prepare(job, TestContext.Current.CancellationToken));
         Assert.Equal(f.BaseSha, JobWorktree.Head(path));
+    }
+
+    /// <summary>Two base commits change the same line, so a replay of the first one conflicts with the second.</summary>
+    static string MoveBaseTwice(WorkspaceFixture f)
+    {
+        Commit(f.Repo, "base.txt", "first");
+        var current = Commit(f.Repo, "base.txt", "second");
+        Git(f.Repo, "push", "origin", "main");
+        return current;
+    }
+
+    /// <summary>Publishes the checked-out "implementation" branch and continues it with the old base recorded.</summary>
+    static Task<WorkspaceSnapshot> PrepareContinuation(WorkspaceFixture f)
+    {
+        var prior = Git(f.Repo, "rev-parse", "implementation");
+        Git(f.Repo, "push", "origin", "implementation");
+        return f.Workspaces.PrepareAsync(f.Request with { PriorBranch = "implementation", PriorSha = prior, ExpectedBaseSha = f.BaseSha });
     }
 
     static string Commit(string repo, string file, string value)

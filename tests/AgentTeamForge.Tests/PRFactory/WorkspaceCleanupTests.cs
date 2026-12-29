@@ -75,7 +75,8 @@ public sealed class WorkspaceCleanupTests
         {
             Id = H.Server.Item.Id;
             var completions = H.Server.Completions.Count;
-            await H.TickAsync();
+            if (H.Server.ClaimMockupVersion is null) { await H.TickAsync(); }
+            else { await H.TickThroughDownloadAsync(); }
             H.RunQueued(job =>
             {
                 var lead = job.Cwd == Workspace.LeadPath;
@@ -1100,5 +1101,72 @@ public sealed class WorkspaceCleanupTests
         var usage = File.ReadAllText(Path.Combine(directory!.FullName, "docs", "usage.md"));
 
         Assert.DoesNotContain(PhaseWorkspaceReasons.All, reason => !usage.Contains($"`{reason}`", StringComparison.Ordinal));
+    }
+
+    static Task<Phase> FinishWithMockup() => Phase.Finish(prepare: h =>
+    {
+        h.Server.ClaimMockupVersion = 3;
+        h.Server.Mockup = (_, _) => Task.FromResult(ChainServer.Html(Encoding.UTF8.GetBytes("<p>approved</p>")));
+    });
+
+    static string MockupOf(Phase phase) => Path.Combine(phase.Root, "approved-mockup.html");
+
+    // T17
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_approved_mockup_is_removed_with_the_finished_workspace(bool manifest)
+    {
+        using var f = await FinishWithMockup();
+        Assert.True(File.Exists(MockupOf(f)));
+        if (manifest) { File.WriteAllText(Path.Combine(f.Root, "repositories.json"), "{}"); }
+        var (root, before) = (f.Root, f.Snapshot());
+
+        var dry = await f.One(dryRun: true);
+        Assert.Equal(("would_remove", (string?)null), (dry.Outcome, dry.Reason));
+        f.Unchanged(before);
+        var result = Assert.Single(await f.Pass(), r => r.Path == root);
+
+        Assert.Equal(("removed", (string?)null), (result.Outcome, result.Reason));
+        Assert.False(Directory.Exists(root));
+    }
+
+    // T18
+    [Fact]
+    public async Task Another_unknown_file_stays_beside_an_approved_mockup()
+    {
+        using var f = await FinishWithMockup();
+        var (root, notes) = (f.Root, Path.Combine(f.Root, "notes.txt"));
+        File.WriteAllText(notes, "mine");
+
+        var dry = await f.One(dryRun: true);
+        var result = Assert.Single(await f.Pass(), r => r.Path == root);
+
+        // A dry run does not examine the rest of a root that still has checkouts.
+        Assert.Equal("would_remove", dry.Outcome);
+        Assert.Equal(PhaseWorkspaceReasons.UnknownFiles, result.Reason);
+        Assert.Equal(["notes.txt"], result.Details!);
+        Assert.Equal("mine", File.ReadAllText(notes));
+    }
+
+    // T26
+    [Fact]
+    public async Task A_file_with_the_mockup_name_stays_in_a_workspace_without_a_version()
+    {
+        using var f = await Phase.Finish();
+        using var control = await FinishWithMockup();
+        File.WriteAllText(MockupOf(f), "mine");
+        var (root, controlRoot) = (f.Root, control.Root);
+
+        var dry = await f.One(dryRun: true);
+        var result = Assert.Single(await f.Pass(), r => r.Path == root);
+        var removed = Assert.Single(await control.Pass(), r => r.Path == controlRoot);
+
+        Assert.Equal(("removed", (string?)null), (removed.Outcome, removed.Reason));
+        Assert.False(Directory.Exists(controlRoot));
+        Assert.Equal("would_remove", dry.Outcome);
+        Assert.Equal(PhaseWorkspaceReasons.UnknownFiles, result.Reason);
+        Assert.Equal(["approved-mockup.html"], result.Details!);
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(root, "approved-mockup.html")));
     }
 }

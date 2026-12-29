@@ -320,7 +320,7 @@ public sealed class FollowUpJobTests
         using var f = new JobFixture();
         using var dir = new TempStateDir();
         var script = dir.File("codex-missing");
-        File.WriteAllText(script, "#!/bin/sh\necho 'Error: thread/resume failed: no rollout found for thread id' >&2\nexit 1\n");
+        FakeExecutable.Write(script, "#!/bin/sh\necho 'Error: thread/resume failed: no rollout found for thread id' >&2\nexit 1\n");
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         var initial = new BackendCatalog().Register(BackendCatalog.Codex, () => Agent("missing-id"));
         var accept = Accept(f, initial);

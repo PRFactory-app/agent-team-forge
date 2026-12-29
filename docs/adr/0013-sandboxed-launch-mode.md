@@ -122,7 +122,9 @@ three; it cannot be combined with `-s`.
    Codex blocks `AF_UNIX` while network is off; **with Codex network on, host
    unix sockets are reachable from the shell** (spike: `pong`). Native wake is
    daemon → agent and is not affected.
-5. **No approval prompt in the tested invocations**: `codex exec`, the Codex
+5. **No approval prompt in the tested invocations** (ATF also passes
+   `-c approval_policy='never'`: with codex 0.180, `exec` without it let
+   `apply_patch` write outside the workspace): `codex exec`, the Codex
    TUI with `-a never` **and** the trusted-project override, `claude -p`, and
    the Claude TUI with `dontAsk` and `CLAUDE_CODE_SANDBOXED=1`. The Codex TUI
    *without* the trust override, as the table requires, is not yet tested and
