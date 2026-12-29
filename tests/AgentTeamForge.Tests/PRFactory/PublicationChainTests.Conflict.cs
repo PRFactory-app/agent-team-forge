@@ -530,6 +530,86 @@ public sealed partial class PublicationChainTests
         Assert.Empty(w.H.Teams.MemberJobs(ChainServer.Url, w.Item.Id));
     }
 
+    const string Draft = "prfactory/draft";
+
+    /// <summary>The claim and the context of the publish task, with a draft branch at <paramref name="draftHead"/>.</summary>
+    static void DescribePublish(Work w, string draftHead)
+    {
+        ChainHarness.Git(w.H.Repo, "push", "origin", draftHead + ":refs/heads/" + Draft);
+        w.Item.PublishBranch = Draft;
+        w.Item.Continuation = new("prfactory/resolved", w.R);
+        w.Item.ContextJson = $$"""
+            {
+              "kind": "conflict-publish", "version": 1, "stoppedWorkItemId": "{{Guid.NewGuid()}}",
+              "repositoryId": "{{w.Item.RepositoryId}}", "round": 1, "baseBranch": "main", "baseCommitSha": "{{w.B}}",
+              "startCommitSha": "{{w.S}}", "resolvedBranch": "prfactory/resolved", "resolvedCommitSha": "{{w.R}}",
+              "publishBranch": "{{Draft}}"
+            }
+            """;
+    }
+
+    static void AssertPublished(Work w)
+    {
+        Assert.Equal(w.R, w.H.RemoteHead(Draft));
+        var completion = Assert.Single(w.H.Server.Completions);
+        Assert.Equal(Draft, completion.GetProperty("resultBranch").GetString());
+        Assert.Equal(w.R, completion.GetProperty("resultCommitSha").GetString());
+        Assert.True(completion.GetProperty("publication").GetProperty("verified").GetBoolean());
+        Assert.Empty(w.H.Server.Failures);
+        Assert.Empty(w.H.Teams.MemberJobs(ChainServer.Url, w.Item.Id));
+    }
+
+    [Theory]
+    [InlineData("start")]
+    [InlineData("behind start")]
+    public async Task A_publish_task_moves_the_draft_branch_to_the_resolved_commit_without_an_agent(string head)
+    {
+        using var w = Work.Create();
+        DescribePublish(w, head == "start" ? w.S : w.H.BaseSha);
+
+        await w.Ticks(2);
+
+        AssertPublished(w);
+    }
+
+    [Fact]
+    public async Task A_publish_task_leaves_a_changed_draft_branch_and_fails_one_time()
+    {
+        using var w = Work.Create();
+        DescribePublish(w, w.C);
+        var refs = w.RemoteRefs();
+
+        await w.Ticks(3);
+
+        Assert.Contains($"another commit ({w.C})", w.ErrorOfTheOneFailure());
+        Assert.Equal(refs, w.RemoteRefs());
+        Assert.Empty(w.H.Server.Completions);
+        Assert.Empty(w.H.Teams.MemberJobs(ChainServer.Url, w.Item.Id));
+    }
+
+    [Fact]
+    public async Task A_restart_after_the_publish_push_completes_without_a_second_push()
+    {
+        using var w = Work.Create();
+        DescribePublish(w, w.S);
+        using var scratch = new TempStateDir();
+        var pushes = scratch.File("pushes");
+        FakeExecutable.Write(Path.Combine(w.H.Remote, "hooks", "post-receive"), $"#!/bin/sh\necho push >> '{pushes}'\n");
+        w.H.Checkpoints = new DurabilityCheckpoints(point =>
+        {
+            if (point == "publication.after-push") { throw new IOException("injected"); }
+        });
+        await w.Ticks();
+        Assert.Equal(w.R, w.H.RemoteHead(Draft));
+        Assert.Empty(w.H.Server.Completions);
+
+        w.H.Checkpoints = null;
+        await w.Ticks(2);
+
+        Assert.Single(File.ReadAllLines(pushes));
+        AssertPublished(w);
+    }
+
     [Fact]
     public async Task An_approved_resolution_restarts_the_phase_from_the_resolved_commit_without_a_conflict()
     {

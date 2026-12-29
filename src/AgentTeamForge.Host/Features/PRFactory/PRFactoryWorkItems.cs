@@ -538,6 +538,11 @@ public sealed partial class PRFactoryWorkItems(
             await FinishAsync(team, item, true, "", null, ct);
             return;
         }
+        if (IsConflictPublish(item))
+        {
+            await PublishApprovedAsync(team, item, repo, ct);
+            return;
+        }
         ConflictStart? conflict = null;
         if (IsConflictWork(item))
         {
@@ -1238,7 +1243,7 @@ public sealed partial class PRFactoryWorkItems(
     }
 
     async Task<PublicationReceipt?> PublishAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item, WorkspaceSnapshot? workspace,
-        CancellationToken ct)
+        CancellationToken ct, string? replaceUpTo = null)
     {
         if (publications is null || workspace is not
             {
@@ -1251,7 +1256,7 @@ public sealed partial class PRFactoryWorkItems(
         var request = new PublicationRequest($"{server}|{item.Id:D}|{repositoryId}", server, item.Id, item.LeaseToken ?? Guid.Empty,
             team.MachineId?.ToString("D") ?? "legacy", team.AtfJobId ?? "legacy", repositoryId, workspace.Key, workspace.LeadPath,
             remote, internalBranch, publishBranch, baseSha, item.Type ?? "", workspace.ReadOnly || item.ReadOnly,
-            string.Equals(item.TicketSource, "ProjectInit", StringComparison.OrdinalIgnoreCase), item.TicketArtefactFolder);
+            string.Equals(item.TicketSource, "ProjectInit", StringComparison.OrdinalIgnoreCase), item.TicketArtefactFolder, replaceUpTo);
         if (!BranchPublisher.ShouldPublish(request))
         {
             return null;

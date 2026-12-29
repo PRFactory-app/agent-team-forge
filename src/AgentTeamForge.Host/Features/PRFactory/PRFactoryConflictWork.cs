@@ -6,12 +6,12 @@ namespace AgentTeamForge.Host.Features.PRFactory;
 
 /// <summary>Where a conflict item starts, from its <c>contextJson</c> and the workspace revisions of the claim.</summary>
 public sealed record ConflictStart(PRFactoryWorkspaceRevision Continuation, string? BaseBranch, string BaseSha,
-    string StartCommitSha, string StartBranch, RequiredCommit? Candidate, bool Review)
+    string StartCommitSha, string StartBranch, RequiredCommit? Candidate, bool Review, bool Publish = false)
 {
     /// <summary>Every named commit, the one the agent starts at first.</summary>
     public RequiredCommit[] RequiredCommits(string baseBranch) =>
     [
-        .. Review ? [new RequiredCommit("resolved", Continuation.Branch, Continuation.CommitSha)] : Array.Empty<RequiredCommit>(),
+        .. Review || Publish ? [new RequiredCommit("resolved", Continuation.Branch, Continuation.CommitSha)] : Array.Empty<RequiredCommit>(),
         .. Candidate is null ? [] : new[] { Candidate },
         new("start", StartBranch, StartCommitSha),
         new("base", baseBranch, BaseSha),
@@ -25,7 +25,8 @@ public sealed record ConflictStart(PRFactoryWorkspaceRevision Continuation, stri
             using var json = JsonDocument.Parse(item.ContextJson ?? "");
             var root = json.RootElement;
             var review = item.Type == nameof(PRFactoryWorkItemType.ConflictReview);
-            if (Text(root, "kind") != (review ? "conflict-review" : "conflict-resolution")
+            var publish = !review && Text(root, "kind") == PublishKind;
+            if (!publish && Text(root, "kind") != (review ? "conflict-review" : "conflict-resolution")
                 || !root.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number
                 || !version.TryGetInt32(out var number) || number != 1
                 || !Guid.TryParse(Text(root, "repositoryId"), out var repository) || repository != item.RepositoryId
@@ -33,6 +34,7 @@ public sealed record ConflictStart(PRFactoryWorkspaceRevision Continuation, stri
             {
                 return null;
             }
+            if (publish) { return ParsePublish(item, root, start, baseSha); }
             var continuity = Object(root, "workspaceContinuity");
             var continuation = item.Continuation ?? Revision(continuity, "continuation");
             var snapshot = item.BaseSnapshot ?? Revision(continuity, "baseSnapshot");
@@ -56,6 +58,16 @@ public sealed record ConflictStart(PRFactoryWorkspaceRevision Continuation, stri
         catch (JsonException) { return null; }
     }
 
+    const string PublishKind = "conflict-publish";
+
+    /// <summary>The task that moves the branch of a draft pull request to the approved commit. No agent runs.</summary>
+    static ConflictStart? ParsePublish(PRFactoryWorkItem item, JsonElement root, string start, string baseSha) =>
+        Text(root, "resolvedBranch") is { Length: > 0 } resolvedBranch && Sha(root, "resolvedCommitSha") is { } resolved
+            && Text(root, "baseBranch") is { Length: > 0 } baseBranch
+            && Text(root, "publishBranch") is { Length: > 0 } publishBranch && publishBranch == item.PublishBranch
+            ? new(new(resolvedBranch, resolved), baseBranch, baseSha, start, publishBranch, null, false, Publish: true)
+            : null;
+
     static bool Same(string? left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     static JsonElement Object(JsonElement parent, string name) =>
@@ -73,7 +85,10 @@ public sealed record ConflictStart(PRFactoryWorkspaceRevision Continuation, stri
     }
 }
 
-/// <summary>Conflict resolution and its review: one agent run each, without a base check, a retry or a WIP branch.</summary>
+/// <summary>
+/// Conflict resolution and its review: one agent run each, without a base check, a retry or a WIP branch. The publish task
+/// after an approval runs no agent.
+/// </summary>
 public sealed partial class PRFactoryWorkItems
 {
     internal static bool IsConflictWork(PRFactoryWorkItem item) =>
@@ -121,10 +136,40 @@ public sealed partial class PRFactoryWorkItems
         return true;
     }
 
+    static bool IsConflictPublish(PRFactoryWorkItem item) => ConflictStart.Parse(item) is { Publish: true };
+
+    /// <summary>Fetches the approved commit into an owned checkout and publishes it to the branch of the pull request.</summary>
+    async Task PublishApprovedAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item, RepositoryMapping? repo, CancellationToken ct)
+    {
+        // A frozen failure is only sent again.
+        if (teams.ArtefactDelivery(server, item.Id)?.Failure is null)
+        {
+            if (repo is null || workspaces is null || publications is null || item.ReadOnly)
+            {
+                await FinishAsync(team, item, false, "This worker cannot publish the approved commit", repo?.Directory, ct);
+                return;
+            }
+            try
+            {
+                await Guard(item.Id, async () => _ = await PrepareWorkspaceAsync(item, repo, [], false, ConflictStart.Parse(item), ct), ct);
+            }
+            catch (InvalidOperationException ex)
+            {
+                await FinishAsync(team, item, false, $"workspace preparation failed: {ex.Message}", repo.Directory, ct);
+                return;
+            }
+        }
+        await FinishAsync(team, item, true, "", repo?.Directory, ct);
+    }
+
     /// <summary>Publishes a resolution only when <c>HEAD</c> left the start commit and contains the base commit.</summary>
     async Task<PublicationReceipt?> PublishConflictWorkAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item,
         WorkspaceSnapshot? workspace, CancellationToken ct)
     {
+        if (ConflictStart.Parse(item) is { Publish: true } approved)
+        {
+            return await PublishAsync(team, item, workspace, ct, approved.StartCommitSha);
+        }
         if (item.Type != nameof(PRFactoryWorkItemType.ConflictResolution)
             || workspace is not { StartingSha: { } start, BaseSha: { } baseSha })
         {

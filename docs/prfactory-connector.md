@@ -597,9 +597,14 @@ server lists it. PRFactory then offers `ConflictResolution` and
 - **Start.** The agent starts at the continuation commit of the claim, or of
   `workspaceContinuity` in `contextJson`. ATF first fetches each named commit
   and runs no base check. An invalid task or a missing commit fails the item.
-- **Publication.** Only a resolution publishes, on `prfactory/{workItemId}`.
+- **Publication.** An agent's resolution publishes only on `prfactory/{workItemId}`.
   `HEAD` must differ from the start commit and contain `baseCommitSha`. A
   `HEAD` at the start commit completes the item without a publication.
+- **Publish after an approval.** A `ConflictResolution` item with the task kind
+  `conflict-publish` starts no agent. ATF fetches `resolvedCommitSha` and pushes
+  it to `publishBranch`. It pushes only when the remote head is `startCommitSha`
+  or an ancestor of it, with a lease on the head that it read. If the remote head
+  already is the resolved commit, it completes without a push.
 - **Result.** The completion carries the full final text. ATF sends no
   artefacts or attachments.
 - **Failures.** ATF does not park, revive, retry or hand over these items, and
