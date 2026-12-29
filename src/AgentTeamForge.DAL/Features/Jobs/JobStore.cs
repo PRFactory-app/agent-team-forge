@@ -990,6 +990,24 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         return 0;
     });
 
+    /// <summary>Records proof that the prompt of this run was not sent.</summary>
+    public void RecordPromptNotSent(RunRef run) => Write(connection =>
+    {
+        using var tx = connection.BeginTransaction(deferred: false);
+        Execute(connection, tx, "INSERT INTO events(job_id, run_id, kind, created_at) VALUES ($id, $run, 'prompt_not_sent', $now)",
+            ("$id", run.JobId), ("$run", run.RunId), ("$now", Now()));
+        tx.Commit();
+        return 0;
+    });
+
+    public bool PromptNotSent(string runId) => Read(connection =>
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = "SELECT EXISTS (SELECT 1 FROM events WHERE run_id=$run AND kind='prompt_not_sent')";
+        command.Parameters.AddWithValue("$run", runId);
+        return Convert.ToInt64(command.ExecuteScalar()) == 1;
+    });
+
     /// <summary>The job accepted under this scoped key, if any.</summary>
     public JobRecord? FindByKey(string principal, string team, string operation, string key) => Read(connection =>
         QuerySingle(connection, null,

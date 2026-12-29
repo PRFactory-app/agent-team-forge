@@ -12,7 +12,16 @@ using Microsoft.Win32.SafeHandles;
 namespace AgentTeamForge.Business.Features.Agents.Terminals;
 
 /// <summary>A Herdr launch or control step failed; nothing outside proven ownership was cleaned up.</summary>
-public sealed class HerdrLaunchException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class HerdrLaunchException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// <summary>Why the tab did not take the prompt; null for a control fault with no decision about the tab.</summary>
+    internal PromptRefusal? Refusal { get; init; }
+}
+
+internal enum PromptRefusalKind { Busy, Blocked, NotReady }
+
+/// <summary><paramref name="TotalDeadline"/> ends the one startup limit of this delivery, on the clock of the terminal.</summary>
+internal sealed record PromptRefusal(PromptRefusalKind Kind, DateTimeOffset TotalDeadline);
 
 /// <summary>Interactive mode has no visible provider here. There is never a headless fallback.</summary>
 public sealed class InteractiveTerminalUnavailableException(string message) : Exception(message);

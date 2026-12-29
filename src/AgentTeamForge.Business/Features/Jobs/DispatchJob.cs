@@ -1207,6 +1207,9 @@ public sealed class DispatchJob : IDisposable
                         case BackendEvidence.EndOfOutput:
                             End(run, JobStatus.NeedsReconciliation, "backend_eof");
                             return;
+                        case BackendEvidence.PromptNotSent notSent:
+                            EndNotSent(run, notSent.Code, notSent.Details, notSent.TabUncertain);
+                            return;
                     }
                 }
             }
@@ -1245,7 +1248,8 @@ public sealed class DispatchJob : IDisposable
         {
             var blocked = ex.InnerException as AgentStartupBlockedException;
             var noEffects = blocked is not null || ex.InnerException is BackendNotStartedException && backendRun is null;
-            var reason = blocked?.Reason ?? (noEffects ? "backend_not_started" : ex.Reason);
+            var notSentRefusal = backendRun is null && ex.InnerException is BackendNotStartedException { PromptNotSent: true };
+            var reason = blocked?.Reason ?? (notSentRefusal ? JobErrors.PromptNotSent : noEffects ? "backend_not_started" : ex.Reason);
             var message = ex.InnerException!.Message;
             if (ex.InnerException.InnerException is not null && !message.Contains(ex.InnerException.GetBaseException().Message, StringComparison.Ordinal))
             {
@@ -1253,8 +1257,12 @@ public sealed class DispatchJob : IDisposable
             }
             log($"backend failure for {run.RunId}: job {run.JobId}: {reason}: {message}");
             active.TerminateOnce(backend => TryTerminate(backend, run.JobId));
-            End(run, noEffects ? JobStatus.Failed : JobStatus.NeedsReconciliation, reason,
-                message);
+            if (notSentRefusal) { EndNotSent(run, reason, message, tabUncertain: false); }
+            else
+            {
+                End(run, noEffects ? JobStatus.Failed : JobStatus.NeedsReconciliation, reason,
+                    message);
+            }
             if (noEffects) { ReconcileIfStopped(run.JobId); }
         }
         catch (Exception) when (stopRequested.IsCancellationRequested)
@@ -1897,6 +1905,13 @@ public sealed class DispatchJob : IDisposable
             return null;
         }
         return new(JobWorktree.Missing, $"{cwd} was removed after its PRFactory phase finished; submit a new job.");
+    }
+
+    // The event makes get_job say not_sent, so it is written before the job leaves running.
+    void EndNotSent(RunRef run, string code, string reason, bool tabUncertain)
+    {
+        TryWrite(run, "prompt not sent", () => { store.RecordPromptNotSent(run); return true; });
+        End(run, tabUncertain ? JobStatus.NeedsReconciliation : JobStatus.Failed, code, "The prompt was not sent: " + reason);
     }
 
     void End(RunRef run, string status, string reason, string? message = null, bool turnEnded = false)

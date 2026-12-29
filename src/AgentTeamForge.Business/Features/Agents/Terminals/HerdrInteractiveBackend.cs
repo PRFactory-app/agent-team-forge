@@ -25,6 +25,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
     readonly TimeSpan _settleTimeout;
     readonly TimeSpan _startupTimeout;
     readonly TimeSpan _backgroundWaitLimit;
+    readonly TextWriter? _log;
 
     public HerdrInteractiveBackend(HerdrTerminal terminal, InteractiveAgentKind kind, string stateRoot, TimeSpan? idleTimeout = null, Func<InteractiveRetentionSettings>? retentionSettings = null)
         : this(new HerdrAgentControl(terminal), new InteractiveTranscriptReader(terminal.Env), kind, stateRoot, idleTimeout: idleTimeout, retentionSettings: retentionSettings) { }
@@ -32,7 +33,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
     // settleTimeout: how long an idle agent may go without native completion before the turn is uncertain.
     internal HerdrInteractiveBackend(IHerdrAgentControl control, IInteractiveTranscriptReader transcripts, InteractiveAgentKind kind, string stateRoot,
         TimeSpan? settleTimeout = null, TimeSpan? startupTimeout = null, TimeSpan? idleTimeout = null, TimeProvider? timeProvider = null, Func<InteractiveRetentionSettings>? retentionSettings = null,
-        TimeSpan? backgroundWaitLimit = null)
+        TimeSpan? backgroundWaitLimit = null, TextWriter? log = null)
     {
         _control = control;
         _transcripts = transcripts;
@@ -42,6 +43,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
         _settleTimeout = settleTimeout ?? TimeSpan.FromSeconds(60);
         _startupTimeout = startupTimeout ?? InteractiveStartup.Timeout;
         _backgroundWaitLimit = backgroundWaitLimit ?? InteractiveBackgroundWait.DefaultLimit;
+        _log = log;
     }
 
     public void Dispose() => _liveSessions.Dispose();
@@ -55,24 +57,50 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
         }
 
         var started = DateTimeOffset.UtcNow;
-        if (request.ResumeSessionId is { } resumeId && RetainedTabMayBeLive(resumeId) && _liveSessions.TryTake(resumeId, out var live))
+        var fromOpenTab = false;
+        if (request.ResumeSessionId is { } resumeId && RetainedTabMayBeLive(resumeId))
         {
-            var (model, effort) = InteractiveLaunch.Selection(request.Options);
-            if (live.Model == model && live.Effort == effort)
+            var selection = InteractiveLaunch.Selection(request.Options);
+            if (_kind != InteractiveAgentKind.Pi && OpenLaunch(resumeId) is { } open && (open.Model, open.Effort) != selection)
             {
-                var reusedSubmission = new Submission();
-                var reused = live with { StartupProgress = reusedSubmission.Track(request.StartupProgress), LiveReuse = true, JobId = request.JobId };
-                if (_control is HerdrAgentControl control) { control.TransferOwnership(reused); }
-                return new Run(_control, _transcripts, request, reused, started, _settleTimeout, _startupTimeout, _backgroundWaitLimit, RememberSession, BindNativeSession, StopLaunch,
-                    reusedSubmission);
+                CloseForNewSelection(resumeId, open);
+                fromOpenTab = true;
             }
-            StopLaunch(live);
+            else if (_liveSessions.TryTake(resumeId, out var live))
+            {
+                if ((live.Model, live.Effort) == selection)
+                {
+                    var reusedSubmission = new Submission();
+                    var reused = live with { StartupProgress = reusedSubmission.Track(request.StartupProgress), LiveReuse = true, JobId = request.JobId };
+                    if (_control is HerdrAgentControl control) { control.TransferOwnership(reused); }
+                    return _kind == InteractiveAgentKind.Pi
+                        ? NewRun(request, reused, started, reusedSubmission)
+                        : NewRun(request, reused, started, reusedSubmission, fromOpenTab: true, reopen: (old, readyBy) =>
+                        {
+                            CloseOldTab(old);
+                            return StartLaunch(request, reusedSubmission, readyBy);
+                        });
+                }
+                StopLaunch(live);
+            }
         }
 
         if (request.ResumeSessionId is { } resumed) { RetireReleasedPane(resumed); }
+        var submission = new Submission();
+        var launch = StartLaunch(request, submission, readyBy: null);
+        return NewRun(request, launch, started, submission, fromOpenTab);
+    }
+
+    Run NewRun(BackendRequest request, InteractiveLaunch launch, DateTimeOffset started, Submission submission, bool fromOpenTab = false,
+        Func<InteractiveLaunch, DateTimeOffset, InteractiveLaunch>? reopen = null, bool recovered = false) =>
+        new(_control, _transcripts, request, launch, started, _settleTimeout, _startupTimeout, _backgroundWaitLimit, RememberSession, BindNativeSession, StopLaunch,
+            submission, fromOpenTab, reopen, _log, recovered);
+
+    InteractiveLaunch StartLaunch(BackendRequest request, Submission submission, DateTimeOffset? readyBy)
+    {
+        var cwd = request.WorkingDirectory ?? Environment.CurrentDirectory;
         var agentName = "atf" + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(10));
         var piDirectory = _kind == InteractiveAgentKind.Pi ? PiDirectory(request) : null;
-        var submission = new Submission();
         var launch = new InteractiveLaunch(_kind, agentName, cwd, request.ResumeSessionId, piDirectory,
             Path.Combine(_stateRoot, "herdr", agentName + ".bootstrap"))
         {
@@ -81,7 +109,8 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             TabLabel = TabLabel(_kind, request.DisplayName, request.JobId),
             Sandbox = request.Sandbox,
             GitOptions = request.Options,
-            HerdrPlacement = AgentTeamForge.Business.Features.Jobs.JobOptions.Read(request.Options, "herdr_placement")
+            HerdrPlacement = AgentTeamForge.Business.Features.Jobs.JobOptions.Read(request.Options, "herdr_placement"),
+            ReadyBy = readyBy,
         }.WithSelection(request.Options);
         try
         {
@@ -93,9 +122,55 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
         {
             throw new InvalidOperationException("interactive agent launch is uncertain: " + e.Message, e);
         }
-        return new Run(_control, _transcripts, request, launch, started, _settleTimeout, _startupTimeout, _backgroundWaitLimit, RememberSession, BindNativeSession, StopLaunch,
-            submission);
+        return launch;
     }
+
+    // The launch of a retained tab, read without taking it. A session reserved for a native turn has none here.
+    InteractiveLaunch? OpenLaunch(string sessionId) => _liveSessions.Identity(sessionId) as InteractiveLaunch
+        ?? (_liveSessions.ProbeAsync(sessionId, _ => Task.FromResult(SessionIdleState.Unverified)).GetAwaiter().GetResult() == SessionIdleState.Busy
+            && _nativeSessions.TryGetValue(sessionId, out var reserved) ? reserved : null);
+
+    // A new model or effort needs a new tab. A working or blocked agent keeps its tab, and the follow-up is refused.
+    void CloseForNewSelection(string sessionId, InteractiveLaunch open)
+    {
+        var reserved = _liveSessions.Identity(sessionId) is null;
+        var status = reserved ? InteractiveAgentStatus.Working : SampleStatusAsync(open).GetAwaiter().GetResult();
+        if (status is InteractiveAgentStatus.Blocked or InteractiveAgentStatus.Working)
+        {
+            throw Refused(status == InteractiveAgentStatus.Blocked ? HerdrAgentControl.BlockedReason : HerdrAgentControl.BusyReason);
+        }
+        try
+        {
+            _liveSessions.Stop(sessionId);
+            RequireClosed(open);
+        }
+        catch (Exception e) when (e is HerdrLaunchException or InteractiveTerminalUnavailableException or IOException)
+        {
+            throw Refused(e is HerdrLaunchException && e.Message.StartsWith(CloseFailedPrefix, StringComparison.Ordinal) ? e.Message : CloseFailed(e.Message));
+        }
+
+        static BackendNotStartedException Refused(string reason) => new(reason) { PromptNotSent = true };
+    }
+
+    // At most one live tab may use a session, so a new one opens only after the old one is proven closed.
+    void CloseOldTab(InteractiveLaunch launch)
+    {
+        try { StopLaunch(launch); }
+        catch (Exception e) when (e is HerdrLaunchException or InteractiveTerminalUnavailableException or IOException)
+        {
+            throw new HerdrLaunchException(CloseFailed(e.Message), e);
+        }
+        RequireClosed(launch);
+    }
+
+    // StopOwned deletes the ownership record only once Herdr confirmed the close.
+    static void RequireClosed(InteractiveLaunch launch)
+    {
+        if (File.Exists(HerdrOwnedSessions.PathFor(launch))) { throw new HerdrLaunchException(CloseFailed("Herdr did not confirm the close")); }
+    }
+
+    const string CloseFailedPrefix = "ATF could not close the old tab (";
+    static string CloseFailed(string error) => $"{CloseFailedPrefix}{FailureText.Clean(error)}), so it did not open a second tab for the session.";
 
     /// <summary>
     /// Observe a prompt already submitted before daemon death; never send it again.
@@ -124,8 +199,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             ResumeSessionId = job.SessionId,
             WorkingDirectory = JobWorktree.WorkingDirectory(job),
         };
-        return new Run(_control, _transcripts, request, launch, started, _settleTimeout, _startupTimeout, _backgroundWaitLimit,
-            RememberSession, BindNativeSession, StopLaunch, new Submission { Sent = true }, recovered: true);
+        return NewRun(request, launch, started, new Submission { Sent = true }, recovered: true);
     }
 
     /// <summary>
@@ -312,7 +386,12 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
     }
     void StopLaunch(InteractiveLaunch launch) { _control.StopOwned(launch); _liveSessions.Closed(launch); }
 
-    void RememberSession(string sessionId, InteractiveLaunch launch, bool pinned) => _liveSessions.Remember(sessionId, launch, pinned);
+    // A closed tab, for example one whose replacement did not start, is nothing to keep for a follow-up.
+    void RememberSession(string sessionId, InteractiveLaunch launch, bool pinned)
+    {
+        if (_control is HerdrAgentControl control && !control.IsBound(launch)) { return; }
+        _liveSessions.Remember(sessionId, launch, pinned);
+    }
 
     internal static string TabLabel(InteractiveAgentKind kind, string? name, string jobId) =>
         $"{kind.ToString().ToLowerInvariant()}: {(string.IsNullOrWhiteSpace(name) ? jobId[..Math.Min(jobId.Length, 8)] : name)}";
@@ -388,25 +467,28 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
     // A vanished pane is safe to close; an unreadable one is kept.
     async Task<bool> PaneIsIdleAsync(InteractiveLaunch launch) => await PaneIdleStateAsync(launch) == SessionIdleState.Idle;
 
-    async Task<SessionIdleState> PaneIdleStateAsync(InteractiveLaunch launch)
+    async Task<SessionIdleState> PaneIdleStateAsync(InteractiveLaunch launch) => await SampleStatusAsync(launch) switch
+    {
+        InteractiveAgentStatus.Gone or InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done => SessionIdleState.Idle,
+        InteractiveAgentStatus.Working or InteractiveAgentStatus.Blocked => SessionIdleState.Busy,
+        _ => SessionIdleState.Unverified,
+    };
+
+    // The first status that is not idle, or Idle after all samples; a failed read is Unverified.
+    async Task<InteractiveAgentStatus> SampleStatusAsync(InteractiveLaunch launch)
     {
         try
         {
             for (var sample = 0; sample < 5; sample++)
             {
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
-                switch (await _control.StatusAsync(launch, timeout.Token))
-                {
-                    case InteractiveAgentStatus.Gone: return SessionIdleState.Idle;
-                    case InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done: break;
-                    case InteractiveAgentStatus.Working or InteractiveAgentStatus.Blocked: return SessionIdleState.Busy;
-                    default: return SessionIdleState.Unverified;
-                }
+                var status = await _control.StatusAsync(launch, timeout.Token);
+                if (status is not (InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done)) { return status; }
                 if (sample < 4) { await Task.Delay(250); }
             }
-            return SessionIdleState.Idle;
+            return InteractiveAgentStatus.Idle;
         }
-        catch (Exception error) when (error is HerdrLaunchException or IOException or OperationCanceledException) { return SessionIdleState.Unverified; }
+        catch (Exception error) when (error is HerdrLaunchException or IOException or OperationCanceledException) { return InteractiveAgentStatus.Unverified; }
     }
 
     public object? LaunchIdentity(string sessionId) => _liveSessions.Identity(sessionId);
@@ -493,9 +575,15 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
 
     sealed class Run(IHerdrAgentControl control, IInteractiveTranscriptReader transcripts, BackendRequest request,
         InteractiveLaunch launch, DateTimeOffset started, TimeSpan settleTimeout, TimeSpan startupTimeout, TimeSpan backgroundWaitLimit, Action<string, InteractiveLaunch, bool> rememberSession,
-        Action<string, InteractiveLaunch> bindNativeSession, Action<InteractiveLaunch> stopLaunch, Submission submission, bool recovered = false) : IBackendRun
+        Action<string, InteractiveLaunch> bindNativeSession, Action<InteractiveLaunch> stopLaunch, Submission submission,
+        bool fromOpenTab, Func<InteractiveLaunch, DateTimeOffset, InteractiveLaunch>? reopen, TextWriter? log, bool recovered) : IBackendRun
     {
         string? _sendError;
+        // Proof that this turn's prompt was not sent, and whether the tab refused it because the agent waits for a person.
+        BackendEvidence.PromptNotSent? _notSent;
+        bool _blockedRefusal;
+        bool _movingToNewTab;
+        public bool DeliveryFailed => _notSent is not null;
         bool _agentExited;
         // The turn expired on a background task that may still run: keep the pane out of idle close.
         bool _backgroundExpired;
@@ -523,8 +611,20 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             try
             {
                 using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _delivery.Token);
-                await control.PromptAsync(launch, prompt, linked.Token);
+                try { await control.PromptAsync(launch, prompt, linked.Token); }
+                catch (HerdrLaunchException e) when (e.Refusal is { Kind: PromptRefusalKind.NotReady } refusal && !submission.Sent
+                    && reopen is not null && control.Clock.GetUtcNow() < refusal.TotalDeadline)
+                {
+                    await Task.Run(() => ContinueInNewTab(refusal.TotalDeadline, linked.Token), CancellationToken.None);
+                    await control.PromptAsync(launch, prompt, linked.Token);
+                }
                 _promptReturned = true;
+            }
+            catch (AgentStartupBlockedException blocked) when (fromOpenTab && !submission.Sent)
+            {
+                NotSent(blocked.Reason, blocked.Message);
+                try { TerminateOwnedChild(); }
+                catch (HerdrLaunchException) { } // The tab stays for the session.
             }
             catch (AgentStartupBlockedException)
             {
@@ -534,19 +634,48 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             catch (HerdrLaunchException e)
             {
                 _sendError = e.Message;
-                Console.Error.WriteLine($"[atf-daemon] prompt not sent for job {request.JobId}: {e.Message}");
+                _blockedRefusal = e.Refusal?.Kind == PromptRefusalKind.Blocked;
+                if (!submission.Sent) { NotSent(JobErrors.PromptNotSent, e.Message); }
+                DaemonLog.Write($"prompt not sent for job {request.JobId}: {e.Message}", log);
                 // Delivery is uncertain: report it as evidence (needs reconciliation) instead of
                 // letting a Herdr control fault halt the whole dispatcher.
                 return;
+            }
+            // The new tab did not start. With proof of no effect the session stays usable, otherwise it stays fenced.
+            catch (BackendNotStartedException e) { NotSent(JobErrors.PromptNotSent, e.Message); LogNotSent(e); }
+            catch (Exception e) when (e is not OperationCanceledException && !submission.Sent && _movingToNewTab)
+            {
+                NotSent("launch_failed", e.Message, tabUncertain: true);
+                LogNotSent(e);
             }
             // Submitted exactly once. A missing transcript never proves non-delivery, so the
             // prompt is never resent; an unproven turn ends as needs_reconciliation instead.
         }
 
+        // Serialized with stop and interrupt: a stopped run must not open a tab.
+        void ContinueInNewTab(DateTimeOffset readyBy, CancellationToken cancellationToken)
+        {
+            lock (_lifetime)
+            {
+                if (cancellationToken.IsCancellationRequested || _stopped || _interrupted) { throw new OperationCanceledException(cancellationToken); }
+                DaemonLog.Write($"prompt deferred for job {request.JobId}: the open tab is not ready; ATF continues the session in a new tab", log);
+                _movingToNewTab = true;
+                launch = reopen!(launch, readyBy);
+            }
+        }
+
+        void NotSent(string code, string details, bool tabUncertain = false)
+        {
+            var reason = FailureText.Clean(details);
+            _notSent = new(code, reason.EndsWith('.') ? reason : reason + ".", tabUncertain);
+        }
+
+        void LogNotSent(Exception e) => DaemonLog.Write($"prompt not sent for job {request.JobId}: {e.Message}", log);
+
         // For Codex, the text also says if ATF sent the task, which only the daemon log showed before.
         string UnconfirmedDelivery()
         {
-            if (launch.Kind != InteractiveAgentKind.Codex) { return transcripts.MissingDelivery(launch); }
+            if (launch.Kind != InteractiveAgentKind.Codex && !fromOpenTab) { return transcripts.MissingDelivery(launch); }
             var error = _sendError is null ? null : FailureText.Clean(_sendError);
             if (!submission.Sent) { return $"ATF did not send the task: {error}."; }
             var reported = error is null ? "" : $" (Herdr reported: {error})";
@@ -563,6 +692,12 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             {
                 bindNativeSession(session, launch);
                 yield return new BackendEvidence.Session(request.Correlation, session);
+            }
+            // Nothing was sent, so no turn can appear: end now instead of waiting for a confirmation.
+            if (_notSent is { } notSent && (fromOpenTab || session is not null && launch.Kind != InteractiveAgentKind.Pi && _blockedRefusal))
+            {
+                yield return notSent;
+                yield break;
             }
             // Only the native completion record of this correlated turn completes the job;
             // Herdr's idle/done classification alone can follow interim commentary.
@@ -828,6 +963,8 @@ internal sealed record InteractiveLaunch(InteractiveAgentKind Kind, string Agent
     public Action<string>? StartupProgress { get; init; }
     /// <summary>A retained pane that already passed startup; its screen is never a setup screen.</summary>
     public bool LiveReuse { get; init; }
+    /// <summary>Set for a replacement tab only: its end of the startup limit, on the clock of the control.</summary>
+    public DateTimeOffset? ReadyBy { get; init; }
     public string? JobId { get; init; }
     public string? Model { get; init; }
     public string? Effort { get; init; }
@@ -864,6 +1001,7 @@ internal interface IHerdrAgentControl
     Task<bool> SendInterruptKeyAsync(InteractiveLaunch launch, Func<bool> targetCurrent, CancellationToken cancellationToken) => Task.FromResult(false);
     Task<InteractiveAgentStatus> StatusAsync(InteractiveLaunch launch, CancellationToken cancellationToken);
     void StopOwned(InteractiveLaunch launch);
+    TimeProvider Clock => TimeProvider.System;
 
     /// <summary>The agent's own sign-in error for a sent prompt it never recorded; null when none is on screen.</summary>
     Task<AgentStartupBlockedException?> DeliveryBlockerAsync(InteractiveLaunch launch, CancellationToken cancellationToken) =>

@@ -1003,7 +1003,7 @@
   }
 
   function showDetail(job, meta, output) {
-    meta.textContent = [job.status, job.reason_code, job.status === 'needs_reconciliation' ? reconciliationExplanation(job) : null, job.backend, safetyLabel(job), job.session_id,
+    meta.textContent = [job.status, job.reason_code, job.status === 'needs_reconciliation' ? AtfLib.reconciliationExplanation(job) : null, job.backend, safetyLabel(job), job.session_id,
       job.parent_job_id ? 'parent ' + job.parent_job_id : null,
       job.cwd, 'attempts ' + job.attempts].filter(Boolean).join(' · ');
     // Render once per result: polls with an unchanged result keep the DOM (and the Raw toggle).
@@ -1418,7 +1418,7 @@
           if (j.startup.hint) open.append(element('span', 'card-activity', j.startup.hint));
         }
         if (j.status === 'needs_reconciliation') {
-          open.append(element('span', 'card-activity', (j.reason_code || 'unknown_reason') + ' · ' + reconciliationExplanation(j)));
+          open.append(element('span', 'card-activity', (j.reason_code || 'unknown_reason') + ' · ' + AtfLib.reconciliationExplanation(j)));
         }
         if (preview) open.append(element('span', 'card-activity', '› ' + preview));
         open.append(cardMeta);
@@ -1842,13 +1842,6 @@
     };
   }
 
-  function reconciliationExplanation(job) {
-    if (['native_submission_unresolved', 'native_delivery_unresolved', 'native_claude_delivery_unresolved'].includes(job.reason_code)) return AtfLib.canRelease(job) ? 'Delivery could not be confirmed; this session is blocked until you release the job.' : 'Delivery could not be confirmed; this session needs recovery.';
-    if (job.reason_code === 'daemon_restart_uncertain') return 'The daemon restarted before it could confirm the turn ended; this session needs recovery.';
-    if (job.reason_code === 'interactive_completion_unobserved') return 'The agent’s completion could not be confirmed; this session needs recovery.';
-    return 'ATF could not confirm the turn ended safely; this session needs recovery.';
-  }
-
   function releaseButton(job, key) {
     const button = element('button', 'danger-action', 'Release');
     button.type = 'button';
@@ -1856,7 +1849,7 @@
     return button;
   }
 
-  const deliveryLabel = { pending: 'delivery pending', unconfirmed: 'delivery unconfirmed', acknowledged: 'acknowledged', result_observed: 'result seen' };
+  const deliveryLabel = { pending: 'delivery pending', unconfirmed: 'delivery unconfirmed', not_sent: 'prompt not sent', acknowledged: 'acknowledged', result_observed: 'result seen' };
 
   function buildBlock(id, who) {
     const node = element('div', 'jobblock');
@@ -1880,7 +1873,7 @@
       b.head.replaceChildren(element('span', '', 'job ' + t.job_id.slice(-8)), pill(statusText(t), tone));
       if (t.reason_code) b.head.append(element('span', '', t.reason_code));
       if (t.status === 'needs_reconciliation') {
-        b.head.append(element('span', '', reconciliationExplanation(t)));
+        b.head.append(element('span', '', AtfLib.reconciliationExplanation(t)));
         if (AtfLib.canRelease(t)) b.head.append(releaseButton(t));
       }
       if (t.accepted_at) b.head.append(element('span', '', new Date(t.accepted_at).toLocaleString()));
@@ -1892,7 +1885,7 @@
         const msg = element('div', 'msg out');
         const meta = element('div', 'msg-meta');
         meta.append(element('span', 'who', index === 0 ? 'You · instruction' : 'You · follow-up'));
-        if (t.delivery) meta.append(pill(deliveryLabel[t.delivery.state] || t.delivery.state, t.delivery.state === 'pending' || t.delivery.state === 'unconfirmed' ? 'warn' : 'info'));
+        if (t.delivery) meta.append(pill(deliveryLabel[t.delivery.state] || t.delivery.state, ['pending', 'unconfirmed', 'not_sent'].includes(t.delivery.state) ? 'warn' : 'info'));
         const bubble = element('div', 'bubble');
         const text = element('div', 'instruction-text', instruction);
         bubble.append(text);

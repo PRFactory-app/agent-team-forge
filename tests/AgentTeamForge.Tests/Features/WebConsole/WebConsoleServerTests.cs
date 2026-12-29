@@ -72,15 +72,22 @@ public sealed class WebConsoleServerTests : IAsyncLifetime
             JsonSerializer.Serialize(body, WebConsoleJson.Default.WebJoinTicketBody));
 
     [Theory]
-    [InlineData("needs_reconciliation", "interactive_delivery_not_confirmed", "ATF found no record of the task in the agent's session log (56623104 bytes, 54.0 MiB). ATF does not send the task again.")]
-    [InlineData("failed", "backend_not_started", "agent_not_ready")]
-    [InlineData("failed", "provider_policy_block", "Codex: blocked")]
-    public async Task Job_list_and_detail_carry_the_reason_code_and_the_result(string status, string code, string result)
+    [InlineData("needs_reconciliation", "interactive_delivery_not_confirmed", "ATF found no record of the task in the agent's session log (56623104 bytes, 54.0 MiB). ATF does not send the task again.", "unconfirmed")]
+    [InlineData("failed", "backend_not_started", "agent_not_ready", "unconfirmed")]
+    [InlineData("failed", "provider_policy_block", "Codex: blocked", "unconfirmed")]
+    [InlineData("failed", "prompt_not_sent", "The prompt was not sent: interactive agent not ready before prompt delivery.", "not_sent")]
+    [InlineData("failed", "prompt_not_sent", "The prompt was not sent: the agent waits for an answer in its tab. Answer it there, then send the follow-up again.", "not_sent")]
+    [InlineData("failed", "prompt_not_sent", "The prompt was not sent: ATF could not close the old tab (close_failed), so it did not open a second tab for the session.", "not_sent")]
+    [InlineData("failed", "agent_login_required", "The prompt was not sent: Claude may require login; run `claude` once in a terminal to log in.", "not_sent")]
+    [InlineData("needs_reconciliation", "launch_failed", "The prompt was not sent: interactive agent launch is uncertain: lost the start", "not_sent")]
+    public async Task Job_list_and_detail_carry_the_reason_code_and_the_result(string status, string code, string result, string delivery)
     {
         using var fixture = new JobFixture();
         var job = fixture.Submit("console");
         var claim = fixture.Store.BeginNextAttempt()!;
-        Assert.True(fixture.Store.EndUnsuccessfully(new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation), status, code, result));
+        var run = new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation);
+        if (delivery == "not_sent") { fixture.Store.RecordPromptNotSent(run); }
+        Assert.True(fixture.Store.EndUnsuccessfully(run, status, code, result));
         var accept = fixture.Accept();
         var endpoint = new JobsEndpoint(accept, fixture.Get(), new FollowUpJob(fixture.Store, JobFixture.Operator, accept),
             fixture.List(), new StopJob(fixture.Store, JobFixture.Operator, _ => { }), DurabilityCheckpoints.None, () => { });
@@ -104,6 +111,7 @@ public sealed class WebConsoleServerTests : IAsyncLifetime
             Assert.Equal((status, code), (view.GetProperty("status").GetString(), view.GetProperty("reason_code").GetString()));
         }
         Assert.Equal(result, View(detailJson.RootElement).GetProperty("result").GetString());
+        Assert.Equal(delivery, View(detailJson.RootElement).GetProperty("delivery").GetProperty("state").GetString());
     }
 
     [Fact]
