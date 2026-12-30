@@ -94,6 +94,7 @@ public sealed class ConnectorTests
         var registrationCount = 0;
         var heartbeatCount = 0;
         var delays = new List<TimeSpan>();
+        var clock = new ManualTimeProvider();
         await PRFactoryHeartbeat.RunAsync(state, stop.Token,
             () => new FakeHandler(request =>
             {
@@ -118,12 +119,13 @@ public sealed class ConnectorTests
             (span, _) =>
             {
                 delays.Add(span);
+                clock.Advance(span);
                 if (heartbeatCount == 2)
                 {
                     stop.Cancel();
                 }
                 return Task.CompletedTask;
-            });
+            }, clock: clock);
         Assert.Equal(1, registrationCount);
         Assert.Equal(2, heartbeatCount);
         Assert.Equal([TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)], delays);
@@ -137,6 +139,7 @@ public sealed class ConnectorTests
         using var stop = new CancellationTokenSource();
         var waited = TimeSpan.Zero;
         var intakes = new List<bool>();
+        var clock = new ManualTimeProvider();
         await PRFactoryHeartbeat.RunAsync(state, stop.Token,
             () => new FakeHandler(request => request.RequestUri!.AbsolutePath.EndsWith("/capabilities", StringComparison.Ordinal)
                 ? new HttpResponseMessage(HttpStatusCode.NotFound)
@@ -147,6 +150,7 @@ public sealed class ConnectorTests
             (span, _) =>
             {
                 waited += span;
+                clock.Advance(span);
                 if (waited >= TimeSpan.FromSeconds(30)) { stop.Cancel(); }
                 return Task.CompletedTask;
             },
@@ -155,7 +159,7 @@ public sealed class ConnectorTests
                 intakes.Add(intake);
                 return Task.CompletedTask;
             },
-            activeWork: () => true);
+            activeWork: () => true, clock: clock);
         // Two heartbeats of 15 s with 8 ticks each.
         Assert.Equal(Enumerable.Range(0, 16).Select(i => i % 8 == 0), intakes);
     }

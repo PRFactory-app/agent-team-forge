@@ -547,6 +547,9 @@ One connection works several work items at once, up to the worker token's
 intake pauses for that tick and `atf prfactory status` shows the last seen limit;
 a 409 at claim also stops claiming for the tick.
 New work is polled once per heartbeat, while active teams are served every 2 s.
+The time of these ticks counts in the heartbeat interval, and a due heartbeat
+goes out before the next tick. One tick that takes longer than the interval
+delays the heartbeat until it ends.
 
 ## Human questions during a turn
 
