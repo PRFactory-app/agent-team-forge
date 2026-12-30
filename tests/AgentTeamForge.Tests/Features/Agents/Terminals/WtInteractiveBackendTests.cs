@@ -96,6 +96,40 @@ public sealed class WtInteractiveBackendTests
             (record.Status, record.ReasonCode));
     }
 
+    [Theory]
+    [InlineData("command", false)]
+    [InlineData("agent", false)]
+    [InlineData("command after its monitor closed", false)]
+    [InlineData("command and monitor", true)]
+    public async Task Time_limit_fails_a_background_wait_only_with_an_open_monitor(string waits, bool fails)
+    {
+        using var f = new JobFixture();
+        using var log = new ClaudeSessionLog();
+        var job = f.Submit("wt-wait-limit");
+        var tabs = new FakeTabs();
+        var backend = new WtInteractiveBackend(tabs, log.Reader, InteractiveAgentKind.Claude, Path.GetTempPath());
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { })
+        { InteractiveTurnLimit = TimeSpan.FromSeconds(4) };
+        var run = dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+        await Bounded.Until(() => tabs.Prompt.Length > 0, "prompt sent");
+        var task = waits == "agent" ? """{"status":"async_launched","agentId":"aagent1"}""" : """{"backgroundTaskId":"bcommand1"}""";
+        var start = """{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-2","content":"Started"}]},"toolUseResult":""" + task + "}";
+        log.Append(ClaudeSessionLog.User(tabs.Prompt), start);
+        if (waits.Contains("monitor")) { log.Append(ClaudeMonitorLog.Start()); }
+        log.Append(ClaudeSessionLog.Assistant("waiting"));
+        await Bounded.Until(() => f.Store.GetJob(job.JobId)!.ReasonCode == JobWaiting.BackgroundTaskReason, "background wait");
+        if (waits.EndsWith("closed", StringComparison.Ordinal))
+        {
+            // The wait stays on for the command, so only the Monitor part of it changes.
+            log.Append(ClaudeMonitorLog.Ending("completed"), ClaudeSessionLog.Assistant("still waiting"));
+        }
+        await run.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+
+        var record = f.Store.GetJob(job.JobId)!;
+        Assert.Equal((fails ? JobStatus.Failed : JobStatus.NeedsReconciliation, "backend_timeout"),
+            (record.Status, record.ReasonCode));
+    }
+
     [Fact]
     public async Task Time_limit_of_a_working_turn_still_needs_reconciliation()
     {

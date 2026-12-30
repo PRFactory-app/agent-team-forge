@@ -44,7 +44,7 @@ public abstract record BackendEvidence
 
     /// <summary>A live interactive agent ended its turn on a pending background task and waits for it; the turn is still running.</summary>
     public sealed record TurnObservation(DateTimeOffset LastActivityAt, string? Waiting) : BackendEvidence;
-    public sealed record BackgroundWait(bool Waiting) : BackendEvidence;
+    public sealed record BackgroundWait(bool Waiting, bool OnMonitor = false) : BackendEvidence;
 
     public sealed record ProtocolError(string Code, string? Details = null) : BackendEvidence;
 
