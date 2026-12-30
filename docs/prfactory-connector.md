@@ -427,8 +427,8 @@ continuation takes its exact recorded commit before a `StartFromBranch` handover
 ProjectInit resumes its existing `init/<KEY>` branch. A handover without an
 authoritative start SHA fails visibly. Remote, base, start SHA, internal and
 publish branch are recorded before dispatch and reused on restart. Children get separate
-checkouts; when all succeed, their commits are merged into the lead branch in
-declared order (conflicts fail with the file list, nothing is auto-resolved),
+checkouts; the commits of the members that completed are merged into the lead
+branch in declared order (a [failed member](#a-failed-team-member) is left out; (conflicts fail with the file list, nothing is auto-resolved),
 their ticket documents are staged, and the lead gets one finalization turn.
 
 Implementation, CodeReview, writable CustomStep and ProjectInit publish: the
@@ -514,7 +514,8 @@ commands. Other tools than git can still refuse a long path.
 When an agent run fails, ATF sends PRFactory the error code and, if the backend
 gave one, the message of the failure:
 `<code>: <message>. Lead job: <id>; worktree: <path>; inspect local job results and logs`.
-In a team, the text comes from the job that failed. Ordinary agent output is
+In a team, a failed lead decides the text; a [failed member](#a-failed-team-member)
+never does. Ordinary agent output is
 never the cause, and a failure without a message sends the code only.
 
 - ATF removes credentials from the full message before it shortens or sends it:
@@ -533,6 +534,29 @@ never the cause, and a failure without a message sends the code only.
   lines stays. Old job logs are not cleaned again.
 - The job in ATF keeps its result and the external replies as the agent gave them.
 - A message does not make ATF retry. The `agent_rate_limited` report is separate.
+
+## A failed team member
+
+A managed member whose job ended as failed does not decide the step. The lead
+does: a lead that completes with a result delivers it, and a lead that fails, or
+ends without a result, fails the step. A step without a required document needs
+a final message from the lead (`lead_no_result` otherwise). The lead's final
+turn says which members failed.
+
+The delivery names each failed member and its reason, without credentials:
+
+- in the required Markdown document of the step, after the title (the file in
+  the branch does not change), or at the end of the final message for a step
+  that requires no document (never in a JSON message);
+- as a `failed-members` line of the lead on the agent stream, also for HTML and
+  JSON documents.
+
+Commits and uncommitted changes of a failed member are not merged. They stay in
+its checkout, and the text gives the machine, path and branch.
+
+A member whose agent is gone is different, because it never reported an end and
+can have unfinished work. ATF resumes it once; if it cannot continue, the step
+fails or is retried. A member that a person stopped also keeps that rule.
 
 ## Account limits and backlog
 
