@@ -16,8 +16,9 @@ public static class PRFactoryHeartbeat
         Func<PRFactoryClient, PRFactorySettings, Guid, bool, CancellationToken, Task>? onConnected = null,
         Func<CancellationToken, Task>? onTokenRejected = null, Func<bool>? activeWork = null,
         Func<CancellationToken, Task>? onUnavailable = null, string? machineName = null,
-        PRFactoryContact? contact = null)
+        PRFactoryContact? contact = null, TimeProvider? clock = null)
     {
+        clock ??= TimeProvider.System;
         machineName ??= Environment.MachineName;
         // Every connector step runs in this flow or in one started from it.
         HelperConsole.HideInCurrentFlow();
@@ -120,6 +121,7 @@ public static class PRFactoryHeartbeat
                         throw new HttpRequestException("PRFactory machine registration expired");
                     }
                     failures = 0;
+                    var acceptedAt = clock.GetTimestamp();
                     contact?.Accepted(version, interval);
                     accepted = true;
                     if (onConnected is not null)
@@ -128,21 +130,22 @@ public static class PRFactoryHeartbeat
                     }
 
                     // While teams are active, commands/answers/waits tick every ~2 s between machine heartbeats.
-                    // New work is polled only in the first tick after a heartbeat.
-                    var remaining = interval;
-                    while (onConnected is not null && activeWork?.Invoke() == true && remaining > FastTick)
+                    // New work is polled only in the first tick after a heartbeat. The time of the ticks counts in the interval.
+                    TimeSpan Remaining() => interval - clock.GetElapsedTime(acceptedAt);
+                    var configured = true;
+                    while (onConnected is not null && activeWork?.Invoke() == true && Remaining() > FastTick)
                     {
                         await delay(FastTick, ct);
-                        remaining -= FastTick;
                         if (!StillConfigured(state, connection))
                         {
                             if (onUnavailable is not null) { await onUnavailable(ct); }
-                            remaining = TimeSpan.Zero;
+                            configured = false;
                             break;
                         }
+                        if (Remaining() <= TimeSpan.Zero) { break; } // The wait took too long: the heartbeat goes first.
                         await onConnected(client!, settings, machineId!.Value, false, ct);
                     }
-                    await delay(remaining, ct);
+                    if (configured && Remaining() is var rest && rest > TimeSpan.Zero) { await delay(rest, ct); }
                 }
                 catch (WorkerTokenRejectedException ex)
                 {

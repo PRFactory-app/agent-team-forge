@@ -297,6 +297,39 @@ public sealed class MultiRepositoryTests
     }
 
     [Fact]
+    public async Task Working_turn_off_its_branch_in_a_secondary_repository_continues()
+    {
+        var item = new PRFactoryWorkItem
+        {
+            Id = Guid.NewGuid(),
+            Type = "Implementation",
+            RepositoryId = Guid.NewGuid(),
+            LeaseToken = Guid.NewGuid(),
+            AgentType = PRFactoryAgentType.Codex,
+            Prompt = "Edit both"
+        };
+        using var h = new ChainHarness(item);
+        h.AddSecondary(Guid.NewGuid());
+        await h.TickAsync();
+        var (lead, run) = h.StartOne();
+        var manifest = lead.Instruction.Split("PRFACTORY_WORKSPACE_MANIFEST=")[1].Split('\n')[0].Trim();
+        var checkouts = System.Text.Json.JsonElement.Parse(File.ReadAllText(manifest)).EnumerateArray()
+            .Select(e => e.GetProperty("LeadPath").GetString()!).ToArray();
+        var secondary = checkouts.Single(p => p != lead.Cwd);
+        ChainHarness.Git(secondary, "checkout", "--detach");
+
+        await h.TickAsync();
+        Assert.Empty(h.Server.Failures);
+
+        h.Store.Complete(run, "done");
+        await h.TickAsync();
+
+        var error = System.Text.Json.JsonElement.Parse(Assert.Single(h.Server.Failures)).GetProperty("errorMessage").GetString()!;
+        Assert.Contains(secondary, error);
+        Assert.DoesNotContain($"The existing lead workspace {lead.Cwd} cannot", error);
+    }
+
+    [Fact]
     public async Task Read_only_secondary_started_from_continuation_is_skipped_not_refused()
     {
         var item = new PRFactoryWorkItem

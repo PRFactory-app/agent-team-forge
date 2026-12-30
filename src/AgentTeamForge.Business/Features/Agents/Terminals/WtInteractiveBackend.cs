@@ -204,6 +204,7 @@ public sealed class WtInteractiveBackend : IJobBackend, IInteractiveSessionStop,
         string? _notStartedError;
         int _loggedMessages;
         bool _backgroundWait;
+        bool _monitorWait;
         DateTimeOffset? _apiErrorSince;
         InteractiveApiError? _observedApiError;
         string? _reportedLimitDetails;
@@ -329,10 +330,11 @@ public sealed class WtInteractiveBackend : IJobBackend, IInteractiveSessionStop,
                 }
                 // The agent ended its turn on a background task and waits for it to report back; the turn
                 // stays running. Reattach after a restart clears the marker.
-                if (acknowledged && output is not null && output.WaitingOnBackground != _backgroundWait)
+                if (acknowledged && output is not null && (output.WaitingOnBackground, output.WaitingOnMonitor) != (_backgroundWait, _monitorWait))
                 {
                     _backgroundWait = output.WaitingOnBackground;
-                    yield return new BackendEvidence.BackgroundWait(output.WaitingOnBackground);
+                    _monitorWait = output.WaitingOnMonitor;
+                    yield return new BackendEvidence.BackgroundWait(output.WaitingOnBackground, output.WaitingOnMonitor);
                 }
                 if (!acknowledged)
                 {

@@ -91,7 +91,8 @@ public sealed class WipPublisher(PRFactoryHandoverStore store, PublicationAuthor
             throw new InvalidOperationException("WIP remote identity changed.");
         }
 
-        var head = await Git(cwd, "rev-parse", "HEAD");
+        // The branch, not HEAD: a detach after the check above cannot change the pushed commit.
+        var head = await Git(cwd, "rev-parse", "refs/heads/" + workspace.InternalBranch);
         var prior = store.Wip(workspace.Key);
         if (!forceReport && prior?.HeadSha == head && prior.State is "reported" or "rejected")
         {

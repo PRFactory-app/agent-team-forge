@@ -617,33 +617,36 @@ public sealed partial class PRFactoryWorkItems(
         {
             throw new HttpRequestException("PRFactory base-wip-v1 capability disappeared during accepted work.");
         }
-        try
+        async Task<bool> PrepareCheckoutsAsync()
         {
-            if (multiRepo) { await repositorySets!.RecoverRefreshAsync(WorkspaceKey(item.Id)); }
-            if (baseWip && workspaces is not null)
+            try
             {
-                // Local rollback of ATF's own interrupted refresh; the half-rebased lead cannot be re-materialized.
-                await workspaces.Freshness(handovers!).RecoverAsync(WorkspaceKey(item.Id));
+                if (workspaces is not null)
+                {
+                    if (multiRepo)
+                    {
+                        _ = await PRFactoryRepositorySet.ParseAsync(item, repositories, WorkspaceKey(item.Id));
+                    }
+                    try { await Guard(item.Id, async () => workspace = await PrepareWorkspaceAsync(item, repo, managedMembers, baseWip, conflict, ct), ct); }
+                    catch (WorkspacePreparationException ex) when (multiRepo && repo is not null)
+                    {
+                        throw PRFactoryRepositorySet.InRepository(null, repo.Directory, repo.Id.ToString("D"), ex);
+                    }
+                    if (multiRepo)
+                    {
+                        await Guard(item.Id, async () => _ = await repositorySets!.PrepareAsync(WorkspaceKey(item.Id),
+                            item, repositories, [.. managedMembers.Select(m => m.Name)], TurnRuns(item.Id)), ct);
+                    }
+                }
+                return true;
             }
-            if (workspaces is not null)
+            catch (InvalidOperationException ex)
             {
-                if (multiRepo)
-                {
-                    _ = await PRFactoryRepositorySet.ParseAsync(item, repositories, WorkspaceKey(item.Id));
-                }
-                try { await Guard(item.Id, async () => workspace = await PrepareWorkspaceAsync(item, repo, managedMembers, baseWip, conflict, ct), ct); }
-                catch (WorkspacePreparationException ex) when (multiRepo && repo is not null)
-                {
-                    throw PRFactoryRepositorySet.InRepository(null, repo.Directory, repo.Id.ToString("D"), ex);
-                }
-                if (multiRepo)
-                {
-                    await Guard(item.Id, async () => _ = await repositorySets!.PrepareAsync(WorkspaceKey(item.Id),
-                        item, repositories, [.. managedMembers.Select(m => m.Name)]), ct);
-                }
+                await PreparationFailedAsync(ex);
+                return false;
             }
         }
-        catch (InvalidOperationException ex)
+        async Task PreparationFailedAsync(InvalidOperationException ex)
         {
             // Identity mismatch, missing continuation SHA or an unreachable branch: fail visibly, keep files.
             if (!multiRepo && await FinishedButRedirectedAsync(item, managedMembers.Length))
@@ -653,8 +656,22 @@ public sealed partial class PRFactoryWorkItems(
                 return;
             }
             await FinishAsync(team, item, false, $"workspace preparation failed: {ex.Message}", repo?.Directory, ct);
+        }
+        try
+        {
+            if (multiRepo) { await repositorySets!.RecoverRefreshAsync(WorkspaceKey(item.Id)); }
+            if (baseWip && workspaces is not null)
+            {
+                // Local rollback of ATF's own interrupted refresh; the half-rebased lead cannot be re-materialized.
+                await workspaces.Freshness(handovers!).RecoverAsync(WorkspaceKey(item.Id));
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            await PreparationFailedAsync(ex);
             return;
         }
+        if (!await PrepareCheckoutsAsync()) { return; }
         if (workspace is not null && !MockupSettled(item, workspace, ct)) { return; }
         var handoverRequest = baseWip && team.MachineId is Guid handoverMachine && team.AtfJobId is { Length: > 0 } handoverJob
             ? await client.GetHandoverRequestAsync(item.Id, handoverMachine, handoverJob, ct) : null;
@@ -831,7 +848,8 @@ public sealed partial class PRFactoryWorkItems(
             var branch = WipPublisher.BranchName(Environment.MachineName,
                 item.TicketKey ?? throw new InvalidOperationException("WIP ticket key missing."));
             var backoffKey = $"{server}|{item.Id:D}";
-            var tip = JobWorktree.Head(workspace.LeadPath) ?? "";
+            // With the branch: a return to it starts the push at once, also at the same commit.
+            var tip = JobWorktree.Branch(workspace.LeadPath) + "@" + JobWorktree.Head(workspace.LeadPath);
             // A persistent failure for this head waits out its backoff step; a new head retries at once.
             if (wipBackoff.Due(backoffKey, tip, DateTimeOffset.UtcNow))
             {
@@ -926,14 +944,20 @@ public sealed partial class PRFactoryWorkItems(
         var waitForManaged = managedMembers.Length > 0 || externalNames.Length == 0;
         if (allJobs.Count != managedMembers.Length + 1 || !externalRepliesDrained || !outputDrained
             // A sandboxed run commits its terminal status before its dispatcher releases the worktree; daemon git refuses there until then.
-            || (workspace is { ReadOnly: false } && allJobs.Any(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation
-                || (j.WorktreePath ?? j.Cwd) is { } directory && SandboxedWorktrees.IsLive(directory)))
+            || (workspace is { ReadOnly: false } && allJobs.Any(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation))
+            // A read-only checkout is checked before the takeover too, and only a released one can be checked strictly.
+            || (workspace is { ReadOnly: false } || workspace is not null && waitForManaged) && allJobs.Any(j =>
+                (j.WorktreePath ?? j.Cwd) is { } directory && SandboxedWorktrees.IsLive(directory))
             || (waitForManaged
                 ? allJobs.Any(j => j.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation)
                 : teams.ExternalMembers(server, item.Id).Any(e => !e.Closed)))
         {
             return;
         }
+        // No turn runs and no sandbox is live: every checkout is checked strictly before ATF takes over the result. A turn that started
+        // during the check made it relaxed, so the takeover waits for the next tick.
+        if (!await PrepareCheckoutsAsync()) { return; }
+        if (waitForManaged && managedMembers.Select(m => m.Name).Prepend("lead").Any(TurnRuns(item.Id))) { return; }
 
         if (externalNames.Length > 0)
         {
@@ -1575,6 +1599,10 @@ public sealed partial class PRFactoryWorkItems(
         }
     }
 
+    /// <summary>A turn runs when any job of the member does: a queued follow-up must not hide the turn before it.</summary>
+    Func<string, bool> TurnRuns(Guid id) => member => teams.ManagedMembers(server, id).Where(m => m.Member == member)
+        .Any(m => getJob(m.JobId)?.Status is JobStatus.Running or JobStatus.NeedsReconciliation);
+
     async Task<WorkspaceSnapshot> PrepareWorkspaceAsync(PRFactoryWorkItem item, RepositoryMapping? repo,
         PRFactoryTeamMember[] members, bool baseWip, ConflictStart? conflict, CancellationToken ct)
     {
@@ -1606,7 +1634,7 @@ public sealed partial class PRFactoryWorkItems(
             }
             // Recorded choices are immutable; recovery only re-materializes the owned checkouts.
             return await workspaces.PrepareAsync(new WorkspaceRequest(key, root, saved.RepositoryId, saved.RepositoryPath,
-                saved.Remote, saved.BaseBranch, saved.PublishBranch, saved.ReadOnly, names));
+                saved.Remote, saved.BaseBranch, saved.PublishBranch, saved.ReadOnly, names, TurnRuns: TurnRuns(item.Id)));
         }
         ct.ThrowIfCancellationRequested();
         if (item.RepositoryId is null)

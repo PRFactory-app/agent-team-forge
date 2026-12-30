@@ -538,7 +538,8 @@ internal sealed partial class InteractiveTranscriptReader(Func<string, string?> 
 
     static string? Capped(string? text) => text is { Length: > MaxResultChars } ? text[^MaxResultChars..] : text;
 
-    static void TrackBackgroundTasks(JsonElement root, HashSet<string> tools, HashSet<string> tasks, HashSet<string> knownTasks)
+    static void TrackBackgroundTasks(JsonElement root, HashSet<string> tools, HashSet<string> tasks, HashSet<string> knownTasks,
+        HashSet<string> monitors)
     {
         // Only conversation records count: an api-request-blob record (Claude Code 2.1.301+) replays earlier
         // tool_use blocks after their tool_result, which would reopen a finished background tool forever.
@@ -564,6 +565,13 @@ internal sealed partial class InteractiveTranscriptReader(Func<string, string?> 
         {
             tasks.Add(taskId);
             knownTasks.Add(taskId);
+        }
+        // A Monitor start. A to-do list result also has taskId, but no timeoutMs.
+        if (Str(result, "taskId") is { } monitorId && result.TryGetProperty("timeoutMs", out _))
+        {
+            tasks.Add(monitorId);
+            knownTasks.Add(monitorId);
+            monitors.Add(monitorId);
         }
         // An async Agent launch reports back later with a task notification keyed by its agent ID.
         if (Str(result, "status") == "async_launched" && Str(result, "agentId") is { } agentId)
@@ -594,7 +602,10 @@ internal sealed partial class InteractiveTranscriptReader(Func<string, string?> 
         wasPending = tasks.Contains(id);
         if (text.Contains("<status>completed</status>", StringComparison.Ordinal)
             || text.Contains("<status>failed</status>", StringComparison.Ordinal)
-            || text.Contains("<status>killed</status>", StringComparison.Ordinal))
+            || text.Contains("<status>killed</status>", StringComparison.Ordinal)
+            // A Monitor timeout has no status. Claude Code escapes "<" in event text, so output cannot fake it.
+            || text.Contains("<event>[Monitor timed out", StringComparison.Ordinal)
+            || text.Contains("<event>[Monitor expired after", StringComparison.Ordinal))
         {
             tasks.Remove(id);
         }

@@ -93,6 +93,89 @@ public sealed class ConnectionStatusTests
         Assert.Empty(stderr);
     }
 
+    [Fact]
+    public async Task Unreachable_heartbeat_after_slow_ticks_is_reported_and_retried()
+    {
+        using var rig = new Rig();
+        var clock = new ManualTimeProvider();
+        var contact = new PRFactoryContact();
+        using var stop = new CancellationTokenSource();
+        var events = new List<string>();
+        PRFactoryContactState? failed = null;
+        var heartbeats = 0;
+        await PRFactoryHeartbeat.RunAsync(rig.State, stop.Token,
+            () => new MachineIdentityTests.Fake(request =>
+            {
+                if (!request.RequestUri!.AbsolutePath.EndsWith("/heartbeat", StringComparison.Ordinal)) { return Registered(request); }
+                events.Add("heartbeat");
+                if (++heartbeats == 1) { throw new HttpRequestException(HttpRequestError.ConnectionError, "Connection refused"); }
+                stop.Cancel();
+                return Registered(request);
+            }),
+            (span, _) =>
+            {
+                if (heartbeats == 1)
+                {
+                    events.Add($"wait {span.TotalSeconds}");
+                    failed = contact.Read(PRFactoryConnection.SettingsVersion(rig.State));
+                }
+                clock.Advance(span);
+                return Task.CompletedTask;
+            },
+            onConnected: (_, _, _, _, _) => { clock.Advance(TimeSpan.FromSeconds(8)); return Task.CompletedTask; },
+            activeWork: () => true, contact: contact, clock: clock);
+
+        Assert.Equal(["heartbeat", "wait 1", "heartbeat"], events.Take(3));
+        var (exit, _, stderr) = await rig.StatusAsync(failed!);
+        Assert.Equal(1, exit);
+        Assert.StartsWith("error: PRFactory is not reachable: ", Assert.Single(Lines(stderr)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Failed_tick_between_heartbeats_keeps_the_connection_and_retries()
+    {
+        using var rig = new Rig();
+        var clock = new ManualTimeProvider();
+        var contact = new PRFactoryContact();
+        using var stop = new CancellationTokenSource();
+        var events = new List<string>();
+        var logs = new List<string>();
+        PRFactoryContactState? afterFailure = null;
+        var thrown = false;
+        await PRFactoryHeartbeat.RunAsync(rig.State, stop.Token,
+            () => new MachineIdentityTests.Fake(request =>
+            {
+                if (request.RequestUri!.AbsolutePath.EndsWith("/heartbeat", StringComparison.Ordinal))
+                {
+                    events.Add("heartbeat");
+                    stop.Cancel();
+                }
+                return Registered(request);
+            }),
+            (span, _) =>
+            {
+                if (thrown)
+                {
+                    events.Add($"wait {span.TotalSeconds}");
+                    afterFailure ??= contact.Read(PRFactoryConnection.SettingsVersion(rig.State));
+                }
+                clock.Advance(span);
+                return Task.CompletedTask;
+            },
+            logs.Add,
+            (_, _, _, intake, _) =>
+            {
+                if (intake || thrown) { return Task.CompletedTask; }
+                thrown = true;
+                throw new InvalidOperationException("tick");
+            },
+            activeWork: () => true, contact: contact, clock: clock);
+
+        Assert.Equal(["wait 1", "heartbeat"], events.Take(2));
+        Assert.Contains(logs, line => line.Contains("InvalidOperationException", StringComparison.Ordinal) && line.Contains("retry in 1s", StringComparison.Ordinal));
+        Assert.Equal(0, (await rig.StatusAsync(afterFailure!)).Exit);
+    }
+
     [Theory]
     [InlineData(Token)]
     [InlineData("another-token")]

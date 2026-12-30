@@ -712,6 +712,7 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
             var goneSamples = 0;
             var blocked = false;
             var backgroundWait = false;
+            var monitorWait = false;
             var backgroundExpiry = new InteractiveBackgroundWait(backgroundWaitLimit);
             InteractiveTranscript? output = null;
             while (true)
@@ -850,10 +851,11 @@ public sealed class HerdrInteractiveBackend : IJobBackend, IInteractiveSessionSt
                 }
                 // The agent ended its turn on a background task (e.g. a long build) and waits for it to
                 // report back; the turn stays running. Reattach after a restart clears the marker.
-                if (output is not null && output.WaitingOnBackground != backgroundWait)
+                if (output is not null && (output.WaitingOnBackground, output.WaitingOnMonitor) != (backgroundWait, monitorWait))
                 {
                     backgroundWait = output.WaitingOnBackground;
-                    yield return new BackendEvidence.BackgroundWait(output.WaitingOnBackground);
+                    monitorWait = output.WaitingOnMonitor;
+                    yield return new BackendEvidence.BackgroundWait(output.WaitingOnBackground, output.WaitingOnMonitor);
                 }
                 // A working pane, new transcript activity or a live task process restarts the clock; only an idle wait expires.
                 if (backgroundExpiry.Expired(backgroundWait, status is InteractiveAgentStatus.Idle or InteractiveAgentStatus.Done,
@@ -1046,6 +1048,8 @@ internal sealed record InteractiveTranscript(string SessionId, string? Message, 
     public bool WaitingOnBackground { get; init; }
     /// <summary>The IDs of the background tasks that have not reported back (Claude only).</summary>
     public IReadOnlyCollection<string> BackgroundTasks { get; init; } = [];
+    /// <summary>At least one of the awaited tasks is a Monitor.</summary>
+    public bool WaitingOnMonitor { get; init; }
     public DateTimeOffset? LastActivityAt { get; init; }
     public bool Interrupted { get; init; }
     public DateTimeOffset? InterruptedAt { get; init; }

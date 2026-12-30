@@ -563,6 +563,25 @@ public sealed class HerdrInteractiveBackendTests
     }
 
     [Fact]
+    public async Task Monitor_that_never_closes_fails_with_background_wait_expired()
+    {
+        using var f = new JobFixture();
+        using var log = new ClaudeSessionLog();
+        var job = f.Submit("herdr-monitor-expired");
+        var control = new FakeControl { Status = InteractiveAgentStatus.Idle };
+        var backend = new HerdrInteractiveBackend(control, log.Reader, InteractiveAgentKind.Claude, Path.GetTempPath(),
+            settleTimeout: TimeSpan.FromMilliseconds(20), backgroundWaitLimit: TimeSpan.FromMilliseconds(500));
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        var run = dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+        await Bounded.Until(() => control.Prompted, "prompt submitted");
+        log.Append(ClaudeSessionLog.User(control.Prompt), ClaudeMonitorLog.Start(), ClaudeSessionLog.Assistant("waiting"));
+        await run.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+
+        var record = f.Store.GetJob(job.JobId)!;
+        Assert.Equal((JobStatus.Failed, "background_wait_expired"), (record.Status, record.ReasonCode));
+    }
+
+    [Fact]
     public async Task Background_wait_past_its_limit_does_not_expire_while_the_pane_works()
     {
         using var f = new JobFixture();
