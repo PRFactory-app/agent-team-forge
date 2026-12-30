@@ -848,7 +848,8 @@ public sealed partial class PRFactoryWorkItems(
             var branch = WipPublisher.BranchName(Environment.MachineName,
                 item.TicketKey ?? throw new InvalidOperationException("WIP ticket key missing."));
             var backoffKey = $"{server}|{item.Id:D}";
-            var tip = JobWorktree.Head(workspace.LeadPath) ?? "";
+            // With the branch: a return to it starts the push at once, also at the same commit.
+            var tip = JobWorktree.Branch(workspace.LeadPath) + "@" + JobWorktree.Head(workspace.LeadPath);
             // A persistent failure for this head waits out its backoff step; a new head retries at once.
             if (wipBackoff.Due(backoffKey, tip, DateTimeOffset.UtcNow))
             {
