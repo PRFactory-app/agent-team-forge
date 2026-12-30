@@ -171,4 +171,24 @@ public sealed class WebConsoleValidationTests : IAsyncLifetime
         Assert.Contains(detail, (string)body["error_detail"]!, StringComparison.Ordinal);
         Assert.Empty(_jobs.List().Execute(new ListJobsRequest()).Page!.Jobs);
     }
+
+    [Fact]
+    public async Task Follow_up_behind_an_uncertain_job_tells_the_operator_to_stop_the_agent()
+    {
+        var parent = _jobs.Submit("parent", "first");
+        var claim = _jobs.Store.BeginNextAttempt()!;
+        var run = new RunRef(parent.JobId, claim.RunId, claim.Generation, claim.Correlation);
+        _jobs.Store.RecordSession(run, "native");
+        _jobs.Store.EndUnsuccessfully(run, JobStatus.NeedsReconciliation, "daemon_restart_uncertain");
+
+        var (status, body) = await Send(HttpMethod.Post, $"/api/jobs/{parent.JobId}/follow-up",
+            """{"instruction":"next","idempotency_key":"web-uncertain"}""");
+
+        Assert.Equal(HttpStatusCode.OK, status);
+        Assert.Equal((false, JobErrors.ParentNotReady), ((bool)body["ok"]!, (string?)body["error"]));
+        var detail = (string)body["error_detail"]!;
+        Assert.Contains("could not confirm this agent is idle", detail, StringComparison.Ordinal);
+        Assert.Contains("Stop agent", detail, StringComparison.Ordinal);
+        Assert.DoesNotContain(parent.JobId, detail, StringComparison.Ordinal);
+    }
 }

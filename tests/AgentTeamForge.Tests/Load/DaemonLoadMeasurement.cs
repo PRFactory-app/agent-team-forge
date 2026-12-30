@@ -278,7 +278,7 @@ public sealed class DaemonLoadMeasurement
 
         using (var db = LoadDatabase.Open(first.Database, readOnly: true))
         {
-            Assert.Equal(42, LoadDatabase.Scalar(db, "SELECT max(version) FROM schema_migrations"));
+            Assert.Equal(43, LoadDatabase.Scalar(db, "SELECT max(version) FROM schema_migrations"));
         }
         Assert.Equal(before, after);
         Assert.Equal(original, LoadDatabase.Content(second.Database, kept));

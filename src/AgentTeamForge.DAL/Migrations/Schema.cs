@@ -5,7 +5,7 @@ namespace AgentTeamForge.DAL.Migrations;
 
 static class Schema
 {
-    public const int CurrentVersion = 42;
+    public const int CurrentVersion = 43;
 
     internal const string V1 = """
         CREATE TABLE schema_migrations(
@@ -433,7 +433,14 @@ static class Schema
         CREATE INDEX jobs_fenced ON jobs(job_id) WHERE session_fenced=1;
         """;
 
-    static readonly string[] Migrations = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42];
+    /// <summary>v43: the follow-ups whose lead got the notice that they are blocked. Job prune removes the row.</summary>
+    internal const string V43 = """
+        CREATE TABLE wake_blocked_notices(
+            job_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
+            notified_at TEXT NOT NULL);
+        """;
+
+    static readonly string[] Migrations = [V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21, V22, V23, V24, V25, V26, V27, V28, V29, V30, V31, V32, V33, V34, V35, V36, V37, V38, V39, V40, V41, V42, V43];
 
     /// <summary>
     /// Checks the stored version before any write. A newer version is refused

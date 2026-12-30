@@ -137,6 +137,12 @@ daemon runs SQLite's `quick_check` on every start and refuses a damaged database
 before reporting ready; `atf start` then prints the SQLite error, the available
 backups and these steps.
 
+### Upgrade to schema 43
+
+The first start of the new version adds one table to the database. It keeps all
+data. CAUTION: Make a backup before the upgrade. An older version cannot open
+the upgraded database, and there is no downgrade of the database.
+
 ### Upgrade from 0.2.19 or older (schema 42)
 
 The first start of the new version adds three indexes to the database. It keeps

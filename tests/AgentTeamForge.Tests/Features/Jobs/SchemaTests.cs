@@ -11,7 +11,32 @@ public sealed class SchemaTests
 {
     const string UndoV37 = UndoV42 + "DROP TABLE prfactory_workspace_removals; DELETE FROM schema_migrations WHERE version=41; ALTER TABLE prfactory_stream_positions DROP COLUMN result_final; DELETE FROM schema_migrations WHERE version=40; ALTER TABLE prfactory_publications DROP COLUMN documents; DELETE FROM schema_migrations WHERE version=39; DROP TABLE prfactory_messages; DELETE FROM schema_migrations WHERE version=38; DROP INDEX events_run; DROP INDEX jobs_parent; DROP INDEX jobs_requested_parent; DROP INDEX native_claude_child; DELETE FROM schema_migrations WHERE version=37; ";
 
-    const string UndoV42 = "DROP INDEX IF EXISTS jobs_status; DROP INDEX IF EXISTS jobs_session; DROP INDEX IF EXISTS jobs_fenced; DELETE FROM schema_migrations WHERE version=42; ";
+    const string UndoV43 = "DROP TABLE wake_blocked_notices; DELETE FROM schema_migrations WHERE version=43; ";
+
+    const string UndoV42 = UndoV43 + "DROP INDEX IF EXISTS jobs_status; DROP INDEX IF EXISTS jobs_session; DROP INDEX IF EXISTS jobs_fenced; DELETE FROM schema_migrations WHERE version=42; ";
+
+    [Fact]
+    public void Version_42_gets_the_blocked_notice_table_and_keeps_all_rows()
+    {
+        using var dir = new TempStateDir();
+        var path = dir.File("jobs.db");
+        JobDatabase.Create(path, TimeSpan.FromSeconds(1));
+        using (var db = LoadDatabase.Open(path))
+        {
+            LoadDatabase.Execute(db, UndoV43 + """
+                INSERT INTO jobs(job_id,principal,team,target_agent,operation,idempotency_key,fingerprint,instruction,options,status,accepted_at,updated_at)
+                    VALUES ('j1','p','t','a','submit','k1','f','work','','queued','now','now');
+                """);
+        }
+        var before = LoadDatabase.Content(path);
+
+        JobDatabase.Open(path, TimeSpan.FromSeconds(1));
+
+        using var check = LoadDatabase.Open(path);
+        Assert.Equal(43, LoadDatabase.Scalar(check, "SELECT max(version) FROM schema_migrations"));
+        Assert.Equal(0, LoadDatabase.Scalar(check, "SELECT count(*) FROM wake_blocked_notices"));
+        Assert.Equal(1, LoadDatabase.Scalar(check, "SELECT count(*) FROM jobs"));
+    }
 
     [Fact]
     public void Version_41_gets_the_job_indexes_and_keeps_all_rows()
@@ -43,11 +68,11 @@ public sealed class SchemaTests
         JobDatabase.Open(path, TimeSpan.FromSeconds(1));
 
         using var check = LoadDatabase.Open(path);
-        Assert.Equal(42, LoadDatabase.Scalar(check, "SELECT max(version) FROM schema_migrations"));
+        Assert.Equal(43, LoadDatabase.Scalar(check, "SELECT max(version) FROM schema_migrations"));
         Assert.Equal(1, LoadDatabase.Scalar(check, "SELECT count(*) FROM schema_migrations WHERE version=42"));
         Assert.Equal(3, LoadDatabase.Scalar(check, "SELECT count(*) FROM sqlite_master WHERE type='index' AND name IN ('jobs_status','jobs_session','jobs_fenced')"));
         Assert.Equal(1, LoadDatabase.Scalar(check, "SELECT partial FROM pragma_index_list('jobs') WHERE name='jobs_fenced'"));
-        Assert.Equal(before, LoadDatabase.Content(path));
+        Assert.Equal(before, LoadDatabase.Content(path, [.. before.Keys]));
     }
 
     [Fact]
@@ -87,7 +112,7 @@ public sealed class SchemaTests
         using var check = upgraded.OpenConnection();
         using var query = check.CreateCommand();
         query.CommandText = "SELECT (SELECT max(version) FROM schema_migrations)||'|'||(SELECT count(*) FROM prfactory_workspace_removals)";
-        Assert.Equal("42|0", query.ExecuteScalar());
+        Assert.Equal("43|0", query.ExecuteScalar());
         Assert.Equal(before, Rows());
     }
 
