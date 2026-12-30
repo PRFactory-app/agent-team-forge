@@ -186,7 +186,7 @@ internal sealed class WtTabControl : IWtTabControl
                 var state = File.Exists(proof) ? File.ReadAllText(proof).Trim() : "";
                 if (state is not ("joined" or "unavailable")) { continue; }
                 pending = false;
-                if (state == "joined") { WindowsRunJobs.Adopt(launch.RunCorrelation!, RunJobName(launch.AgentName), wrapperPid); }
+                if (state == "joined") { WindowsRunJobs.Adopt(launch.RunCorrelation!, RunJobName(launch.AgentName), wrapperPid, launch.AgentName); }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { pending = true; }
         }
@@ -368,6 +368,7 @@ internal sealed class WtTabControl : IWtTabControl
             WindowsAgentJobScript.Replace("__AGENT_SIDECAR__", Quote(Path.ChangeExtension(sidecar, ".agent")), StringComparison.Ordinal)
                 .Replace("__START_ERROR__", Quote(Path.ChangeExtension(sidecar, ".start-error")), StringComparison.Ordinal)
                 .Replace("__RUN_JOB__", Quote(RunJobName(launch.AgentName)), StringComparison.Ordinal)
+                .Replace("__MARKER__", Quote(launch.AgentName), StringComparison.Ordinal)
                 .Replace("__PROOF__", Quote(Path.ChangeExtension(sidecar, ".proof")), StringComparison.Ordinal),
             "exit 0"
         };
@@ -439,6 +440,8 @@ internal sealed class WtTabControl : IWtTabControl
             $proof = if ($outer -ne [IntPtr]::Zero -and $native::AssignProcessToJobObject($outer, [System.Diagnostics.Process]::GetCurrentProcess().Handle)) { 'joined' } else { 'unavailable' }
             $proof | Out-File -FilePath __PROOF__ -Encoding ascii
         } catch { }
+        # The agent and its programs inherit it, also a program that Windows starts outside the Job Objects.
+        $env:ATF_RUN_CORRELATION = __MARKER__
         $job = $native::CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero)
         if ($job -eq [IntPtr]::Zero) { throw 'agent job creation failed' }
         try {

@@ -112,6 +112,56 @@ public sealed class WindowsRunJobsTests
     }
 
     [Fact]
+    public async Task Marked_program_outside_the_job_object_is_named_and_ended()
+    {
+        using var agents = new WindowsAgents();
+        var correlation = NewCorrelation();
+        var (agent, _) = agents.Headless(correlation);
+        // As a program that Windows started outside the Job Object: not in it, but with the marker of the run.
+        var info = new ProcessStartInfo("ping", ["-n", "120", "127.0.0.1"])
+        { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        OrphanedBackendProcess.Mark(info, correlation);
+        var escaped = agents.Own(Process.Start(info)!);
+        var person = agents.Person();
+        Assert.Equal("got done", await Reply(agent, "done"));
+
+        WindowsRunJobs.CloseEnded();
+        var check = WindowsRunJobs.Check([correlation]);
+
+        Assert.Equal(RunProof.Live, check.Proof);
+        Assert.Contains($"PING (PID {escaped.Id})", check.Processes);
+        Assert.DoesNotContain(check.Processes, p => p.EndsWith($"(PID {person.Id})", StringComparison.Ordinal));
+        Assert.Equal(RunProof.Ended, WindowsRunJobs.End([correlation]).Proof);
+        Assert.True(escaped.HasExited);
+        Assert.False(person.HasExited);
+    }
+
+    [Fact]
+    public async Task Program_of_an_installed_PowerShell_7_is_ended_by_a_stop()
+    {
+        using var agents = new WindowsAgents();
+        var pwsh = Environment.GetEnvironmentVariable("PATH")!.Split(Path.PathSeparator)
+            .Select(directory => Path.Combine(directory, "pwsh.exe")).FirstOrDefault(File.Exists);
+        Assert.SkipUnless(pwsh is not null, "PowerShell 7 is not installed");
+        var file = Path.Combine(agents.Dir, "pwsh-child.pid");
+        var correlation = NewCorrelation();
+        agents.Track(correlation);
+        var info = new ProcessStartInfo(pwsh!,
+            ["-NoProfile", "-Command", "(Start-Process ping -ArgumentList '-n','120','127.0.0.1' -PassThru -WindowStyle Hidden).Id | "
+                + "Set-Content -LiteralPath " + WindowsAgents.Quote(file) + "; Start-Sleep 120"])
+        { UseShellExecute = false, CreateNoWindow = true };
+        OrphanedBackendProcess.Mark(info, correlation);
+        agents.Own(WindowsRunJobs.Start(info, correlation)!);
+        await Bounded.Until(() => File.Exists(file) && File.ReadAllText(file).Trim().Length > 0, "program");
+        var program = agents.Own(Process.GetProcessById(int.Parse(File.ReadAllText(file).Trim())));
+        _ = program.Handle;
+
+        Assert.Contains(WindowsRunJobs.Check([correlation]).Processes, p => p.EndsWith($"(PID {program.Id})", StringComparison.Ordinal));
+        Assert.Equal(RunProof.Ended, WindowsRunJobs.End([correlation]).Proof);
+        Assert.True(program.HasExited);
+    }
+
+    [Fact]
     public async Task Closing_the_handle_does_not_end_the_processes()
     {
         using var agents = new WindowsAgents();
