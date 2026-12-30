@@ -236,6 +236,16 @@ public sealed class FailureTextTests : IDisposable
         if (row == "codex-policy-interactive") { AssertNotRetried(h); }
     }
 
+    [Theory]
+    [InlineData("background_wait_expired")]
+    [InlineData("backend_timeout")]
+    public async Task Unfinished_background_wait_shows_its_reason_on_the_step(string code)
+    {
+        using var h = await Run(Fails(code, "The background task did not report back."), PRFactoryAgentType.ClaudeCode);
+
+        Assert.StartsWith(code + ": The background task did not report back.", ErrorMessage(h), StringComparison.Ordinal);
+    }
+
     /// <summary>The code and message that the interactive reader takes from a native transcript.</summary>
     ScriptedBackend FromTranscript(InteractiveAgentKind kind, string? message, string? codexErrorInfo = null)
     {

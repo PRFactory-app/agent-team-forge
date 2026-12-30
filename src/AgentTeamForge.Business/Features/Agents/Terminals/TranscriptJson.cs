@@ -19,10 +19,11 @@ internal static class TranscriptJson
         "error", "id", "input", "internal_chat_message_metadata_passthrough", "interruptedMessageId", "isApiErrorMessage",
         "isCompactSummary", "isMeta", "isSidechain", "last_agent_message", "message", "operation", "parentSession",
         "parentUuid", "payload", "prompt", "rate_limit_info", "reason", "resetsAt", "role", "run_in_background",
-        "sessionId", "source", "status", "stop_reason", "subagent", "subtype", "task", "task_id", "task_type", "text",
-        "timestamp", "toolUseResult", "tool_use_id", "turn_id", "type", "uuid");
+        "sessionId", "source", "status", "stop_reason", "subagent", "subtype", "task", "taskId", "task_id", "task_type", "text",
+        "timeoutMs", "timestamp", "toolUseResult", "tool_use_id", "turn_id", "type", "uuid");
     static readonly byte[][] ReadOfInput = Names("run_in_background");
-    static readonly byte[][] ReadOfToolResult = Names("agentId", "backgroundTaskId", "status", "task", "task_id", "task_type");
+    static readonly byte[][] ReadOfToolResult = Names(
+        "agentId", "backgroundTaskId", "status", "task", "taskId", "task_id", "task_type", "timeoutMs");
 
     enum Scope { Record, Input, ToolResult, Everything }
 

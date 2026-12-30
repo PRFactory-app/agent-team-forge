@@ -994,6 +994,93 @@ public sealed class InteractiveTranscriptReaderTests
         Assert.Equal("bound", reader.Read(launch, Marker, DateTimeOffset.UtcNow)?.Message);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Claude_monitor_event_continues_the_turn(bool attachment)
+    {
+        var turn = ReadClaude(ClaudeMonitorLog.Start(), ClaudeAssistant("waiting", "end_turn"),
+            attachment ? ClaudeMonitorLog.Queued(ClaudeMonitorLog.Event()) : ClaudeMonitorLog.Notification(ClaudeMonitorLog.Event()));
+        Assert.False(turn.Superseded);
+        Assert.False(turn.Completed);
+        Assert.False(turn.WaitingOnBackground);
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(false, "line 1")]
+    [InlineData(true, null)]
+    [InlineData(false, "log says [Monitor timed out")]
+    public void Claude_turn_waits_while_its_monitor_is_open(bool persistent, string? eventText)
+    {
+        string[] events = eventText is null ? []
+            : [ClaudeMonitorLog.Notification(ClaudeMonitorLog.Event(eventText)), ClaudeAssistant("still waiting", "end_turn")];
+        var turn = ReadClaude([ClaudeMonitorLog.Start(persistent: persistent), ClaudeAssistant("waiting", "end_turn"), .. events]);
+        Assert.False(turn.Completed);
+        Assert.True(turn.WaitingOnBackground);
+    }
+
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("failed")]
+    [InlineData("old timeout")]
+    [InlineData("new timeout")]
+    [InlineData("stopped")]
+    public void Claude_turn_completes_after_its_monitor_closed(string ending)
+    {
+        var turn = ReadClaude(ClaudeMonitorLog.Start(), ClaudeAssistant("waiting", "end_turn"),
+            ClaudeMonitorLog.Ending(ending), ClaudeAssistant("final", "end_turn"));
+        Assert.True(turn.Completed);
+        Assert.False(turn.Superseded);
+        Assert.Equal("final", turn.Message);
+    }
+
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("new timeout")]
+    [InlineData("stopped")]
+    public void Claude_late_monitor_event_does_not_end_the_turn(string ending)
+    {
+        var turn = ReadClaude(ClaudeMonitorLog.Start(), ClaudeMonitorLog.Ending(ending), ClaudeAssistant("closed", "end_turn"),
+            ClaudeMonitorLog.Notification(ClaudeMonitorLog.Event()), ClaudeAssistant("final", "end_turn"));
+        Assert.False(turn.Superseded);
+        Assert.True(turn.Completed);
+        Assert.Equal("final", turn.Message);
+    }
+
+    [Fact]
+    public void Claude_person_message_ends_a_turn_with_an_open_monitor() =>
+        Assert.True(ReadClaude(ClaudeMonitorLog.Start(), ClaudeAssistant("waiting", "end_turn"), ClaudeUser("do something else")).Superseded);
+
+    [Fact]
+    public void Claude_event_of_an_unknown_monitor_is_still_a_new_turn() =>
+        Assert.True(ReadClaude(ClaudeMonitorLog.Start(), ClaudeAssistant("waiting", "end_turn"),
+            ClaudeMonitorLog.Notification(ClaudeMonitorLog.Event(id: "bother"))).Superseded);
+
+    [Fact]
+    public void Claude_todo_result_is_not_a_background_task()
+    {
+        var turn = ReadClaude(
+            """{"type":"user","isSidechain":false,"sessionId":"claude-native","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool-2","content":"Updated"}]},"toolUseResult":{"success":true,"taskId":"1","updatedFields":["status"],"statusChange":{"from":"pending","to":"completed"}}}""",
+            ClaudeAssistant("final", "end_turn"));
+        Assert.True(turn.Completed);
+    }
+
+    [Fact]
+    public void Claude_monitor_start_in_a_record_with_many_tokens_is_registered()
+    {
+        var turn = ReadClaude(ClaudeMonitorLog.Start(padding: 140_000), ClaudeAssistant("waiting", "end_turn"));
+        Assert.True(turn.WaitingOnBackground);
+    }
+
+    static InteractiveTranscript ReadClaude(params string[] lines)
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)), .. lines]);
+        return reader.Read(launch, Marker, DateTimeOffset.UtcNow.AddMinutes(-1))!;
+    }
+
     static (InteractiveTranscriptReader Reader, InteractiveLaunch Launch, string File) Setup(string root, InteractiveAgentKind kind)
     {
         var cwd = Directory.CreateDirectory(Path.Combine(root, "work")).FullName;
