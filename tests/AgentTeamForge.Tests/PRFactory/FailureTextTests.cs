@@ -529,7 +529,7 @@ public sealed class FailureTextTests : IDisposable
 
     // T13
     [Fact]
-    public async Task Failed_member_is_reported_when_the_others_complete()
+    public async Task Failed_member_does_not_replace_the_result_of_the_lead()
     {
         var item = Item();
         item.TeamPlan = new PRFactoryTeamPlan
@@ -550,14 +550,17 @@ public sealed class FailureTextTests : IDisposable
             ? [new BackendEvidence.Ack(r.Correlation), new BackendEvidence.AgentError("agent_api_error", "second member broke", TurnEnded: true), new BackendEvidence.EndOfOutput()]
             : [new BackendEvidence.Ack(r.Correlation), new BackendEvidence.Result(r.Correlation,
                 r.Instruction.Contains("team member first", StringComparison.Ordinal) ? "FIRST_RESULT" : "LEAD_RESULT"), new BackendEvidence.EndOfOutput()]);
+        var review = Path.Combine(h.Workspaces.Get($"{ChainServer.Url}|{item.Id:D}")!.LeadPath, Folder, "code-review.md");
+        Directory.CreateDirectory(Path.GetDirectoryName(review)!);
+        File.WriteAllText(review, "# Review\n\nLooks good.\n");
         await Dispatch(h, "codex", agent);
 
         await adapter.TickAsync(ChainHarness.Machine, CancellationToken.None);
 
-        Assert.Equal("agent_api_error: second member broke", Text(ErrorMessage(h)));
-        Assert.DoesNotContain("_RESULT", Assert.Single(h.Server.Failures), StringComparison.Ordinal);
-        var completed = h.Store.ListJobs("prfactory", "connector", 10).Where(j => j.Status == JobStatus.Completed).Select(j => j.ResultText).Order();
-        Assert.Equal(["FIRST_RESULT", "LEAD_RESULT"], completed);
+        Assert.Empty(h.Server.Failures);
+        var uploaded = Assert.Single(h.Server.Artefacts);
+        Assert.Contains("second member broke", uploaded, StringComparison.Ordinal);
+        Assert.Single(h.Server.Completions);
     }
 
     // T14

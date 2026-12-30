@@ -14,7 +14,7 @@ public sealed class PRFactoryWorkspace(TeamWorkspace workspaces)
 
     public PhaseBaseFreshness Freshness(PRFactoryHandoverStore store) => new(store, workspaces);
 
-    /// <param name="skip">Names of members that are not merged; their checkouts stay as they are.</param>
+    /// <summary>Members named in <paramref name="skip"/> are not merged; their checkouts stay as they are.</summary>
     public async Task IntegrateChildrenAsync(WorkspaceSnapshot workspace, string? artefactFolder = null, IReadOnlySet<string>? skip = null)
     {
         var skipped = workspace.Members.Where(m => skip?.Contains(m.Name) == true).Select(m => m.Order).ToHashSet();
