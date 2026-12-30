@@ -401,6 +401,7 @@ public sealed class FailedMemberTests
         foreach (var text in new[] { result, Stream(h) })
         {
             Assert.Contains("broke", text, StringComparison.Ordinal);
+            Assert.Contains("`qa`", text, StringComparison.Ordinal);
             Assert.DoesNotContain(source.ToString("D"), text, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(source.ToString("N"), text, StringComparison.OrdinalIgnoreCase);
         }
