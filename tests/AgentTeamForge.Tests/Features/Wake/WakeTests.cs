@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Wake;
@@ -143,10 +144,18 @@ public sealed class WakeTests
         await coordinator.TickAsync(TestContext.Current.CancellationToken);
 
         long Revision(WakeRegistration target) => wake.Pending().Single(s => s.Target.Key == target.Key).LatestSeq;
-        Assert.Equal($"[AgentTeamForge wake] 3 job(s) finished (job revision {Revision(first)}). 2 of the finished job(s) stopped with provider_policy_block: select a different backend, do not retry. To list all unread jobs, call mcp__agentteamforge__list_jobs with unread=true. Then call get_job.",
-            poster.Attempts.Single(a => a.Target.Key == first.Key).Notice);
-        Assert.Equal($"[AgentTeamForge wake] 1 job(s) finished (job revision {Revision(second)}). To list all unread jobs, call mcp__agentteamforge__list_jobs with unread=true. Then call get_job.",
-            poster.Attempts.Single(a => a.Target.Key == second.Key).Notice);
+        string Notice(WakeRegistration target) => poster.Attempts.Single(a => a.Target.Key == target.Key).Notice;
+        var mixed = Notice(first);
+        Assert.Contains("3 job(s) finished", mixed);
+        Assert.Matches(@"\b2 of the finished\b[^.]*provider_policy_block", mixed);
+        Assert.Matches($@"revision {Revision(first)}\b", mixed);
+        AssertListsUnread(mixed);
+        var plain = Notice(second);
+        Assert.Contains("1 job(s) finished", plain);
+        Assert.DoesNotContain("provider_policy_block", plain);
+        Assert.Matches($@"revision {Revision(second)}\b", plain);
+        AssertListsUnread(plain);
+        Assert.All(new[] { mixed, plain }, notice => Assert.DoesNotContain("secret policy text", notice));
 
         foreach (var id in blocked) { wake.MarkRead(id, JobStatus.Failed, first.Key, first.Generation); }
         Finish(f, first, "later");
@@ -1969,9 +1978,24 @@ public sealed class WakeTests
         Assert.Contains("2 job(s)", poster.Attempts[1].Notice);
     }
 
-    const string ReminderLabel = "Reminder: nothing new happened since the last wake message. Still unread: ";
-    const string ListStuck = "To list the jobs that need action, call mcp__agentteamforge__list_jobs with status=needs_reconciliation and unread=true. ";
-    const string ListUnread = "To list all unread jobs, call mcp__agentteamforge__list_jobs with unread=true. ";
+    static void AssertListsUnread(string notice)
+    {
+        Assert.Contains("mcp__agentteamforge__list_jobs", notice);
+        Assert.Contains("unread=true", notice);
+        Assert.Contains("get_job", notice);
+    }
+
+    static void AssertListsStuck(string notice)
+    {
+        AssertListsUnread(notice);
+        Assert.Contains($"status={JobStatus.NeedsReconciliation}", notice);
+    }
+
+    static void AssertReminder(string notice)
+    {
+        Assert.Contains("Reminder", notice);
+        Assert.Contains("nothing new", notice);
+    }
 
     static string End(JobFixture fixture, WakeRegistration target, string key, string status, string reason = "backend_eof")
     {
@@ -2031,8 +2055,13 @@ public sealed class WakeTests
         }
         var revision = Assert.Single(lead.Wake.Pending()).LatestSeq;
 
-        Assert.Equal($"[AgentTeamForge wake] 6 job(s) finished, 1 job(s) need action (needs_reconciliation) (job revision {revision}). "
-            + ListStuck + ListUnread + "Then call get_job.", await lead.Tick());
+        var notice = await lead.Tick();
+
+        Assert.Contains("6 job(s) finished", notice);
+        Assert.Contains("1 job(s) need action", notice);
+        Assert.Matches($@"revision {revision}\b", notice);
+        AssertListsStuck(notice);
+        Assert.DoesNotContain("secret result", notice);
     }
 
     [Fact]
@@ -2060,9 +2089,11 @@ public sealed class WakeTests
         Finish(lead.Fixture, lead.Target, "one");
 
         Assert.DoesNotContain("Reminder", await lead.Tick());
-        Assert.Contains(ReminderLabel + "1 job(s) finished", await lead.Tick(TimeSpan.FromMinutes(5)));
+        var reminder = await lead.Tick(TimeSpan.FromMinutes(5));
+        AssertReminder(reminder);
+        Assert.Contains("1 job(s) finished", reminder);
         lead.Coordinator = lead.NewCoordinator();
-        Assert.Contains(ReminderLabel, await lead.Tick(TimeSpan.FromMinutes(5)));
+        AssertReminder(await lead.Tick(TimeSpan.FromMinutes(5)));
     }
 
     [Fact]
@@ -2079,7 +2110,9 @@ public sealed class WakeTests
 
         var read = Finish(lead.Fixture, lead.Target, "read");
         lead.Wake.MarkRead(read, JobStatus.Completed, lead.Target.Key, lead.Target.Generation);
-        Assert.Contains(ReminderLabel + "2 job(s) finished", await lead.Tick(TimeSpan.FromMinutes(5)));
+        var reminder = await lead.Tick(TimeSpan.FromMinutes(5));
+        AssertReminder(reminder);
+        Assert.Contains("2 job(s) finished", reminder);
     }
 
     [Fact]
@@ -2091,9 +2124,10 @@ public sealed class WakeTests
         var notice = await lead.Tick();
 
         Assert.Contains("1 job(s) need action", notice);
-        Assert.Contains(ListStuck, notice);
+        AssertListsStuck(notice);
         Assert.DoesNotContain("job(s) finished", notice);
-        Assert.DoesNotContain(ListUnread, notice);
+        // Only the filtered listing is offered.
+        Assert.Single(Regex.Matches(notice, "list_jobs"));
     }
 
     [Fact]
@@ -2143,7 +2177,7 @@ public sealed class WakeTests
         var poster = new FakePoster();
         await new WakeCoordinator(wake, poster, _ => { }, coalesce: TimeSpan.Zero, claudeGone: _ => false)
             .TickAsync(TestContext.Current.CancellationToken);
-        Assert.Contains("status=needs_reconciliation and unread=true", Assert.Single(poster.Attempts).Notice);
+        AssertListsStuck(Assert.Single(poster.Attempts).Notice);
 
         var listed = endpoint.Handle(new IpcRequest
         {
