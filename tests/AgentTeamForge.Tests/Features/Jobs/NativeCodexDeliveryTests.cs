@@ -340,6 +340,7 @@ public sealed class NativeCodexDeliveryTests
         Assert.True(mcp.IsError);
         using var wire = JsonDocument.Parse(mcp.StructuredContent!.Value.GetRawText());
         Assert.Equal(child.JobId, wire.RootElement.GetProperty("fencing_job_id").GetString());
+        Assert.Equal(JobReasons.ParentNeedsReconciliation, wire.RootElement.GetProperty("reason_code").GetString());
         var recovery = wire.RootElement.GetProperty("recovery");
         Assert.Equal("stop_job", recovery.GetProperty("tool").GetString());
         Assert.Equal(child.JobId, recovery.GetProperty("arguments").GetProperty("job_id").GetString());

@@ -26,6 +26,8 @@ public sealed class FrequentQueryPlanTests
         ["earlier turn"] = (JobStore.EarlierTurnSql, ["k", "q", "jobs"]),
         ["pending wakes"] = (WakeStore.PendingSql, ["j", "e", "p"]),
         ["pending parks"] = (WakeStore.PendingParksSql, ["j"]),
+        ["fencing peer"] = (JobStore.FencingPeerSql, ["jobs", "j"]),
+        ["pending blocked"] = (WakeStore.PendingBlockedSql, ["j", "b"]),
         ["codex candidates"] = (JobStore.NativeCandidatesSql("native_codex"), ["j", "e"]),
         ["claude candidates"] = (JobStore.NativeCandidatesSql("native_claude"), ["j", "e"]),
         ["drain local jobs"] = (MachineWork.LocalJobsSql, ["j", "c", "p", "e", "jobs", "events"]),

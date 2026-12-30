@@ -188,4 +188,93 @@ public sealed class SessionFenceTests
         Assert.Contains(parent.JobId, refused.Detail);
         Assert.Contains("stop_job", refused.Detail);
     }
+
+    static (JobView Job, RunRef Run) Started(JobFixture f)
+    {
+        var job = f.Submit("a");
+        var claim = f.Store.BeginNextAttempt()!;
+        var run = new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation);
+        f.Store.RecordSession(run, "native-session");
+        return (job, run);
+    }
+
+    [Fact]
+    public void Follow_up_behind_an_uncertain_job_gives_reason_job_and_action()
+    {
+        using var f = new JobFixture();
+        var (parent, run) = Started(f);
+        f.Store.EndUnsuccessfully(run, JobStatus.NeedsReconciliation, "daemon_restart_uncertain");
+
+        var refused = new FollowUpJob(f.Store, JobFixture.Operator, f.Accept()).Execute(new FollowUpRequest(parent.JobId, "again", "b"));
+
+        Assert.Equal(JobErrors.ParentNotReady, refused.Error);
+        Assert.Equal(JobReasons.ParentNeedsReconciliation, refused.ReasonCode);
+        Assert.Equal(parent.JobId, refused.FencingJobId);
+        Assert.Equal("stop_job", refused.Recovery!.Tool);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Refusal_names_the_uncertain_job_not_the_queued_or_cancelled_one(bool olderCancelledFence)
+    {
+        using var f = new JobFixture();
+        var (root, rootRun) = Started(f);
+        f.Store.Complete(rootRun, "done");
+        var follow = new FollowUpJob(f.Store, JobFixture.Operator, f.Accept());
+        var front = follow.Execute(new FollowUpRequest(root.JobId, "second", "b")).Job!;
+        var claim = f.Store.BeginNextAttempt()!;
+        var queued = follow.Execute(new FollowUpRequest(front.JobId, "third", "c") { Defer = true }).Job!;
+        f.Store.EndUnsuccessfully(new(front.JobId, claim.RunId, claim.Generation, claim.Correlation),
+            JobStatus.NeedsReconciliation, "daemon_restart_uncertain");
+        if (olderCancelledFence)
+        {
+            using var db = LoadDatabase.Open(f.DatabasePath);
+            LoadDatabase.Execute(db, "UPDATE jobs SET status='cancelled',session_fenced=1 WHERE job_id=$id", ("$id", root.JobId));
+        }
+
+        var refused = follow.Execute(new FollowUpRequest(queued.JobId, "fourth", "d") { Defer = true });
+
+        Assert.Equal(JobErrors.ParentNotReady, refused.Error);
+        Assert.Equal(JobReasons.ParentNeedsReconciliation, refused.ReasonCode);
+        Assert.Equal(front.JobId, refused.FencingJobId);
+    }
+
+    [Fact]
+    public void Refused_follow_up_creates_no_job_and_changes_nothing()
+    {
+        using var f = new JobFixture();
+        var (parent, run) = Started(f);
+        f.Store.EndUnsuccessfully(run, JobStatus.NeedsReconciliation, "daemon_restart_uncertain");
+        var cancels = 0;
+        (string, string)[] Jobs() => f.List().Execute(new ListJobsRequest()).Page!.Jobs.Select(j => (j.JobId, j.Status)).ToArray();
+        var before = Jobs();
+
+        var refused = new FollowUpJob(f.Store, JobFixture.Operator, f.Accept(), _ => cancels++)
+            .Execute(new FollowUpRequest(parent.JobId, "again", "b") { Interrupt = true, Defer = true });
+
+        Assert.Equal(JobErrors.ParentNotReady, refused.Error);
+        Assert.Equal(before, Jobs());
+        Assert.Null(f.Store.BeginNextAttempt());
+        Assert.Equal(0, cancels);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Busy_or_cancelled_job_refusal_has_no_reconciliation_reason(bool cancelled)
+    {
+        using var f = new JobFixture();
+        var (parent, _) = Started(f);
+        if (cancelled)
+        {
+            f.Store.Cancel(parent.JobId, JobFixture.Operator.Principal, JobFixture.Operator.Team);
+            f.Store.FenceSession(parent.JobId);
+        }
+
+        var refused = new FollowUpJob(f.Store, JobFixture.Operator, f.Accept()).Execute(new FollowUpRequest(parent.JobId, "again", "b"));
+
+        Assert.Equal(JobErrors.ParentNotReady, refused.Error);
+        Assert.Null(refused.ReasonCode);
+    }
 }

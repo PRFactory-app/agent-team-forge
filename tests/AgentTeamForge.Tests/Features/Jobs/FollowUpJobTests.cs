@@ -760,4 +760,18 @@ public sealed class FollowUpJobTests
         Assert.True(with.Remove("queue"));
         Assert.True(JsonNode.DeepEquals(without, with), with.ToJsonString());
     }
+
+    [Fact]
+    public void Follow_up_is_accepted_when_the_uncertain_agent_is_proven_idle()
+    {
+        using var f = new JobFixture();
+        var (p, run, _, waiting) = Queue(f, "a");
+        Assert.True(f.Store.EndUnsuccessfully(run, JobStatus.NeedsReconciliation, "interactive_completion_unobserved"));
+        var follow = new FollowUpJob(f.Store, JobFixture.Operator, f.Accept(), reconcileIdleInteractive: j => f.Store.SettleInterrupted(j.JobId));
+
+        var result = follow.Execute(new FollowUpRequest(waiting[0], "b", "b") { Defer = true });
+
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Equal(JobStatus.Failed, f.Store.GetJob(p.JobId)!.Status);
+    }
 }

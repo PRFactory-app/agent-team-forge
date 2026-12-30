@@ -89,6 +89,7 @@ public sealed record IpcResponse(bool Ok, string? Error = null, string? Outcome 
 {
     public IReadOnlyDictionary<string, AgentTeamForge.Business.Features.Jobs.ModelCatalogStatus>? ModelCatalogStatus { get; init; }
     public string? FencingJobId { get; init; }
+    public string? ReasonCode { get; init; }
     public JobRecovery? Recovery { get; init; }
     public string? OwnerLead { get; init; }
     public IReadOnlyList<string>? Fences { get; init; }

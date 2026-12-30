@@ -77,6 +77,10 @@ this branch") or call the MCP tools directly:
    ends it as failed with the error reason. Both release the next queued turn.
    `send_message(job_id=..., text=..., idempotency_key=...)` uses this same
    managed follow-up path. `send_message(to=...)` remains inbox messaging.
+   When a job with the status `needs_reconciliation` blocks the message and ATF
+   cannot prove that the agent is idle, the call fails with `parent_not_ready`.
+   The answer then has `reason_code` `parent_needs_reconciliation`,
+   `fencing_job_id` (the blocking job) and `recovery` (the tool to call).
    If the answer has a `job.queue` object, the message waits:
    - `state` is `waiting`: `position` is the number of turns in front (1 means
      that it is the next turn to run). `job_in_front` is the job directly in
@@ -333,6 +337,13 @@ When a job finishes, its result is stored first; then the lead's host gets a
 short notice naming `list_jobs` and `get_job`. The notice carries no result.
 See [ADR 0005](adr/0005-native-wake.md).
 
+A follow-up that ATF already accepted can become blocked, when a job in front
+of it gets the status `needs_reconciliation`. After 15 seconds without a break,
+the lead that sent it gets one notice with the ID of the follow-up, the ID of
+the blocking job, the reason `parent_needs_reconciliation` and the tools
+`get_job` and `stop_job`. CAUTION: `stop_job` on the blocking job also cancels
+queued follow-ups that were sent to that job. Send them again if necessary.
+
 - **Claude Code:** its own MCP bridge posts the native notice; no hook is
   installed. Linux is live-tested. Windows named pipes and macOS Unix sockets
   are implemented but runtime-untested. A session without an exported native
@@ -527,7 +538,9 @@ Herdr can show `done` or `idle` for an agent that still waits on such a task, so
 check `waiting` in `get_job` or `list_jobs` before you stop an agent.
 
 `needs_reconciliation` is never replayed automatically. A follow-up waits
-until the session is verified idle or stopped. For a live idle Herdr agent (before automatic idle close),
+until the session is verified idle or stopped; the lead gets a notice about a
+blocked follow-up ([Native wake](#native-wake)), and `stop_job` can cancel that
+follow-up. For a live idle Herdr agent (before automatic idle close),
 ATF settles an acknowledged but unobserved (interrupted) turn as `failed` and resumes the next
 turn in the same session. For ordinary jobs, `stop_job` cancels the fenced job, terminates only a
 verified owned process, and releases the fence once no marked process remains.

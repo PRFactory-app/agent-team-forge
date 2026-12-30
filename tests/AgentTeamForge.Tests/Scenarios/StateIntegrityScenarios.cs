@@ -66,6 +66,7 @@ public sealed class StateIntegrityScenarios
             // Version 42 creates jobs_status first, then fails on this name, so the rollback must remove jobs_status.
             LoadDatabase.Execute(db, """
                 DROP INDEX IF EXISTS jobs_status; DROP INDEX IF EXISTS jobs_session; DROP INDEX IF EXISTS jobs_fenced;
+                DROP TABLE wake_blocked_notices; DELETE FROM schema_migrations WHERE version=43;
                 DELETE FROM schema_migrations WHERE version=42;
                 CREATE INDEX jobs_session ON jobs(team);
                 """);

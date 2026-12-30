@@ -35,11 +35,11 @@ public sealed class WakeBackoff
     public void Reset() { Delay = TimeSpan.Zero; Until = default; }
 }
 
-/// <summary>Polls committed terminal rows and unacknowledged interactive parks.</summary>
+/// <summary>Polls committed terminal rows, unacknowledged interactive parks and blocked follow-ups.</summary>
 public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<string> log,
     Func<DateTimeOffset>? clock = null, TimeSpan? coalesce = null, TimeSpan? renotify = null,
     Func<WakeRegistration, bool>? claudeGone = null,
-    Func<string, string, string, bool>? pendingNativeInterrupt = null)
+    Func<string, string, string, bool>? pendingNativeInterrupt = null, TimeSpan? blocked = null)
 {
     sealed class State(long generation)
     {
@@ -55,6 +55,8 @@ public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<
     readonly Func<DateTimeOffset> now = clock ?? (() => DateTimeOffset.UtcNow);
     readonly TimeSpan coalesceWindow = coalesce ?? TimeSpan.FromSeconds(2);
     readonly TimeSpan renotifyWindow = renotify ?? TimeSpan.FromMinutes(5);
+    // A job can need reconciliation for a short time, for example until ATF attaches again after a restart.
+    readonly TimeSpan blockedWindow = blocked ?? TimeSpan.FromSeconds(15);
     readonly Func<WakeRegistration, bool> gone = claudeGone ?? (target => ClaudeTargetGone(target));
     readonly Dictionary<string, string> rejections = [];
     DateTimeOffset nextPrune;
@@ -104,13 +106,14 @@ public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<
                 log($"wake target pruned: target={key}");
             }
         }
-        var pending = store.Pending().Concat(store.PendingExternal()).Concat(store.PendingParks());
+        var pending = store.Pending().Concat(store.PendingExternal()).Concat(store.PendingParks()).Concat(store.PendingBlocked());
         var active = new HashSet<string>(StringComparer.Ordinal);
         var targets = new HashSet<string>(StringComparer.Ordinal);
         foreach (var snapshot in pending)
         {
             var target = snapshot.Target;
-            var stateKey = target.Key + (snapshot.ParkJobId is not null ? ":park:" + snapshot.ParkJobId : snapshot.External ? ":external" : ":jobs");
+            var stateKey = target.Key + (snapshot.BlockedJobId is not null ? ":blocked:" + snapshot.BlockedJobId
+                : snapshot.ParkJobId is not null ? ":park:" + snapshot.ParkJobId : snapshot.External ? ":external" : ":jobs");
             active.Add(stateKey);
             targets.Add(target.Key);
             if (!states.TryGetValue(stateKey, out var state) || state.Generation != target.Generation)
@@ -144,14 +147,14 @@ public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<
             // reminded at doubling intervals (renotify, 2x, 4x ... capped at an hour).
             var isNew = !held && snapshot.LatestSeq > snapshot.NotifiedSeq;
             var interval = TimeSpan.FromTicks(Math.Min(MaxRenotify.Ticks, renotifyWindow.Ticks << Math.Min(state.Renotifies, 8)));
-            var expired = snapshot.ParkJobId is null && !isNew && snapshot.LastSuccess is not null && current - snapshot.LastSuccess >= interval;
+            var expired = snapshot.ParkJobId is null && snapshot.BlockedJobId is null && !isNew && snapshot.LastSuccess is not null && current - snapshot.LastSuccess >= interval;
             if (!isNew && !expired)
             {
                 continue;
             }
 
             state.FirstNew ??= current;
-            if (current - state.FirstNew < coalesceWindow)
+            if (current - state.FirstNew < (snapshot.BlockedJobId is not null ? blockedWindow : coalesceWindow))
             {
                 continue;
             }
@@ -166,9 +169,16 @@ public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<
                 state.Backoff.Failed(now());
                 continue;
             }
-            // Notice-only: job IDs and result content stay in get_job. The external notice carries the inbox
+            // Checked last: the block can have ended, and another job can hold it now.
+            string? blocker = null;
+            if (snapshot.BlockedJobId is { } followUp && (blocker = store.BlockingJob(followUp)) is null) { continue; }
+            // Notice-only: result content stays in get_job, and only a blocked follow-up names job IDs. The external notice carries the inbox
             // revision because Claude Code silently drops a channel message repeating the previous body within 30s.
-            var notice = snapshot.ParkJobId is not null
+            var notice = snapshot.BlockedJobId is not null
+                ? $"[AgentTeamForge wake] Follow-up {snapshot.BlockedJobId} is accepted but blocked by job {blocker} ({JobReasons.ParentNeedsReconciliation}). "
+                    + $"Call mcp__agentteamforge__get_job with job_id={blocker}. To release the session, call mcp__agentteamforge__stop_job with job_id={blocker}; "
+                    + "this also cancels queued follow-ups that were sent to that job."
+                : snapshot.ParkJobId is not null
                 ? "[AgentTeamForge wake] An interactive agent is idle without a native completion. Call mcp__agentteamforge__list_jobs and mcp__agentteamforge__get_job."
                 : snapshot.External
                 ? $"[AgentTeamForge wake] {snapshot.Unread} external message(s) await reading (inbox revision {snapshot.LatestSeq}). Call mcp__agentteamforge__external_read or mcp__agentteamforge__read_messages."
@@ -197,7 +207,7 @@ public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<
                 if (!posted && (!rejections.TryGetValue(target.Key, out var last) || last != reason))
                 {
                     rejections[target.Key] = reason;
-                    log($"wake post rejected: kind={target.Kind} target={target.Key} source={(snapshot.ParkJobId is not null ? "park" : snapshot.External ? "external" : "jobs")} reason={reason}");
+                    log($"wake post rejected: kind={target.Kind} target={target.Key} source={(snapshot.BlockedJobId is not null ? "blocked" : snapshot.ParkJobId is not null ? "park" : snapshot.External ? "external" : "jobs")} reason={reason}");
                 }
                 state.Backoff.Failed(now());
             }

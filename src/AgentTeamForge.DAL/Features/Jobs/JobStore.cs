@@ -168,10 +168,16 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
             ("$id", jobId));
 
     /// <summary>The first session peer holding the fence, so a refusal can name the job to stop.</summary>
+    /// <summary>A fenced job that needs reconciliation comes first, then the oldest job (IDs are UUID v7).</summary>
+    internal const string FencingPeerSql = $"""
+        SELECT job_id,status,reason_code FROM jobs
+        WHERE session_fenced=1 AND job_id IN ({SessionPeers})
+        ORDER BY status='needs_reconciliation' DESC, job_id LIMIT 1
+        """;
+
     public (string JobId, string Status, string? ReasonCode)? FencingPeer(string jobId) => Read(connection =>
     {
-        using var command = Command(connection, null,
-            $"SELECT job_id,status,reason_code FROM jobs WHERE session_fenced=1 AND job_id IN ({SessionPeers}) ORDER BY job_id LIMIT 1", ("$id", jobId));
+        using var command = Command(connection, null, FencingPeerSql, ("$id", jobId));
         using var reader = command.ExecuteReader();
         return reader.Read() ? (reader.GetString(0), reader.GetString(1), NullableText(reader, 2)) : ((string, string, string?)?)null;
     });

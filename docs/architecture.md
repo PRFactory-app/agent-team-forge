@@ -245,6 +245,8 @@ control/result path. The user-facing rules are in
   routing gate, the coordinator checks for unread rows again and skips a post
   for an inbox that is empty at that check. Reads do not take the gate, so a
   late notice after a read is still possible.
+- A queued follow-up behind a job that needs reconciliation gets one notice of
+  its own after 15 seconds; `wake_blocked_notices` records it.
 
 ## External members
 

@@ -153,7 +153,7 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
                             || OrphanedBackendProcess.HasMarkedProcess([.. runs.Select(r => r.Correlation)],
                                 [.. runs.Where(r => r.BackendPid.HasValue).Select(r => r.BackendPid!.Value)], readProcessEnvironment))))
                 {
-                    return JobErrors.ParentNotReadyResult(store, parent.JobId);
+                    return JobErrors.ParentNotReadyResult(store, parent.JobId, parentUnproven: true);
                 }
 
             }

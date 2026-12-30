@@ -253,6 +253,191 @@ public sealed class WakeTests
         Assert.Equal(expected, Assert.Single(poster.Attempts).Target.Key);
     }
 
+    /// <summary>A lead with a running job and queued follow-ups behind it; time moves only through <see cref="Tick"/>.</summary>
+    sealed class Blocked : IDisposable
+    {
+        public readonly JobFixture F = new();
+        public readonly WakeStore Wake;
+        public readonly LeadSessionStore Sessions;
+        public readonly string Lead;
+        public readonly RunRef Run;
+        public readonly List<string> FollowUps = [];
+        public DateTimeOffset Clock = DateTimeOffset.UtcNow;
+        public FakePoster Poster = new();
+        WakeCoordinator coordinator;
+
+        public Blocked(int followUps = 1, bool register = true)
+        {
+            Wake = new WakeStore(F.Database);
+            Sessions = new LeadSessionStore(F.Database);
+            Lead = Sessions.Start("/workspace/blocked", "blocked").SessionId;
+            if (register) { Register("codex:blocked"); }
+            var parent = F.Accept().Execute(new SubmitJobRequest("p", "work", null, false) { LeadSessionId = Lead }).Job!;
+            var claim = F.Store.BeginNextAttempt()!;
+            Run = new(parent.JobId, claim.RunId, claim.Generation, claim.Correlation);
+            F.Store.RecordSession(Run, "native");
+            var follow = new FollowUpJob(F.Store, JobFixture.Operator, F.Accept());
+            for (var i = 0; i < followUps; i++)
+            {
+                var result = follow.Execute(new FollowUpRequest(parent.JobId, "secret instruction", "f" + i) { Defer = true, LeadSessionId = Lead });
+                FollowUps.Add(result.Job!.JobId);
+            }
+            coordinator = Coordinator(Wake);
+        }
+
+        public void Register(string key)
+        {
+            var target = Wake.Register(key, "codex", key, "", "/tmp");
+            Sessions.BindWake(Lead, target.Key, target.Generation);
+        }
+
+        WakeCoordinator Coordinator(WakeStore store) => new(store, Poster, _ => { }, clock: () => Clock, coalesce: TimeSpan.Zero, claudeGone: _ => false);
+
+        public void Restart() => coordinator = Coordinator(new WakeStore(AgentTeamForge.DAL.Sqlite.JobDatabase.Open(F.DatabasePath, TimeSpan.FromSeconds(2))));
+
+        public void Block() => Assert.True(F.Store.EndUnsuccessfully(Run, JobStatus.NeedsReconciliation, "interactive_completion_unobserved"));
+
+        public void SetParent(string status, int fenced)
+        {
+            using var db = LoadDatabase.Open(F.DatabasePath);
+            LoadDatabase.Execute(db, "UPDATE jobs SET status=$s,session_fenced=$f WHERE job_id=$id", ("$s", status), ("$f", fenced), ("$id", Run.JobId));
+        }
+
+        public async Task Tick(int seconds = 0)
+        {
+            Clock += TimeSpan.FromSeconds(seconds);
+            await coordinator.TickAsync(TestContext.Current.CancellationToken);
+        }
+
+        public string[] Notices => Poster.Attempts.Select(a => a.Notice).Where(n => n.Contains("is accepted but blocked", StringComparison.Ordinal)).ToArray();
+
+        public void Dispose() => F.Dispose();
+    }
+
+    [Fact]
+    public async Task Blocked_follow_up_notifies_the_lead_after_fifteen_seconds()
+    {
+        using var b = new Blocked();
+        b.Block();
+        await b.Tick();
+        await b.Tick(14);
+        Assert.Empty(b.Notices);
+
+        await b.Tick(2);
+
+        var blocker = b.Run.JobId;
+        Assert.Equal($"[AgentTeamForge wake] Follow-up {b.FollowUps[0]} is accepted but blocked by job {blocker} (parent_needs_reconciliation). "
+            + $"Call mcp__agentteamforge__get_job with job_id={blocker}. To release the session, call mcp__agentteamforge__stop_job with job_id={blocker}; "
+            + "this also cancels queued follow-ups that were sent to that job.", Assert.Single(b.Notices));
+    }
+
+    [Fact]
+    public async Task Short_or_interrupted_block_sends_no_notice()
+    {
+        using var b = new Blocked();
+        b.Block();
+        await b.Tick();
+        b.SetParent(JobStatus.Running, 0);
+        await b.Tick(10);
+        b.SetParent(JobStatus.NeedsReconciliation, 1);
+        await b.Tick(10);
+        await b.Tick(14);
+        Assert.Empty(b.Notices);
+
+        await b.Tick(2);
+        Assert.Single(b.Notices);
+    }
+
+    [Fact]
+    public async Task Blocked_notice_is_not_repeated_after_restart_or_new_registration()
+    {
+        using var b = new Blocked();
+        b.Block();
+        await b.Tick();
+        await b.Tick(16);
+        Assert.Single(b.Notices);
+
+        b.Register("codex:second");
+        b.Restart();
+        await b.Tick();
+        await b.Tick(600);
+        b.SetParent(JobStatus.Running, 0);
+        await b.Tick(1);
+        b.SetParent(JobStatus.NeedsReconciliation, 1);
+        await b.Tick();
+        await b.Tick(16);
+
+        Assert.Single(b.Notices);
+    }
+
+    [Fact]
+    public async Task Each_blocked_follow_up_is_announced_once()
+    {
+        using var b = new Blocked(followUps: 2);
+        b.Block();
+        await b.Tick();
+        await b.Tick(16);
+        await b.Tick(600);
+
+        Assert.Equal(2, b.Notices.Length);
+        Assert.All(b.FollowUps, id => Assert.Single(b.Notices, n => n.Contains("Follow-up " + id, StringComparison.Ordinal)));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Blocked_notice_waits_until_the_lead_can_receive_it(bool failedPost)
+    {
+        using var b = new Blocked(register: failedPost);
+        var reachable = !failedPost;
+        b.Poster = new FakePoster((_, _) => reachable);
+        b.Restart();
+        b.Block();
+        await b.Tick();
+        await b.Tick(60);
+        Assert.Equal(JobReasons.ParentNeedsReconciliation, b.F.Get().Execute(b.FollowUps[0]).Job!.ReasonCode);
+        var failed = b.Notices.Length;
+
+        reachable = true;
+        if (!failedPost) { b.Register("codex:late"); }
+        await b.Tick(3);
+        await b.Tick(16);
+        await b.Tick(600);
+
+        Assert.Equal(failed + 1, b.Notices.Length);
+    }
+
+    [Fact]
+    public async Task Released_follow_up_starts_and_gets_no_notice()
+    {
+        using var b = new Blocked();
+        b.Block();
+        await b.Tick();
+        Assert.True(b.F.Store.SettleInterrupted(b.Run.JobId));
+
+        await b.Tick(16);
+
+        Assert.Empty(b.Notices);
+        Assert.Equal(b.FollowUps[0], b.F.Store.BeginNextAttempt(hasMarkedProcess: (_, _) => false)!.Job.JobId);
+    }
+
+    [Fact]
+    public async Task Block_that_ends_during_the_scan_sends_no_notice()
+    {
+        using var b = new Blocked(followUps: 2);
+        b.Poster = new FakePoster((_, notice) =>
+        {
+            if (notice.Contains("is accepted but blocked", StringComparison.Ordinal)) { b.SetParent(JobStatus.Running, 0); }
+            return true;
+        });
+        b.Restart();
+        b.Block();
+        await b.Tick();
+        await b.Tick(16);
+
+        Assert.Single(b.Notices);
+    }
+
     static string Finish(JobFixture fixture, WakeRegistration target, string key)
     {
         var accepted = fixture.Accept().Execute(new SubmitJobRequest(key, "secret result", null, false) { WakeKey = target.Key, WakeGeneration = target.Generation });
