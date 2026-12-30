@@ -35,6 +35,9 @@ public sealed class WtTabProofTests
             Assert.Contains(check.Processes, p => p.EndsWith($"(PID {process.Id})", StringComparison.Ordinal));
         }
 
+        Assert.Equal([agent.Id, child.Id], WindowsRunMarker.Find([launch.AgentName]).Intersect([agent.Id, child.Id])
+            .OrderBy(id => id == child.Id));
+
         wrapper.Kill();
 
         await agent.WaitForExitAsync(Ct).WaitAsync(TimeSpan.FromSeconds(5), Ct);

@@ -7,7 +7,7 @@ namespace AgentTeamForge.Business.Features.Agents.Backends;
 /// <summary>Unix (Linux and macOS) restart cleanup for backend processes started by an earlier daemon.</summary>
 public static class OrphanedBackendProcess
 {
-    const string Marker = "ATF_RUN_CORRELATION";
+    internal const string Marker = "ATF_RUN_CORRELATION";
     const int SigKill = 9;
 
     public static void Mark(ProcessStartInfo info, string correlation) => info.Environment[Marker] = correlation;

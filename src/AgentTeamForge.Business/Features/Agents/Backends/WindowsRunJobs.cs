@@ -11,6 +11,7 @@ internal sealed record RunCheck(RunProof Proof, IReadOnlyList<string> Processes)
 /// <summary>
 /// One Windows Job Object per run. It holds the agent and every descendant, also one that lost its parent. It has no limit, so
 /// the processes do not end when the daemon stops. The daemon keeps the handle in memory, so a run of an earlier daemon has no proof.
+/// A program that Windows starts outside the Job Object is found by the run marker (<see cref="WindowsRunMarker"/>).
 /// </summary>
 internal static partial class WindowsRunJobs
 {
@@ -19,6 +20,9 @@ internal static partial class WindowsRunJobs
     static readonly TimeSpan EndWait = TimeSpan.FromSeconds(5);
     static readonly Lock Gate = new();
     static readonly Dictionary<string, nint> Jobs = new(StringComparer.Ordinal);
+
+    // The value of the run marker in the environment of the processes of each run.
+    static readonly Dictionary<string, string> Markers = new(StringComparer.Ordinal);
 
     // Test seams. They follow the caller's execution context, so parallel tests do not see each other.
     internal static readonly AsyncLocal<Func<nint>?> CreateSeam = new();
@@ -42,7 +46,7 @@ internal static partial class WindowsRunJobs
             {
                 if (AssignProcessToJobObject(job, process.SafeHandle.DangerousGetHandle()))
                 {
-                    lock (Gate) { Jobs[correlation] = job; }
+                    lock (Gate) { (Jobs[correlation], Markers[correlation]) = (job, correlation); }
                     job = 0;
                 }
                 process.SafeHandle.Resume();
@@ -69,7 +73,7 @@ internal static partial class WindowsRunJobs
     }
 
     /// <summary>Takes the named Job Object that a tab wrapper made, only when the verified wrapper is in it.</summary>
-    public static void Adopt(string correlation, string name, int wrapperPid)
+    public static void Adopt(string correlation, string name, int wrapperPid, string marker)
     {
         const int fileNotFound = 2;
         var job = OpenJobObject(AllAccess, false, name);
@@ -83,7 +87,11 @@ internal static partial class WindowsRunJobs
             CloseHandle(job);
             return;
         }
-        Replace(correlation, job);
+        lock (Gate)
+        {
+            Replace(correlation, job);
+            Markers[correlation] = marker;
+        }
     }
 
     public static bool Has(string correlation)
@@ -98,12 +106,17 @@ internal static partial class WindowsRunJobs
         var (any, none, live, unreadable) = (false, false, false, false);
         lock (Gate)
         {
+            List<(string Correlation, nint Job, List<int> Pids)> open = [];
             foreach (var correlation in correlations)
             {
                 any = true;
                 if (!Jobs.TryGetValue(correlation, out var job)) { none = true; continue; }
                 if (job == Ended) { continue; }
                 if (job == Unreadable || Pids(job) is not { } pids) { unreadable = true; continue; }
+                open.Add((correlation, job, pids));
+            }
+            foreach (var (correlation, job, pids) in Outside(open))
+            {
                 if (pids.Count == 0) { Release(correlation, job); continue; }
                 live = true;
                 processes.AddRange(pids.Select(Describe));
@@ -113,19 +126,36 @@ internal static partial class WindowsRunJobs
         return new(proof, processes);
     }
 
+    /// <summary>Adds to each run the marked processes that its Job Object does not hold.</summary>
+    static List<(string Correlation, nint Job, List<int> Pids)> Outside(List<(string Correlation, nint Job, List<int> Pids)> runs)
+    {
+        foreach (var (correlation, _, pids) in runs)
+        {
+            if (Markers.TryGetValue(correlation, out var marker)) { pids.AddRange(WindowsRunMarker.Find([marker]).Except(pids).ToList()); }
+        }
+        return runs;
+    }
+
     /// <summary>Ends every process in the Job Objects of these runs and waits for the lists to become empty.</summary>
     public static RunCheck End(IReadOnlyCollection<string> correlations)
     {
+        List<string> markers = [];
         lock (Gate)
         {
             foreach (var correlation in correlations)
             {
-                if (Jobs.TryGetValue(correlation, out var job) && job is not (Ended or Unreadable)) { TerminateJobObject(job, 1); }
+                // The marked processes of a run are ended only when its Job Object can be ended.
+                if (Jobs.TryGetValue(correlation, out var job) && job is not (Ended or Unreadable) && TerminateJobObject(job, 1)
+                    && Markers.TryGetValue(correlation, out var marker))
+                {
+                    markers.Add(marker);
+                }
             }
         }
         var deadline = Stopwatch.GetTimestamp() + (long)(Stopwatch.Frequency * EndWait.TotalSeconds);
         while (true)
         {
+            WindowsRunMarker.End(markers);
             var check = Check(correlations);
             if (check.Proof != RunProof.Live || Stopwatch.GetTimestamp() >= deadline) { return check; }
             Thread.Sleep(50);
@@ -137,9 +167,15 @@ internal static partial class WindowsRunJobs
     {
         lock (Gate)
         {
-            foreach (var (correlation, job) in Jobs.Where(j => j.Value is not (Ended or Unreadable)).ToList())
+            // Only a run with an empty Job Object needs the scan of the processes.
+            List<(string Correlation, nint Job, List<int> Pids)> empty = [];
+            foreach (var (correlation, job) in Jobs.Where(j => j.Value is not (Ended or Unreadable)))
             {
-                if (Pids(job) is { Count: 0 }) { Release(correlation, job); }
+                if (Pids(job) is { Count: 0 } pids) { empty.Add((correlation, job, pids)); }
+            }
+            foreach (var (correlation, job, pids) in Outside(empty))
+            {
+                if (pids.Count == 0) { Release(correlation, job); }
             }
         }
     }
@@ -149,7 +185,8 @@ internal static partial class WindowsRunJobs
     {
         lock (Gate)
         {
-            if (Jobs.Remove(correlation, out var job) && job is not (Ended or Unreadable)) { CloseHandle(job); }
+            Close(correlation);
+            Markers.Remove(correlation);
         }
     }
 
@@ -157,9 +194,14 @@ internal static partial class WindowsRunJobs
     {
         lock (Gate)
         {
-            Forget(correlation);
+            Close(correlation);
             Jobs[correlation] = job;
         }
+    }
+
+    static void Close(string correlation)
+    {
+        if (Jobs.Remove(correlation, out var job) && job is not (Ended or Unreadable)) { CloseHandle(job); }
     }
 
     static void Release(string correlation, nint job)
