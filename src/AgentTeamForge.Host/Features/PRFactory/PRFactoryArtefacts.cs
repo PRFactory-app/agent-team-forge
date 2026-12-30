@@ -270,6 +270,37 @@ internal static partial class PRFactoryArtefacts
         _ => null
     };
 
+    /// <summary>The step delivers a document; otherwise the final message of the lead is its result.</summary>
+    internal static bool RequiresDocument(PRFactoryWorkItem item) =>
+        RequiredKinds(item).Length > 0 || !string.IsNullOrWhiteSpace(item.ExpectedOutput) || IsEpicMockup(item);
+
+    /// <summary>Puts the block in the required Markdown document that was written last; any other document stays unchanged.</summary>
+    internal static List<PRFactoryArtefactFile> WithNotice(PRFactoryWorkItem item, List<PRFactoryArtefactFile> files, string? cwd, string notice)
+    {
+        var required = RequiredKinds(item);
+        int Rank(PRFactoryArtefactFile file) =>
+            Array.FindIndex(required, k => k.Equals(file.Kind, StringComparison.OrdinalIgnoreCase)) is var at and >= 0 ? at : required.Length;
+        // A file that ATF made from the final message is not on disk with this content; it counts as written last.
+        DateTime Written(PRFactoryArtefactFile file)
+        {
+            if (cwd is null || string.IsNullOrWhiteSpace(item.TicketArtefactFolder)) { return DateTime.MaxValue; }
+            var path = Path.Combine(cwd, item.TicketArtefactFolder, file.FileName);
+            return File.Exists(path) && File.ReadAllText(path) == file.Content ? File.GetLastWriteTimeUtc(path) : DateTime.MaxValue;
+        }
+        var chosen = files.Where(f => Rank(f) < required.Length || string.Equals(f.FileName, item.ExpectedOutput, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(Written).ThenBy(Rank).ThenBy(f => f.FileName, StringComparer.Ordinal).FirstOrDefault();
+        if (chosen is not null && !IsMarkdown(chosen.FileName))
+        {
+            var stem = Path.GetFileNameWithoutExtension(chosen.FileName);
+            chosen = files.FirstOrDefault(f => IsMarkdown(f.FileName)
+                && Path.GetFileNameWithoutExtension(f.FileName).Equals(stem, StringComparison.OrdinalIgnoreCase));
+        }
+        return chosen is null ? files
+            : [.. files.Select(f => f == chosen ? f with { Content = FailedMembersBlock.Insert(f.Content, notice) } : f)];
+
+        static bool IsMarkdown(string name) => Path.GetExtension(name).Equals(".md", StringComparison.OrdinalIgnoreCase);
+    }
+
     static string[] RequiredKinds(PRFactoryWorkItem item)
     {
         var (step, phase) = (ContextValue(item, "step"), ContextValue(item, "phase"));
