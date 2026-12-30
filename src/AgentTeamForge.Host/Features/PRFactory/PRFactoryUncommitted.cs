@@ -27,9 +27,9 @@ public sealed partial class PRFactoryWorkItems
             && getJob(job) is { Status: JobStatus.Cancelled, ReasonCode: "interrupted" });
 
     /// <summary>The writable Git checkouts of the lead, one for each repository, with their member checkouts.</summary>
-    IReadOnlyList<WorkspaceSnapshot> WritableRepositories(PRFactoryWorkItem item)
+    IReadOnlyList<WorkspaceSnapshot> WritableRepositories(PRFactoryWorkItem item, Guid? source = null)
     {
-        if (item.ReadOnly || workspaces?.Get(WorkspaceKey(item.Id)) is not { RepositoryPath: not null } primary) { return []; }
+        if (item.ReadOnly || workspaces?.Get(WorkspaceKey(source ?? item.Id)) is not { RepositoryPath: not null } primary) { return []; }
         if (repositorySets?.Get(primary.Key) is { } set)
         {
             return [.. set.Members.Where(e => !e.ReadOnly).Select(e => workspaces.Get(e.WorkspaceKey)!)];
@@ -49,11 +49,12 @@ public sealed partial class PRFactoryWorkItems
             string.Equals(item.TicketSource, "ProjectInit", StringComparison.OrdinalIgnoreCase), item.Type);
         if (!merging && !publishes) { return []; }
         var held = new List<string>();
+        var failed = FailedMemberNames(item.Id, item);
         foreach (var repository in repositories)
         {
             foreach (var (member, path) in repository.Members.Select(m => (m.Name, m.Path)).Prepend(("lead", repository.LeadPath)))
             {
-                if (held.Contains(member) || teams.IsManagedKilled(server, item.Id, member)) { continue; }
+                if (held.Contains(member) || failed.Contains(member) || teams.IsManagedKilled(server, item.Id, member)) { continue; }
                 string status;
                 // A checkout that Git cannot read is left to the merge or the publication, which report it.
                 try { status = await TeamWorkspace.Git(path, "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"); }
@@ -73,7 +74,7 @@ public sealed partial class PRFactoryWorkItems
     async Task<bool> StepWaitsAsync(PRFactoryWorkItem item) =>
         teams.ArtefactDelivery(server, item.Id) is null
         && teams.ManagedMembers(server, item.Id).GroupBy(m => m.Member)
-            .All(g => getJob(g.Last().JobId)?.Status == JobStatus.Completed)
+            .All(g => getJob(g.Last().JobId) is { } job && (job.Status == JobStatus.Completed || IsFailedMember(item.Id, g.Key, job)))
         && (await UncommittedMembersAsync(item)).Length > 0;
 
     async Task ReportWaitingAsync(PRFactoryWorkItem item, string[] members, CancellationToken ct)
@@ -105,11 +106,15 @@ public sealed partial class PRFactoryWorkItems
     async Task<bool> MergeLateCommitsAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item, WorkspaceSnapshot workspace,
         JobRecord lead, CancellationToken ct)
     {
-        if (!InterruptedStepIsOpen(item.Id) || teams.MemberJob(server, item.Id, "lead", FinalizeTurn) is null) { return false; }
+        if (teams.MemberJob(server, item.Id, "lead", FinalizeTurn) is null) { return false; }
+        var failed = FailedMemberNames(item.Id, item);
+        // A member without an integration row was skipped as failed and completed later: its commits need the merge turn too.
+        if (!InterruptedStepIsOpen(item.Id) && !WritableRepositories(item).Any(r => r.Members.Any(m =>
+            !failed.Contains(m.Name) && workspaces!.Integration(r.Key, m.Order) is null))) { return false; }
         var late = new List<(string Member, string Sha, string LeadPath)>();
         foreach (var repository in WritableRepositories(item))
         {
-            foreach (var member in repository.Members)
+            foreach (var member in repository.Members.Where(m => !failed.Contains(m.Name)))
             {
                 var head = JobWorktree.Head(member.Path);
                 if (head is null || head == workspaces!.Integration(repository.Key, member.Order)?.ChildHead) { continue; }
