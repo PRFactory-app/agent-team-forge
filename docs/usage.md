@@ -56,7 +56,9 @@ this branch") or call the MCP tools directly:
    independent jobs back to back.
 2. **Yield.** Save each `job_id` and end the turn. Do not run a watcher or poll
    while native wake is available.
-3. **On wake,** call `list_jobs` and `get_job(job_id=...)` for the result.
+3. **On wake,** if jobs need action, list them first with
+   `list_jobs(status="needs_reconciliation", unread=true)`. Then call
+   `list_jobs` and `get_job(job_id=...)` for the result.
    `get_job_output(job_id=...)` shows live output of a job still running.
 4. **Follow up** on a finished job with
    `follow_up(job_id=..., instruction=..., idempotency_key="task-1-b")`. It
@@ -77,6 +79,10 @@ this branch") or call the MCP tools directly:
    ends it as failed with the error reason. Both release the next queued turn.
    `send_message(job_id=..., text=..., idempotency_key=...)` uses this same
    managed follow-up path. `send_message(to=...)` remains inbox messaging.
+   When a job with the status `needs_reconciliation` blocks the message and ATF
+   cannot prove that the agent is idle, the call fails with `parent_not_ready`.
+   The answer then has `reason_code` `parent_needs_reconciliation`,
+   `fencing_job_id` (the blocking job) and `recovery` (the tool to call).
    If the answer has a `job.queue` object, the message waits:
    - `state` is `waiting`: `position` is the number of turns in front (1 means
      that it is the next turn to run). `job_in_front` is the job directly in
@@ -331,7 +337,17 @@ from.
 
 When a job finishes, its result is stored first; then the lead's host gets a
 short notice naming `list_jobs` and `get_job`. The notice carries no result.
+A job notice counts finished jobs and jobs that need action
+(`needs_reconciliation`) separately. A repeated job notice with nothing new says
+that it is a reminder.
 See [ADR 0005](adr/0005-native-wake.md).
+
+A follow-up that ATF already accepted can become blocked, when a job in front
+of it gets the status `needs_reconciliation`. After 15 seconds without a break,
+the lead that sent it gets one notice with the ID of the follow-up, the ID of
+the blocking job, the reason `parent_needs_reconciliation` and the tools
+`get_job` and `stop_job`. CAUTION: `stop_job` on the blocking job also cancels
+queued follow-ups that were sent to that job. Send them again if necessary.
 
 - **Claude Code:** its own MCP bridge posts the native notice; no hook is
   installed. Linux is live-tested. Windows named pipes and macOS Unix sockets
@@ -431,7 +447,11 @@ during the wait. At the end, the daemon stops.
 | `--timeout-seconds 600` | After 600 seconds, ATF hands the unfinished work back to PRFactory. |
 | `--timeout-seconds 0` | ATF hands the work over at once. |
 
-`SECONDS` is a whole number, 0 or more. The handover and the daemon stop take at most 5 minutes more.
+`SECONDS` is a whole number, 0 or more.
+
+After the daemon stop, ATF reads the stored work. This check has a limit of 2 minutes. With `--timeout-seconds`, the
+handover, the daemon stop and the check together take at most 5 minutes after the limit. The check can thus have less
+than 2 minutes. If the check does not end in its time, the exit code is 1.
 
 | Exit code | Meaning |
 |---|---|
@@ -527,7 +547,9 @@ Herdr can show `done` or `idle` for an agent that still waits on such a task, so
 check `waiting` in `get_job` or `list_jobs` before you stop an agent.
 
 `needs_reconciliation` is never replayed automatically. A follow-up waits
-until the session is verified idle or stopped. For a live idle Herdr agent (before automatic idle close),
+until the session is verified idle or stopped; the lead gets a notice about a
+blocked follow-up ([Native wake](#native-wake)), and `stop_job` can cancel that
+follow-up. For a live idle Herdr agent (before automatic idle close),
 ATF settles an acknowledged but unobserved (interrupted) turn as `failed` and resumes the next
 turn in the same session. For ordinary jobs, `stop_job` cancels the fenced job, terminates only a
 verified owned process, and releases the fence once no marked process remains.

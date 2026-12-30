@@ -104,8 +104,9 @@ public static class JobErrors
 
     public static string FromStorage(StorageException ex) => ex.Failure == StorageFailure.Busy ? StorageBusy : StorageUnavailable;
 
-    /// <summary>Names the job blocking a follow-up: the session's fencing peer if any, else the parent itself.</summary>
-    public static JobResult ParentNotReadyResult(JobStore store, string parentJobId)
+    /// <summary>Names the job blocking a follow-up: the session's fencing peer if any, else the parent itself.
+    /// <paramref name="parentUnproven"/>: the refusal is that the parent itself is not proven idle.</summary>
+    public static JobResult ParentNotReadyResult(JobStore store, string parentJobId, bool parentUnproven = false)
     {
         var peer = store.FencingPeer(parentJobId);
         var jobId = peer?.JobId ?? parentJobId;
@@ -123,7 +124,16 @@ public static class JobErrors
             recovery = new JobRecovery("stop_agent", new(jobId));
             detail = $"Session remains fenced after native job {jobId} ended; newer input may still be running. stop_agent({{\"job_id\":\"{jobId}\"}}) explicitly closes its session, then retry. The recorded result is preserved.";
         }
-        return JobResult.Fail(ParentNotReady, detail) with { FencingJobId = peer?.JobId, Recovery = recovery };
+        // Read the parent again: the idle checks can have settled it after the caller's read.
+        var blocker = peer is { Status: JobStatus.NeedsReconciliation } ? peer.Value.JobId
+            : peer is null && parentUnproven && store.GetJob(parentJobId)?.Status == JobStatus.NeedsReconciliation ? parentJobId
+            : null;
+        return JobResult.Fail(ParentNotReady, detail) with
+        {
+            FencingJobId = blocker ?? peer?.JobId,
+            Recovery = recovery,
+            ReasonCode = blocker is null ? null : JobReasons.ParentNeedsReconciliation,
+        };
     }
 
     public static string StorageDetail(StorageException ex) => ex.Failure == StorageFailure.Busy ? "Database busy; retry." : "Job database unavailable.";
@@ -217,6 +227,7 @@ public sealed record JobResult(JobView? Job, string? Outcome, string? Error)
 
     public string? Detail { get; init; }
     public string? FencingJobId { get; init; }
+    public string? ReasonCode { get; init; }
     public JobRecovery? Recovery { get; init; }
 
     public static JobResult Ok(JobView job, string outcome) => new(job, outcome, null);

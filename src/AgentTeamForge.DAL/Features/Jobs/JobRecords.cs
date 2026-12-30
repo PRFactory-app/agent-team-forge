@@ -15,6 +15,9 @@ public static class JobReasons
 {
     /// <summary>The model provider refused the turn; another backend is needed, a retry is not useful.</summary>
     public const string ProviderPolicyBlock = "provider_policy_block";
+
+    /// <summary>A queued follow-up waits behind a job that needs reconciliation.</summary>
+    public const string ParentNeedsReconciliation = "parent_needs_reconciliation";
 }
 
 public sealed record NewJob(

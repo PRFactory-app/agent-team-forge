@@ -15,7 +15,7 @@ internal sealed record DrainPorts(
     Func<IpcRequest, CancellationToken, Task<IpcResponse>> Send,
     Func<bool> DaemonRunning,
     Func<TimeSpan, int> Stop,
-    Func<CancellationToken, Task<DrainInspection>> Inspect,
+    Func<TimeSpan, CancellationToken, Task<DrainInspection>> Inspect,
     Func<TimeSpan, CancellationToken, Task> Delay,
     TimeProvider Clock);
 
@@ -27,10 +27,13 @@ internal static class DrainCommand
 {
     static readonly TimeSpan WaitPoll = TimeSpan.FromSeconds(2);
     static readonly TimeSpan HandoverPoll = TimeSpan.FromSeconds(1);
-    // 4:25 for the handover, 0:15 for the stop and 0:15 for the inspection stay below the documented 5 minutes.
+    // 4:25 for the handover and 0:15 for the stop take at most about 4:40; the inspection gets the rest of the 5 minutes.
     static readonly TimeSpan HandoverPollLimit = new(0, 4, 25);
     static readonly TimeSpan StopWait = TimeSpan.FromSeconds(15);
-    static readonly TimeSpan InspectLimit = TimeSpan.FromSeconds(15);
+    static readonly TimeSpan InspectLimit = TimeSpan.FromMinutes(2);
+    // The documented time that the command can use after the limit of the user.
+    static readonly TimeSpan Overrun = TimeSpan.FromMinutes(5);
+    static readonly TimeSpan ReadNotice = TimeSpan.FromSeconds(5);
     const string NoResult = "the daemon did not report a result";
     const string NoDaemon = "the daemon does not run, so ATF could not hand it over";
 
@@ -54,20 +57,20 @@ internal static class DrainCommand
     {
         var client = new IpcClient(state, new SpikeLimits(), TimeSpan.FromSeconds(10));
         return new(client.SendAsync, () => !SetupCommand.LockIsFree(state), wait => SetupCommand.Stop(options, wait),
-            ct => InspectAsync(state, ct), Task.Delay, TimeProvider.System);
+            (time, ct) => InspectAsync(state, Environment.ProcessPath!, time, ct), Task.Delay, TimeProvider.System);
     }
 
     // The command never opens the database: it starts a daemon that only reads the stored work.
-    static async Task<DrainInspection> InspectAsync(StateDirectory state, CancellationToken ct)
+    internal static async Task<DrainInspection> InspectAsync(StateDirectory state, string binary, TimeSpan time, CancellationToken ct)
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        limit.CancelAfter(InspectLimit);
+        limit.CancelAfter(time);
         try
         {
             // Held, so that no client start examines daemon.lock while the inspection holds it.
             using var gate = await SetupCommand.AcquireStartGateAsync(state).WaitAsync(limit.Token);
             if (gate is null) { return new(-1, Error: "another start holds start.lock"); }
-            var info = new ProcessStartInfo(Environment.ProcessPath!)
+            var info = new ProcessStartInfo(binary)
             {
                 UseShellExecute = false,
                 RedirectStandardOutput = true,
@@ -89,9 +92,13 @@ internal static class DrainCommand
                 if (!process.HasExited) { process.Kill(); }
             }
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new(-1, Error: "it did not end in 15 seconds"); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return new(-1, Error: DidNotEnd(time)); }
         catch (Exception ex) when (ex is IOException or JsonException or System.ComponentModel.Win32Exception) { return new(-1, Error: ex.Message); }
     }
+
+    internal static string DidNotEnd(TimeSpan time) => $"it did not end in {Seconds(time)} seconds";
+
+    static long Seconds(TimeSpan time) => (long)time.TotalSeconds;
 
     sealed class Session(StateDirectory state, DrainPorts ports, TimeSpan? limit, TextWriter stdout, TextWriter stderr)
     {
@@ -100,9 +107,11 @@ internal static class DrainCommand
         readonly Dictionary<(string Kind, string Id), string> printed = [];
         DrainState? last;
         string? lastError;
+        long started;
 
         public async Task<int> RunAsync(CancellationToken ct)
         {
+            started = ports.Clock.GetTimestamp();
             var running = ports.DaemonRunning();
             if (running)
             {
@@ -134,7 +143,6 @@ internal static class DrainCommand
         // Null when the daemon must now stop; else the exit code of the command.
         async Task<int?> WaitAsync(CancellationToken ct)
         {
-            var started = ports.Clock.GetTimestamp();
             while (true)
             {
                 if (IntakeOn) { return Restarted(); }
@@ -208,7 +216,7 @@ internal static class DrainCommand
 
         async Task<IReadOnlyList<DrainWork>?> InventoryAsync(CancellationToken ct)
         {
-            var inspection = await ports.Inspect(ct);
+            var inspection = await InspectInTimeAsync(ct);
             var error = inspection.Error;
             if (inspection.Exit == 75)
             {
@@ -220,6 +228,24 @@ internal static class DrainCommand
             else if (inspection is { Exit: 0, State: { } found }) { return found.Work; }
             stderr.WriteLine($"error: ATF could not read the stored work: {error ?? "exit code " + inspection.Exit}");
             return null;
+        }
+
+        async Task<DrainInspection> InspectInTimeAsync(CancellationToken ct)
+        {
+            var time = InspectLimit;
+            if (limit + Overrun - ports.Clock.GetElapsedTime(started) is { } rest && rest < time)
+            {
+                time = rest > TimeSpan.Zero ? rest : TimeSpan.Zero;
+            }
+            if (time == TimeSpan.Zero) { return new(-1, Error: DidNotEnd(time)); }
+            var check = ports.Inspect(time, ct);
+            using var notice = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            if (await Task.WhenAny(check, ports.Delay(ReadNotice, notice.Token)) != check)
+            {
+                stdout.WriteLine($"ATF reads the stored work. This can take up to {Seconds(time)} seconds.");
+            }
+            await notice.CancelAsync();
+            return await check;
         }
 
         void PrintWaiting(DrainState status)

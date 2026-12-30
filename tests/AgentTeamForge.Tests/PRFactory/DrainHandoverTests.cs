@@ -71,7 +71,7 @@ public sealed class DrainHandoverTests
                 },
                 () => running,
                 _ => { DaemonStops++; running = false; return 0; },
-                _ => Task.FromResult(new DrainInspection(0, new DrainState(DrainState.Waiting, null, true,
+                (_, _) => Task.FromResult(new DrainInspection(0, new DrainState(DrainState.Waiting, null, true,
                     [.. MachineDrain.Snapshot(new MachineWork(h.Database), h.Teams, h.HumanWaits, h.Store.GetJob, ChainServer.Url, null)
                         .Select(e => e.Work)]))),
                 (_, ct) => Task.Delay(20, ct), clock ?? TimeProvider.System), output, error, Ct);

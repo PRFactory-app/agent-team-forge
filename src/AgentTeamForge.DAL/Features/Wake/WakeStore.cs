@@ -1,12 +1,14 @@
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
+using Microsoft.Data.Sqlite;
 
 namespace AgentTeamForge.DAL.Features.Wake;
 
 public sealed record WakeRegistration(string Key, long Generation, string Kind, string Address, string Secret, string Home);
 public sealed record WakeRegistrationStatus(bool Registered, string? Key, long? Generation, string? Kind, string? Address, bool Usable = false);
 public sealed record WakeSnapshot(WakeRegistration Target, int Unread, long LatestSeq, long NotifiedSeq, DateTimeOffset? LastSuccess, bool Outstanding, bool External = false,
-    string? ParkJobId = null, string? ReaderId = null, bool ReadSincePost = false, int PolicyBlocked = 0);
+    string? ParkJobId = null, string? ReaderId = null, bool ReadSincePost = false, int PolicyBlocked = 0, int NeedsAction = 0,
+    string? BlockedJobId = null, string? BlockingJobId = null);
 
 /// <summary>Committed wake routing and unread state. A posted notice is only a doorbell, never a read receipt.</summary>
 public sealed class WakeStore(JobDatabase database)
@@ -197,7 +199,8 @@ public sealed class WakeStore(JobDatabase database)
                count(DISTINCT w.job_id), coalesce(max(e.seq),0), t.notified_seq, t.last_success,
                sum(CASE WHEN e.seq <= t.notified_seq THEN 1 ELSE 0 END),
                -- DISTINCT: the join with events can repeat a job.
-               count(DISTINCT CASE WHEN j.status='failed' AND j.reason_code=$policy THEN w.job_id END)
+               count(DISTINCT CASE WHEN j.status='failed' AND j.reason_code=$policy THEN w.job_id END),
+               count(DISTINCT CASE WHEN j.status='needs_reconciliation' THEN w.job_id END)
         FROM wake_targets t
         CROSS JOIN wake_jobs w ON w.target_key=t.target_key AND w.read_at IS NULL
         CROSS JOIN jobs j ON j.job_id=w.job_id AND j.status IN ('completed','failed','needs_reconciliation','cancelled')
@@ -226,7 +229,7 @@ public sealed class WakeStore(JobDatabase database)
             var target = new WakeRegistration(reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5));
             result.Add(new WakeSnapshot(target, reader.GetInt32(6), reader.GetInt64(7), reader.GetInt64(8),
                 reader.IsDBNull(9) ? null : DateTimeOffset.Parse(reader.GetString(9), System.Globalization.CultureInfo.InvariantCulture),
-                reader.GetInt64(10) > 0, PolicyBlocked: reader.GetInt32(11)));
+                reader.GetInt64(10) > 0, PolicyBlocked: reader.GetInt32(11), NeedsAction: reader.GetInt32(12)));
         }
         return result;
     }
@@ -282,11 +285,76 @@ public sealed class WakeStore(JobDatabase database)
         return result;
     }
 
+    // CROSS JOIN keeps jobs_status as the start. The EXISTS empties the query while no job needs reconciliation.
+    internal const string PendingBlockedSql = """
+        SELECT t.target_key,t.generation,t.kind,t.address,t.secret,t.home,j.job_id
+        FROM jobs j
+        CROSS JOIN lead_sessions s ON s.session_id=j.lead_session_id AND s.closed_at IS NULL
+        CROSS JOIN wake_targets t ON t.target_key=s.wake_key AND t.active=1
+        WHERE j.status='queued' AND j.parent_job_id IS NOT NULL
+          AND EXISTS (SELECT 1 FROM jobs b WHERE b.session_fenced=1 AND b.status='needs_reconciliation')
+          AND NOT EXISTS (SELECT 1 FROM wake_blocked_notices n WHERE n.job_id=j.job_id)
+        ORDER BY j.job_id
+        """;
+
+    /// <summary>Queued follow-ups that a job which needs reconciliation blocks and whose lead has no notice yet.</summary>
+    public IReadOnlyList<WakeSnapshot> PendingBlocked()
+    {
+        using var connection = database.OpenConnection();
+        var rows = new List<(WakeRegistration Target, string JobId)>();
+        using (var command = connection.CreateCommand())
+        {
+            command.CommandText = PendingBlockedSql;
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                rows.Add((new WakeRegistration(reader.GetString(0), reader.GetInt64(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5)),
+                    reader.GetString(6)));
+            }
+        }
+        var result = new List<WakeSnapshot>();
+        foreach (var (target, jobId) in rows)
+        {
+            if (BlockingJob(connection, jobId) is { } blocker)
+            {
+                result.Add(new WakeSnapshot(target, 1, 1, 0, null, false, BlockedJobId: jobId, BlockingJobId: blocker));
+            }
+        }
+        return result;
+    }
+
+    /// <summary>The job that needs reconciliation and blocks the queued follow-up now, if its lead has no notice yet.</summary>
+    public string? BlockingJob(string followUpJobId)
+    {
+        using var connection = database.OpenConnection();
+        return BlockingJob(connection, followUpJobId);
+    }
+
+    static string? BlockingJob(SqliteConnection connection, string followUpJobId)
+    {
+        // The parent is read each time: queue_first can change the parent of a queued job.
+        using var parent = connection.CreateCommand();
+        parent.CommandText = """
+            SELECT parent_job_id FROM jobs j WHERE job_id=$id AND status='queued'
+              AND NOT EXISTS (SELECT 1 FROM wake_blocked_notices n WHERE n.job_id=j.job_id)
+            """;
+        parent.Parameters.AddWithValue("$id", followUpJobId);
+        if (parent.ExecuteScalar() is not string parentJobId) { return null; }
+        using var peer = connection.CreateCommand();
+        peer.CommandText = JobStore.FencingPeerSql;
+        peer.Parameters.AddWithValue("$id", parentJobId);
+        using var reader = peer.ExecuteReader();
+        return reader.Read() && reader.GetString(1) == JobStatus.NeedsReconciliation ? reader.GetString(0) : null;
+    }
+
     public bool MarkNotified(WakeSnapshot snapshot, DateTimeOffset now)
     {
         using var connection = database.OpenConnection();
         using var command = connection.CreateCommand();
-        command.CommandText = snapshot.ParkJobId is not null ? """
+        command.CommandText = snapshot.BlockedJobId is not null ? """
+            INSERT OR IGNORE INTO wake_blocked_notices(job_id,notified_at)
+            SELECT $blocked,$now WHERE EXISTS (SELECT 1 FROM jobs WHERE job_id=$blocked);
+            """ : snapshot.ParkJobId is not null ? """
             INSERT OR IGNORE INTO wake_park_acks(reader_id,job_id,notified_at)
             SELECT $reader,$job,$now WHERE EXISTS (
                 SELECT 1 FROM jobs j JOIN lead_sessions s ON s.session_id=j.lead_session_id
@@ -305,6 +373,10 @@ public sealed class WakeStore(JobDatabase database)
         command.Parameters.AddWithValue("$now", now.ToString("O"));
         command.Parameters.AddWithValue("$key", snapshot.Target.Key);
         command.Parameters.AddWithValue("$generation", snapshot.Target.Generation);
+        if (snapshot.BlockedJobId is not null)
+        {
+            command.Parameters.AddWithValue("$blocked", snapshot.BlockedJobId);
+        }
         if (snapshot.ParkJobId is not null)
         {
             command.Parameters.AddWithValue("$job", snapshot.ParkJobId);

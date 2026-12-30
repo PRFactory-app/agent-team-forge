@@ -124,7 +124,7 @@ public sealed class WorkspacePruneScenarios
         var delivered = await site.Add();
         var local = await site.Add();
         var head = Commit(local.LeadPath, "local.txt", "local");
-        site.Sql("DROP INDEX jobs_status; DROP INDEX jobs_session; DROP INDEX jobs_fenced; DELETE FROM schema_migrations WHERE version=42; DROP TABLE prfactory_workspace_removals; DELETE FROM schema_migrations WHERE version=41;");
+        site.Sql("DROP TABLE wake_blocked_notices; DELETE FROM schema_migrations WHERE version=43; DROP INDEX jobs_status; DROP INDEX jobs_session; DROP INDEX jobs_fenced; DELETE FROM schema_migrations WHERE version=42; DROP TABLE prfactory_workspace_removals; DELETE FROM schema_migrations WHERE version=41;");
 
         await site.Rig.StartDaemonAsync();
         await Bounded.Until(() => site.Rig.DaemonLog.Any(l => l.Contains("prfactory workspaces: removed 1, kept 1", StringComparison.Ordinal)), "the first prune");

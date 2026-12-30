@@ -30,7 +30,7 @@ lead agent (Claude Code / Codex / Pi)
   One per state directory, guarded by `daemon.lock`. It runs outside the
   lead's process tree ([ADR 0003](adr/0003-daemon-owns-jobs-sqlite.md)).
   `atf daemon --inspect-work` is a one-shot mode for `atf drain`: it prints the stored work and exits. It runs no
-  recovery, serves no socket and starts no job.
+  recovery, serves no socket, starts no job and makes no backup.
 - **MCP bridge** (`atf mcp`): a thin stdio MCP server per lead session. It
   registers the lead session and its wake target, then forwards tool calls
   over IPC. It owns no jobs; killing it cannot stop work. It starts the daemon
@@ -245,6 +245,8 @@ control/result path. The user-facing rules are in
   routing gate, the coordinator checks for unread rows again and skips a post
   for an inbox that is empty at that check. Reads do not take the gate, so a
   late notice after a read is still possible.
+- A queued follow-up behind a job that needs reconciliation gets one notice of
+  its own after 15 seconds; `wake_blocked_notices` records it.
 
 ## External members
 

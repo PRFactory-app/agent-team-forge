@@ -7,6 +7,7 @@ using AgentTeamForge.Host.Features.PRFactory;
 using AgentTeamForge.Host.Hosting;
 using AgentTeamForge.Host.Transport;
 using AgentTeamForge.Tests.Support;
+using Microsoft.Data.Sqlite;
 
 namespace AgentTeamForge.Tests.Scenarios;
 
@@ -98,6 +99,88 @@ public sealed class DrainScenarios
 
         Assert.True(process.ExitCode == 0, await error);
         await output;
+    }
+
+    [Fact]
+    public async Task Script_runs_the_stop_command_after_a_check_that_is_slower_than_the_old_limit()
+    {
+        if (OperatingSystem.IsWindows()) { return; }
+        using var rig = new SpikeRig();
+        await rig.InitAsync();
+        using var holder = new SqliteConnection($"Data Source={StateDirectory.Open(rig.StateDir).Database};Pooling=False");
+        await holder.OpenAsync(Ct);
+        using var command = holder.CreateCommand();
+        command.CommandText = "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;";
+        await command.ExecuteNonQueryAsync(Ct);
+        var marker = Path.Combine(rig.StateDir, "stopped-the-computer");
+        using var processes = new OwnedProcesses();
+        var info = new ProcessStartInfo("/bin/sh", ["-c", "if \"$1\" drain --state-dir \"$2\"; then touch \"$3\"; fi", "sh",
+            SpikeRig.Binary, rig.StateDir, marker])
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+
+        var script = processes.Start(info);
+        var output = script.StandardOutput.ReadToEndAsync(Ct);
+        var error = script.StandardError.ReadToEndAsync(Ct);
+        // Longer than the old limit of 15 seconds, shorter than the busy timeout of 20 seconds.
+        await Task.Delay(TimeSpan.FromSeconds(17), Ct);
+        holder.Close();
+        await script.WaitForExitAsync(Ct).WaitAsync(Bounded.ScenarioDeadline, Ct);
+
+        Assert.True(File.Exists(marker), await error);
+        Assert.Contains("ATF reads the stored work.", await output, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Damaged_database_gives_exit_code_1_and_says_that_the_work_was_not_read()
+    {
+        using var rig = new SpikeRig();
+        await rig.InitAsync();
+        var database = StateDirectory.Open(rig.StateDir).Database;
+        using (var stream = new FileStream(database, FileMode.Open, FileAccess.Write))
+        {
+            var wrong = new byte[stream.Length - 4096];
+            Array.Fill(wrong, (byte)0xAB);
+            stream.Position = 4096; // The first page stays, so the file is still a SQLite database.
+            stream.Write(wrong);
+        }
+
+        var (exit, _, stderr) = await Drain(rig);
+
+        Assert.Equal(1, exit);
+        Assert.Contains("error: ATF could not read the stored work", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Start_during_a_check_that_holds_the_start_lock_fails_and_names_the_other_start()
+    {
+        using var rig = new SpikeRig();
+        await rig.InitAsync();
+        using var gate = DaemonLock.TryAcquire(Path.Combine(rig.StateDir, "start.lock"));
+        Assert.NotNull(gate);
+
+        var (exit, _, stderr) = await rig.RunToExitAsync(["start", "--state-dir", rig.StateDir]);
+
+        Assert.Equal(1, exit);
+        Assert.Contains("another daemon start did not finish", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Check_makes_no_backup_and_the_next_daemon_start_makes_it()
+    {
+        using var rig = new SpikeRig();
+        await rig.InitAsync();
+        var state = StateDirectory.Open(rig.StateDir);
+
+        var (exit, _, stderr) = await Drain(rig);
+
+        Assert.True(exit == 0, stderr);
+        Assert.Empty(StartupBackup.List(state));
+        await rig.StartDaemonAsync();
+        Assert.Single(StartupBackup.List(state));
     }
 
     [Fact]

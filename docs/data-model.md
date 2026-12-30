@@ -4,7 +4,7 @@ The daemon keeps structured state in one SQLite database, `jobs.db`, in the
 state directory. Only the daemon opens it. The schema is defined by the
 forward-only migrations in
 [`src/AgentTeamForge.DAL/Migrations/Schema.cs`](../src/AgentTeamForge.DAL/Migrations/Schema.cs)
-(current version **42**). This page describes the resulting tables; the code is
+(current version **43**). This page describes the resulting tables; the code is
 authoritative.
 
 ## Connection and migrations
@@ -130,6 +130,7 @@ An uncertain dispatch keeps the fence and is never automatically retried.
 | `lead_sessions` | One row per MCP lead session: `workspace` (folder; a `resume_session` of the same native session from another folder moves it), `binding_key` (host process binding used to reconnect automatically), `lead_token`, current `wake_key`, `closed_at` |
 | `wake_targets` | Native wake target per `target_key`: `kind` (`claude`, `codex`, `pi`), `address`, `secret`, `home`, increasing `generation`, notification progress (`notified_seq`, `external_notified_seq`, last success times) and `active` |
 | `wake_jobs` | Jobs routed to a wake target; `read_at` is set when the lead reads the result. Unread rows keep a job from being pruned |
+| `wake_blocked_notices` | (v43) One row per follow-up whose lead got the notice that it is blocked (`job_id`, `notified_at`); removed with the job |
 
 For Claude registrations, the kind-specific `home` field stores the owning
 host PID. The relay's transient notice offers are in memory; the existing
