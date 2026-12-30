@@ -130,7 +130,8 @@ public static class JobErrors
             : null;
         return JobResult.Fail(ParentNotReady, detail) with
         {
-            FencingJobId = blocker ?? peer?.JobId, Recovery = recovery,
+            FencingJobId = blocker ?? peer?.JobId,
+            Recovery = recovery,
             ReasonCode = blocker is null ? null : JobReasons.ParentNeedsReconciliation,
         };
     }
