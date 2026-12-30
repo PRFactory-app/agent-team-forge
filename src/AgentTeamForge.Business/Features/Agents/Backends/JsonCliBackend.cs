@@ -35,7 +35,7 @@ internal static class JsonCliBackend
         try
         {
             AgentTeamForge.Business.Features.Processes.NonInteractiveProcess.OwnProcessGroup(info);
-            return Process.Start(info) ?? throw new BackendNotStartedException($"{name} did not start");
+            return WindowsRunJobs.Start(info, request.Correlation) ?? throw new BackendNotStartedException($"{name} did not start");
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
         {

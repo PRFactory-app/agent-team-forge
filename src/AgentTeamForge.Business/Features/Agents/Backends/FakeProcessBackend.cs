@@ -47,7 +47,7 @@ public sealed class FakeProcessBackend(string executable, IReadOnlyList<string> 
         Process process;
         try
         {
-            process = Process.Start(info) ?? throw new BackendNotStartedException("process did not start");
+            process = WindowsRunJobs.Start(info, request.Correlation) ?? throw new BackendNotStartedException("process did not start");
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException)
         {

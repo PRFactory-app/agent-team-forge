@@ -1,3 +1,4 @@
+using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.Business.Features.Recovery;
 using AgentTeamForge.DAL.Features.Jobs;
@@ -211,6 +212,22 @@ public sealed class SessionFenceTests
         Assert.Equal(JobReasons.ParentNeedsReconciliation, refused.ReasonCode);
         Assert.Equal(parent.JobId, refused.FencingJobId);
         Assert.Equal("stop_job", refused.Recovery!.Tool);
+    }
+
+    [Fact]
+    public void Refusal_with_live_processes_keeps_the_reason_and_the_blocking_job()
+    {
+        using var f = new JobFixture();
+        var (parent, run) = Started(f);
+        f.Store.EndUnsuccessfully(run, JobStatus.NeedsReconciliation, "daemon_restart_uncertain");
+
+        var refused = AgentProcesses.StillRuns(JobErrors.ParentNotReadyResult(f.Store, parent.JobId, parentUnproven: true),
+            parent.JobId, new(RunProof.Live, ["node (PID 1234)"]));
+
+        Assert.Equal((JobErrors.ParentNotReady, JobReasons.ParentNeedsReconciliation, parent.JobId),
+            (refused.Error, refused.ReasonCode, refused.FencingJobId));
+        Assert.Contains("node (PID 1234)", refused.Detail, StringComparison.Ordinal);
+        Assert.Equal(new JobRecovery("stop_agent", new(parent.JobId)), refused.Recovery);
     }
 
     [Theory]

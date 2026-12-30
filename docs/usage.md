@@ -101,6 +101,13 @@ this branch") or call the MCP tools directly:
    close a retained agent, and `revive_agent` to resume a dead session
    with a new instruction and idempotency key.
 
+   On Windows a stop also ends every program that the agent started, also one
+   that left its process tree, such as a build server. When a program does not
+   end, or ATF cannot check, the stop returns `owned_agent_not_verified`, names
+   the processes, and `get_job` and the web console show them in
+   `stop_incomplete`; stop the agent again. A program that Windows starts for
+   the agent (a service or a scheduled task) is not covered.
+
 For a native follow-up child, `stop_job` and `interrupt_job` request a turn
 interrupt and keep the pane/session. The reply returns promptly; only the
 correlated Claude interrupt sentinel or Codex interrupted abort confirms
@@ -562,6 +569,11 @@ After daemon restart, ATF reattaches a Herdr turn only when its saved server,
 pane, terminal and shell identity still match. A run whose Herdr server or
 pane shell is proven gone fails with `daemon_restart_agent_gone`; one ATF
 cannot verify either way stays `needs_reconciliation` until stopped.
+
+On Windows a follow-up of a `failed` or `needs_reconciliation` job needs proof
+that the agent's processes ended. While one still runs, the refusal names it and
+`stop_agent` ends it. The daemon holds the proof in memory, so after a daemon
+restart there is none and the follow-up is refused; submit a new job.
 
 ## State, logs and pruning
 

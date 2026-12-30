@@ -28,6 +28,10 @@ public static class OrphanedBackendProcess
         {
             return HasMarkedDarwinProcess(correlations, knownPids ?? []);
         }
+        if (OperatingSystem.IsWindows())
+        {
+            return correlations.Count == 0 || WindowsRunJobs.Check(correlations).Proof != RunProof.Ended;
+        }
         if (!OperatingSystem.IsLinux() || correlations.Count == 0)
         {
             return true; // No proof that an uncertain run is idle on this platform.

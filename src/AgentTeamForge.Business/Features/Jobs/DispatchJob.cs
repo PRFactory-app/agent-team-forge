@@ -144,7 +144,7 @@ public sealed class DispatchJob : IDisposable
 
     /// <summary>Quiescence proof: no attempt of this job is still unwinding and none is quarantined.</summary>
     public bool ExecutionStopped(string jobId) =>
-        !_running.ContainsKey(jobId) && !_reconciledWindows.ContainsKey(jobId)
+        !_running.ContainsKey(jobId) && !(_reconciledWindows.TryGetValue(jobId, out var retained) && retained.OwnedChildAlive)
         && store.GetJob(jobId)?.Status is { } status && status is not (JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation);
 
     internal static TimeSpan TurnRuntime(bool interactive, SpikeLimits limits, TimeSpan? interactiveLimit = null) =>
@@ -227,7 +227,16 @@ public sealed class DispatchJob : IDisposable
             try { active.Stop.Cancel(); }
             catch (ObjectDisposedException) { } // The attempt just finished.
         }
+        else if (StoppedByPerson(jobId) && AgentProcesses.HasEntry(store, jobId))
+        {
+            // The attempt is over, but a program that its agent started can still run.
+            var check = AgentProcesses.End(store, jobId);
+            if (check.NotEnded()) { store.MarkStopIncomplete(jobId, AgentProcesses.StopSentence(check)); }
+        }
     }
+
+    bool StoppedByPerson(string jobId) => OperatingSystem.IsWindows()
+        && store.GetJob(jobId) is { Status: JobStatus.Cancelled, ReasonCode: "stopped" };
 
     // macOS terminal tabs run the Windows tab backend with another tab host, wrapped rather than subclassed.
     static WtInteractiveBackend? TabBackend(IJobBackend? backend) => backend switch
@@ -263,7 +272,28 @@ public sealed class DispatchJob : IDisposable
                 return herdr.StopOwnedJobs(peers);
             }
         }
-        if (TabBackend(backend) is { } wt) { return wt.StopOwnedJob(job.JobId); }
+        var wt = TabBackend(backend);
+        if (OperatingSystem.IsWindows())
+        {
+            var tabStopped = false;
+            Exception? error = null;
+            try { tabStopped = wt?.StopOwnedJob(job.JobId) ?? false; }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { error = ex; }
+            var check = AgentProcesses.End(store, job.JobId);
+            if (error is not null || check.NotEnded())
+            {
+                var sentence = AgentProcesses.StopSentence(check, error);
+                store.MarkStopIncomplete(job.JobId, sentence);
+                throw new InvalidOperationException(sentence);
+            }
+            if (check.Proof == RunProof.Ended)
+            {
+                store.RecordStopVerified(job.JobId);
+                return true;
+            }
+            if (wt is not null) { return tabStopped; }
+        }
+        else if (wt is not null) { return wt.StopOwnedJob(job.JobId); }
         // While the attempt is still unwinding, its held Process is the only
         // trustworthy Windows ownership proof. Never reconstruct a handle from a PID.
         if (_running.TryGetValue(job.JobId, out var active) && active.BackendRun is { OwnedChildAlive: true }
@@ -672,6 +702,7 @@ public sealed class DispatchJob : IDisposable
                 SnapshotRunningProcesses();
                 try
                 {
+                    if (OperatingSystem.IsWindows()) { WindowsRunJobs.CloseEnded(); }
                     SweepExpiredQueued();
                     ReconcileNativeCodex();
                     ReconcileNativeClaude();
@@ -1729,10 +1760,37 @@ public sealed class DispatchJob : IDisposable
             }
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
 
+    /// <summary>
+    /// A stop by a person on Windows: ends what the backend owns, then every process in the Job Object of the run. Only an
+    /// end that is not disproven releases the session.
+    /// </summary>
+    bool StopProven(IBackendRun backendRun, JobRecord job)
+    {
+        Exception? error = null;
+        try { backendRun.TerminateOwnedChild(); }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            error = ex;
+            log($"owned child termination failed: {ex.GetType().Name}: {ex.Message}");
+        }
+        var check = AgentProcesses.End(store, job.JobId);
+        // A headless run without a Job Object keeps the result it had before the proof existed.
+        if (check.NotEnded() || error is not null
+            && (Interactive(backends.Resolve(job.Backend)) || AgentProcesses.HasEntry(store, job.JobId)))
+        {
+            store.MarkStopIncomplete(job.JobId, AgentProcesses.StopSentence(check, error));
+            return false;
+        }
+        if (error is not null) { return false; }
+        store.ReconcileStoppedJob(job.JobId);
+        return true;
+    }
+
     bool TryTerminate(IBackendRun? backendRun, string jobId)
     {
         try
         {
+            if (backendRun is not null && StoppedByPerson(jobId)) { return StopProven(backendRun, store.GetJob(jobId)!); }
             backendRun?.TerminateOwnedChild();
             if (backendRun is not null && store.GetJob(jobId)?.Status == JobStatus.Cancelled)
             {
@@ -1815,6 +1873,7 @@ public sealed class DispatchJob : IDisposable
     sealed class ActiveRun(CancellationTokenSource stop, string correlation)
     {
         int _terminated;
+        readonly Lock _gate = new();
 
         public CancellationTokenSource Stop { get; } = stop;
 
@@ -1827,9 +1886,14 @@ public sealed class DispatchJob : IDisposable
         public bool TerminateOnce(Action<IBackendRun?> terminate)
         {
             var backendRun = Volatile.Read(ref BackendRun);
-            if (backendRun is null || Interlocked.Exchange(ref _terminated, 1) != 0) { return false; }
-            terminate(backendRun);
-            return true;
+            if (backendRun is null) { return false; }
+            // A second caller waits, so it never reports a stop before the first one has ended the processes.
+            lock (_gate)
+            {
+                if (Interlocked.Exchange(ref _terminated, 1) != 0) { return false; }
+                terminate(backendRun);
+                return true;
+            }
         }
     }
 

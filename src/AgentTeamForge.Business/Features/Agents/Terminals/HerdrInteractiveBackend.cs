@@ -972,6 +972,8 @@ internal sealed record InteractiveLaunch(InteractiveAgentKind Kind, string Agent
     /// <summary>Set for a replacement tab only: its end of the startup limit, on the clock of the control.</summary>
     public DateTimeOffset? ReadyBy { get; init; }
     public string? JobId { get; init; }
+    /// <summary>The run that a Windows Terminal tab is started for; names its Job Object.</summary>
+    public string? RunCorrelation { get; init; }
     public string? Model { get; init; }
     public string? Effort { get; init; }
     public string? HerdrPlacement { get; init; }
