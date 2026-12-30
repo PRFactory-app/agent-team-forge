@@ -1,6 +1,6 @@
 # PRFACTORY-115 - Evidence
 
-RYZEN9, Windows 11, SDK 11.0.100, 2026-12-30.
+A Windows 11 computer, SDK 11.0.100, 2026-12-30.
 
 ## Cause
 
@@ -65,4 +65,4 @@ On Windows, a job with status `failed` or `needs_reconciliation` cannot get a fo
 ## Open until later
 
 - AC-3, native part, and the size after the change: check with the `atf.exe` of the next release.
-- AC-7: no test ran on Linux or macOS.
+- No test ran on macOS. On Linux the same six classes passed: 439 passed, 0 failed, 2 skipped (AC-7).
