@@ -957,7 +957,7 @@ public sealed class DispatchJob : IDisposable
         var nativeCarrier = claim.Job.Backend == BackendCatalog.Codex && claim.Job.SessionId is not null
             && JobOptions.Read(claim.Job.Options, "native_codex") == "1";
         var enteredNative = false;
-        var waitsOnBackground = false;
+        var waitsOnMonitor = false;
         try
         {
             // Routed by correlation: a reverted native attempt resumes through a new run.
@@ -1198,7 +1198,7 @@ public sealed class DispatchJob : IDisposable
                             break;
                         case BackendEvidence.BackgroundWait wait:
                             // Informational only, like a prompt wait: the turn stays running until the task reports back.
-                            waitsOnBackground = wait.Waiting;
+                            waitsOnMonitor = wait.OnMonitor;
                             TryRecordWaiting(run, JobWaiting.BackgroundTaskReason, wait.Waiting);
                             break;
                         case BackendEvidence.NotStarted rejected:
@@ -1249,7 +1249,7 @@ public sealed class DispatchJob : IDisposable
             // Once-only, so a concurrent interrupt keeps its live interactive tab.
             var closed = false;
             active.TerminateOnce(backend => closed = TryTerminate(backend, run.JobId));
-            if (waitsOnBackground && closed)
+            if (waitsOnMonitor && closed)
             {
                 // The transcript shows that the agent ended its turn and its tab is closed, so nothing is uncertain.
                 End(run, JobStatus.Failed, "backend_timeout",

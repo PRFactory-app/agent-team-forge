@@ -44,6 +44,7 @@ internal sealed partial class InteractiveTranscriptReader
         readonly HashSet<string> backgroundTools = [];
         readonly HashSet<string> backgroundTasks = [];
         readonly HashSet<string> knownTasks = [];
+        readonly HashSet<string> monitors = []; // The known tasks that are Monitors.
         bool endedOnBackground;
         bool _stopped; // Nothing after this point of the log belongs to the turn.
         InteractiveTranscript? _snapshot;
@@ -117,6 +118,7 @@ internal sealed partial class InteractiveTranscriptReader
                 DroppedMessages = _dropped,
                 WaitingOnBackground = pending && endedOnBackground,
                 BackgroundTasks = [.. backgroundTasks],
+                WaitingOnMonitor = pending && endedOnBackground && monitors.Overlaps(backgroundTasks),
                 LastActivityAt = lastActivity,
                 Interrupted = interrupted || unqualifiedAbort,
                 InterruptedAt = interruptedAt,
@@ -167,7 +169,7 @@ internal sealed partial class InteractiveTranscriptReader
             {
                 // A task that joins a running turn also waits for that turn's background tasks.
                 if (userText is not null && !userText.TrimStart().StartsWith("<task-notification>", StringComparison.Ordinal)) { ForgetBackgroundTasks(); }
-                TrackBackgroundTasks(root, backgroundTools, backgroundTasks, knownTasks);
+                TrackBackgroundTasks(root, backgroundTools, backgroundTasks, knownTasks, monitors);
                 if ((userText ?? QueuedCommand(root)) is { } notification) { TaskNotification(notification, backgroundTasks, knownTasks, out _); }
             }
             // Bind only on a native user record; echoes and metadata never bind.
@@ -198,6 +200,7 @@ internal sealed partial class InteractiveTranscriptReader
             backgroundTools.Clear();
             backgroundTasks.Clear();
             knownTasks.Clear();
+            monitors.Clear();
         }
 
         /// <summary>A record after the task. False at the boundary of the next turn.</summary>
@@ -281,7 +284,7 @@ internal sealed partial class InteractiveTranscriptReader
                     try { rateLimitReset = DateTimeOffset.FromUnixTimeSeconds(epoch); }
                     catch (ArgumentOutOfRangeException) { }
                 }
-                TrackBackgroundTasks(root, backgroundTools, backgroundTasks, knownTasks);
+                TrackBackgroundTasks(root, backgroundTools, backgroundTasks, knownTasks, monitors);
                 if (Str(root, "type") == "assistant")
                 {
                     var turnEnded = CompletedTurn(root, kind);
