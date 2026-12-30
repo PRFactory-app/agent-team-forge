@@ -51,6 +51,67 @@ public sealed class WtInteractiveBackendTests
     }
 
     [Fact]
+    public async Task Monitor_step_waits_and_completes_with_the_answer_after_its_events()
+    {
+        using var f = new JobFixture();
+        using var log = new ClaudeSessionLog();
+        var job = f.Submit("wt-monitor");
+        var tabs = new FakeTabs();
+        var backend = new WtInteractiveBackend(tabs, log.Reader, InteractiveAgentKind.Claude, Path.GetTempPath());
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        var run = dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+        await Bounded.Until(() => tabs.Prompt.Length > 0, "prompt sent");
+        log.Append(ClaudeSessionLog.User(tabs.Prompt), ClaudeMonitorLog.Start(), ClaudeSessionLog.Assistant("waiting"));
+        await Bounded.Until(() => f.Store.GetJob(job.JobId)!.ReasonCode == JobWaiting.BackgroundTaskReason, "background wait");
+        Assert.Equal(JobStatus.Running, f.Store.GetJob(job.JobId)!.Status);
+        log.Append(ClaudeMonitorLog.Notification(ClaudeMonitorLog.Event()), ClaudeMonitorLog.Ending("completed"),
+            ClaudeSessionLog.Assistant("final answer"));
+        await run.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+
+        var record = f.Store.GetJob(job.JobId)!;
+        Assert.Equal(JobStatus.Completed, record.Status);
+        Assert.Equal("final answer", record.ResultText);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Monitor_that_never_closes_ends_at_the_time_limit(bool jobTimeout)
+    {
+        using var f = new JobFixture();
+        using var log = new ClaudeSessionLog();
+        var job = f.Accept().Execute(new SubmitJobRequest("wt-monitor-limit", "work", null, false)
+        { TimeoutSeconds = jobTimeout ? 4 : null }).Job!;
+        var tabs = new FakeTabs();
+        var backend = new WtInteractiveBackend(tabs, log.Reader, InteractiveAgentKind.Claude, Path.GetTempPath());
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { })
+        { InteractiveTurnLimit = TimeSpan.FromSeconds(4) };
+        var run = dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken);
+        await Bounded.Until(() => tabs.Prompt.Length > 0, "prompt sent");
+        log.Append(ClaudeSessionLog.User(tabs.Prompt), ClaudeMonitorLog.Start(), ClaudeSessionLog.Assistant("waiting"));
+        await run.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+
+        var record = f.Store.GetJob(job.JobId)!;
+        Assert.Equal(jobTimeout ? (JobStatus.Cancelled, "timeout") : (JobStatus.Failed, "backend_timeout"),
+            (record.Status, record.ReasonCode));
+    }
+
+    [Fact]
+    public async Task Time_limit_of_a_working_turn_still_needs_reconciliation()
+    {
+        using var f = new JobFixture();
+        var job = f.Submit("wt-working-limit");
+        var backend = new WtInteractiveBackend(new FakeTabs(), new FakeReader(null), InteractiveAgentKind.Claude, Path.GetTempPath());
+        using var dispatcher = new DispatchJob(f.Store, backend, f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { })
+        { InteractiveTurnLimit = TimeSpan.FromMilliseconds(500) };
+        await dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, TestContext.Current.CancellationToken)
+            .WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+
+        var record = f.Store.GetJob(job.JobId)!;
+        Assert.Equal((JobStatus.NeedsReconciliation, "backend_timeout"), (record.Status, record.ReasonCode));
+    }
+
+    [Fact]
     public async Task Claude_synthetic_login_error_fails_bound_wt_job()
     {
         using var f = new JobFixture();

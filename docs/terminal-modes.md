@@ -103,6 +103,15 @@ only when its transcript shows that the task finished; until then the session
 stays fenced. Windows Terminal and macOS tabs do not limit this
 wait: their follow-up replaces the tab, which would stop the background task.
 
+An open Monitor of Claude Code causes the same `waiting: background_task` wait
+as a background command, also when the Monitor is persistent. The wait ends when
+the Monitor ends, times out or is stopped. In Herdr,
+`ATF_BACKGROUND_WAIT_MINUTES` ends the wait for a Monitor that does not close;
+if ATF finds a live process of the Monitor (Linux), only the time limit of the
+job ends it. In Windows Terminal and macOS tabs, only the time limit of the job
+ends the wait: `timeout_s` (`cancelled`, `timeout`), or 24 hours (`failed`,
+`backend_timeout`).
+
 Herdr 0.8.2 exposes `resume_agents_on_restore` only for an entire session.
 ATF cannot turn it off for its tabs in a shared user session. Herdr's restore
 may launch a bare native resume command without ATF's bypass and MCP options;

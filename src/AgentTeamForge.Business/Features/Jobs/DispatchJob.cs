@@ -31,6 +31,7 @@ public sealed class DispatchJob : IDisposable
 
     /// <summary>How long a native Claude turn may wait idle on its own background task (ATF_BACKGROUND_WAIT_MINUTES).</summary>
     internal TimeSpan NativeBackgroundWaitLimit { get; init; } = InteractiveBackgroundWait.DefaultLimit;
+    internal TimeSpan InteractiveTurnLimit { get; init; } = MaxAllowedRuntime;
     IReadOnlyList<string> _restartJobs = [];
     readonly TaskCompletionSource _restartResolved = new(TaskCreationOptions.RunContinuationsAsynchronously);
     readonly Lock _reapGate = new();
@@ -146,7 +147,8 @@ public sealed class DispatchJob : IDisposable
         !_running.ContainsKey(jobId) && !_reconciledWindows.ContainsKey(jobId)
         && store.GetJob(jobId)?.Status is { } status && status is not (JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation);
 
-    internal static TimeSpan TurnRuntime(bool interactive, SpikeLimits limits) => interactive ? MaxAllowedRuntime : limits.MaxFakeRuntime;
+    internal static TimeSpan TurnRuntime(bool interactive, SpikeLimits limits, TimeSpan? interactiveLimit = null) =>
+        interactive ? interactiveLimit ?? MaxAllowedRuntime : limits.MaxFakeRuntime;
 
     public bool ReconcileIdleInteractive(JobRecord job)
     {
@@ -955,6 +957,7 @@ public sealed class DispatchJob : IDisposable
         var nativeCarrier = claim.Job.Backend == BackendCatalog.Codex && claim.Job.SessionId is not null
             && JobOptions.Read(claim.Job.Options, "native_codex") == "1";
         var enteredNative = false;
+        var waitsOnBackground = false;
         try
         {
             // Routed by correlation: a reverted native attempt resumes through a new run.
@@ -973,7 +976,7 @@ public sealed class DispatchJob : IDisposable
             // Interactive launch and native transcript confirmation can exceed the fake
             // backend's short default runtime on a loaded desktop.
             // Interactive builders legitimately work for hours: without an explicit timeout_s they get the 24h cap.
-            var runtime = TurnRuntime(Interactive(backends.Resolve(claim.Job.Backend)), limits);
+            var runtime = TurnRuntime(Interactive(backends.Resolve(claim.Job.Backend)), limits, InteractiveTurnLimit);
             if (jobTimeout is null) { deadline.CancelAfter(runtime); }
             if (recovered is null) { checkpoints.Hit(DurabilityCheckpoints.AttemptAfterCommit); }
 
@@ -1195,6 +1198,7 @@ public sealed class DispatchJob : IDisposable
                             break;
                         case BackendEvidence.BackgroundWait wait:
                             // Informational only, like a prompt wait: the turn stays running until the task reports back.
+                            waitsOnBackground = wait.Waiting;
                             TryRecordWaiting(run, JobWaiting.BackgroundTaskReason, wait.Waiting);
                             break;
                         case BackendEvidence.NotStarted rejected:
@@ -1243,8 +1247,19 @@ public sealed class DispatchJob : IDisposable
             // Spike-only policy: kill our own direct child through its held handle.
             // A possible surviving child or failed kill stays uncertain, never retried.
             // Once-only, so a concurrent interrupt keeps its live interactive tab.
-            active.TerminateOnce(backend => TryTerminate(backend, run.JobId));
-            End(run, PastDeadline(claim.Job), "backend_timeout");
+            var closed = false;
+            active.TerminateOnce(backend => closed = TryTerminate(backend, run.JobId));
+            if (waitsOnBackground && closed)
+            {
+                // The transcript shows that the agent ended its turn and its tab is closed, so nothing is uncertain.
+                End(run, JobStatus.Failed, "backend_timeout",
+                    "The agent ended its turn on a background task that did not report back before the time limit of the turn.",
+                    turnEnded: true);
+            }
+            else
+            {
+                End(run, PastDeadline(claim.Job), "backend_timeout");
+            }
         }
         catch (BackendCallException ex)
         {
@@ -1714,7 +1729,7 @@ public sealed class DispatchJob : IDisposable
             }
         }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default).Unwrap();
 
-    void TryTerminate(IBackendRun? backendRun, string jobId)
+    bool TryTerminate(IBackendRun? backendRun, string jobId)
     {
         try
         {
@@ -1723,6 +1738,7 @@ public sealed class DispatchJob : IDisposable
             {
                 store.ReconcileStoppedJob(jobId);
             }
+            return true;
         }
         catch (Exception ex)
         {
@@ -1730,6 +1746,7 @@ public sealed class DispatchJob : IDisposable
                 ? string.Join("; ", aggregate.Flatten().InnerExceptions.Select(inner => $"{inner.GetType().Name}: {inner.Message}"))
                 : $"{ex.GetType().Name}: {ex.Message}";
             log($"owned child termination failed: {details}");
+            return false;
         }
     }
 

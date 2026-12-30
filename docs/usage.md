@@ -520,6 +520,9 @@ An interactive turn that waits on the agent's own background task shows
 live process of the task (Linux), for longer than `ATF_BACKGROUND_WAIT_MINUTES` (default 45), the job fails with
 `background_wait_expired` and the next queued turn runs
 ([terminal modes](terminal-modes.md#what-interactive-means)).
+An open Monitor of Claude Code also causes `waiting: background_task`: the same
+Herdr limit ends it, and in all terminals the time limit of the job (`timeout_s`,
+or 24 hours) does.
 Herdr can show `done` or `idle` for an agent that still waits on such a task, so
 check `waiting` in `get_job` or `list_jobs` before you stop an agent.
 

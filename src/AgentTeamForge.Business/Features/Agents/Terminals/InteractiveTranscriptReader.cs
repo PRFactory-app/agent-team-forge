@@ -565,6 +565,12 @@ internal sealed partial class InteractiveTranscriptReader(Func<string, string?> 
             tasks.Add(taskId);
             knownTasks.Add(taskId);
         }
+        // A Monitor start. A to-do list result also has taskId, but no timeoutMs.
+        if (Str(result, "taskId") is { } monitorId && result.TryGetProperty("timeoutMs", out _))
+        {
+            tasks.Add(monitorId);
+            knownTasks.Add(monitorId);
+        }
         // An async Agent launch reports back later with a task notification keyed by its agent ID.
         if (Str(result, "status") == "async_launched" && Str(result, "agentId") is { } agentId)
         {
@@ -594,7 +600,10 @@ internal sealed partial class InteractiveTranscriptReader(Func<string, string?> 
         wasPending = tasks.Contains(id);
         if (text.Contains("<status>completed</status>", StringComparison.Ordinal)
             || text.Contains("<status>failed</status>", StringComparison.Ordinal)
-            || text.Contains("<status>killed</status>", StringComparison.Ordinal))
+            || text.Contains("<status>killed</status>", StringComparison.Ordinal)
+            // A Monitor timeout has no status. Claude Code escapes "<" in event text, so output cannot fake it.
+            || text.Contains("<event>[Monitor timed out", StringComparison.Ordinal)
+            || text.Contains("<event>[Monitor expired after", StringComparison.Ordinal))
         {
             tasks.Remove(id);
         }
