@@ -50,6 +50,8 @@ public sealed partial class PRFactoryWorkItems
     /// <summary>The block that names each failed member; null when no member failed.</summary>
     async Task<string?> FailedMembersNoticeAsync(PRFactoryWorkItem item, Guid source)
     {
+        // After a restart this client does not know the lease of a publish retry's source, which a reason can echo.
+        if (teams.Get(server, source) is { } team) { client.Protect(Lease(team)); }
         var failed = FailedMembers(source, item);
         if (failed.Count == 0) { return null; }
         var repositories = WritableRepositories(item, source);
