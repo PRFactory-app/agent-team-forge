@@ -184,6 +184,14 @@ public sealed class WorktreeCleanup(JobStore store, BackendCatalog backends)
             .Where(entry => entry.StartsWith("!! ", StringComparison.Ordinal)).Select(entry => entry[3..])];
     }
 
+    /// <summary>Build output by its name, or a directory below bin or obj: a rule such as "[Dd]ebug/" makes git report bin/Debug/.</summary>
+    internal static bool IsBuildOutput(string entry)
+    {
+        var parts = entry.TrimEnd('/').Split('/');
+        return Disposable.Contains(parts[^1], StringComparer.Ordinal)
+            || entry.EndsWith('/') && parts[..^1].Any(part => part is "bin" or "obj");
+    }
+
     /// <summary>Ignored entries that are not disposable build output; null when git could not answer.</summary>
     public static async Task<IReadOnlyList<string>?> NonDisposableIgnoredAsync(string path, CancellationToken ct)
     {
@@ -193,8 +201,7 @@ public sealed class WorktreeCleanup(JobStore store, BackendCatalog backends)
         {
             // Root-level SDK link that workers create to the main checkout's .tools; unlinking it loses nothing.
             if (name == ".tools" && new FileInfo(Path.Combine(path, name)).LinkTarget is not null) { continue; }
-            var last = name.TrimEnd('/').Split('/')[^1];
-            if (!Disposable.Contains(last, StringComparer.Ordinal)) { found.Add(name); }
+            if (!IsBuildOutput(name)) { found.Add(name); }
         }
         return found;
     }

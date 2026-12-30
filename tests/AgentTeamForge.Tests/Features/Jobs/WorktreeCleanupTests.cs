@@ -223,6 +223,52 @@ public sealed class WorktreeCleanupTests
         Assert.False(Directory.Exists(forced));
     }
 
+    /// <summary>A job worktree with the ignore rules that make git report bin/Debug/, and build output in it.</summary>
+    static string MakeWithBuildOutput(Env e, string rules = "")
+    {
+        File.AppendAllText(Path.Combine(e.Clone, ".git", "info", "exclude"), "[Dd]ebug/\n**/[Bb]in/*\n[Oo]bj/\n" + rules);
+        var path = e.Make("job_build");
+        foreach (var file in new[] { "src/App/bin/Debug/app.dll", "src/App/obj/app.cache" }) { WriteFile(path, file); }
+        return path;
+    }
+
+    static void WriteFile(string root, string relative)
+    {
+        var path = Path.Combine(root, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        File.WriteAllText(path, "x");
+    }
+
+    [Fact]
+    public async Task Build_output_that_git_reports_below_bin_does_not_keep_a_job_worktree()
+    {
+        using var e = new Env();
+        var path = MakeWithBuildOutput(e);
+
+        var result = await e.Cleanup.RemoveAsync(path, false, false, false, TestContext.Current.CancellationToken);
+
+        Assert.Equal("removed", result.Outcome);
+        Assert.False(Directory.Exists(path));
+    }
+
+    [Theory]
+    [InlineData("src/App/appsettings.Local.json", "appsettings.Local.json\n", "src/App/appsettings.Local.json")]
+    [InlineData("src/Debug/out.txt", "", "src/Debug/")]
+    [InlineData("src/App/bin/.env", ".env\n", "src/App/bin/.env")]
+    [InlineData("src/Web/logs/server.log", "logs/\n", "src/Web/logs/")]
+    public async Task Ignored_content_that_is_not_build_output_keeps_a_job_worktree(string file, string rule, string detail)
+    {
+        using var e = new Env();
+        var path = MakeWithBuildOutput(e, rule);
+        WriteFile(path, file);
+
+        var result = await e.Cleanup.RemoveAsync(path, false, false, false, TestContext.Current.CancellationToken);
+
+        Assert.Equal(("kept", "ignored_files"), (result.Outcome, result.Reason));
+        Assert.Equal([detail], result.Details!);
+        Assert.True(File.Exists(Path.Combine(path, file)));
+    }
+
     [Fact]
     public async Task Tools_symlink_does_not_block_removal_but_tools_directory_does()
     {

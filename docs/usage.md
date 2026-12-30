@@ -591,6 +591,9 @@ are kept. `atf prune --dry-run` previews and `atf prune` runs it now.
 Job worktrees are removed only when nothing would be lost: no live job or
 interactive agent, no dirty files, no ignored files beyond build output
 (`bin`, `obj`, `artifacts`, ...), and every commit already on a remote or tag.
+A directory that Git reports below `bin` or `obj`, for example `bin/Debug/`, is
+also build output. A file that Git reports separately, for example `bin/.env`,
+keeps the worktree.
 The daily prune also requires the commits to be merged into the default
 branch. Use the `remove_worktree` MCP tool (`job_id`, `force`, `dry_run`) or
 `atf worktrees prune [--job ID] [--dry-run] [--force]` (force needs `--job` and
@@ -603,7 +606,8 @@ follow-up fails `worktree_missing`.
 
 A worktree with submodules is removed under the same rules, and only when no
 work in a submodule can be lost. A changed, new or ignored file in a submodule
-keeps it (ignored build output does not). A stash also keeps it, and so does a
+keeps it (ignored build output does not). In a submodule, only the last part of
+the path counts, so an ignored `bin/Debug/` still keeps the checkout. A stash also keeps it, and so does a
 commit on `HEAD` or on a local branch that is not on the remote. "On the remote"
 means that a remote-tracking branch in the local git data of the submodule
 contains the commit; ATF does not contact or fetch the remote of a submodule.
@@ -635,6 +639,11 @@ workspace, or none. It does so only when all of these are true:
   branch that no remote-tracking branch of the submodule contains. This covers
   nested submodules and the git data of a submodule that is no longer checked
   out. ATF does not contact or fetch the remote of a submodule.
+
+Known limit: an ignored `logs/` directory, also one that a test run wrote, is
+not build output. It keeps the checkout as `ignored_files`. Examine the
+directory and delete it. The next pass then removes the checkout if all other
+conditions are true.
 
 The downloaded `approved-mockup.html` in the workspace root goes with the
 workspace, when the work item had an approved mockup.
