@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using AgentTeamForge.Business;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
@@ -184,8 +185,11 @@ public sealed class JobTimeoutTests
     {
         using var f = new JobFixture();
         using var dir = new TempStateDir();
-        var script = dir.File("claude");
-        FakeExecutable.Write(script, $"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{dir.File("argv")}'\ncat >/dev/null\nexec sleep 60\n");
+        var windows = OperatingSystem.IsWindows();
+        var script = dir.File(windows ? "claude.cmd" : "claude");
+        FakeExecutable.Write(script, windows
+            ? $"@echo off\r\necho %*> \"{dir.File("argv")}\"\r\nping -n 60 127.0.0.1 >nul\r\n"
+            : $"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > '{dir.File("argv")}'\ncat >/dev/null\nexec sleep 60\n");
         var job = Submit(f, "claude-slow", timeout: 1);
         using var dispatcher = new DispatchJob(f.Store, new ClaudeCodeBackend(script), f.Limits, DurabilityCheckpoints.None, new AdmissionGate(), _ => { });
 
@@ -193,8 +197,23 @@ public sealed class JobTimeoutTests
 
         var stored = f.Store.GetJob(job.JobId)!;
         Assert.Equal((JobStatus.Cancelled, "timeout"), (stored.Status, stored.ReasonCode));
-        Assert.Equal(File.ReadAllLines(dir.File("argv"))[^1], stored.SessionId);
+        // The batch script writes all arguments on one line, the script elsewhere one on each line.
+        var argv = File.ReadAllText(dir.File("argv")).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(argv[^1], stored.SessionId);
         var pid = f.Store.GetRuns(job.JobId).Single().BackendPid!.Value;
-        await Bounded.Until(() => !Directory.Exists($"/proc/{pid}"), "claude process killed");
+        await Bounded.Until(() => windows ? !Running(pid) : !Directory.Exists($"/proc/{pid}"), "claude process killed");
+    }
+
+    static bool Running(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 }

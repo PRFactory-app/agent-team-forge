@@ -1,5 +1,7 @@
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Agents.Terminals;
+using AgentTeamForge.Business.Features.Jobs;
+using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Agents.Terminals;
@@ -501,6 +503,39 @@ public sealed class InteractiveTranscriptReaderTests
         Assert.Contains("resets at " + expectedUtc, error?.Message);
     }
 
+    [Fact]
+    public void Claude_limit_with_an_unknown_zone_has_an_unknown_reset_time()
+    {
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)),
+            ClaudeUsageLimit.Replace("(Europe/Berlin)", "(Mars/Olympus)"), ClaudeTurnDuration]);
+
+        var error = reader.Read(launch, Marker, DateTimeOffset.UtcNow)?.ApiError;
+
+        Assert.Equal(("agent_rate_limited", "usage limit reached; reset time unknown"), (error?.Code, error?.Message));
+    }
+
+    [Fact]
+    public void Claude_limit_text_blocks_the_account_until_its_reset()
+    {
+        using var fixture = new JobFixture();
+        using var state = new TempStateDir();
+        var (reader, launch, file) = Setup(state.Path, InteractiveAgentKind.Claude);
+        // 5pm in Berlin is three hours after the observation, later than the block without a reset time.
+        var observed = DateTimeOffset.Parse("2026-09-27T12:00:00Z");
+        var reset = DateTimeOffset.Parse("2026-09-27T15:00:00Z");
+        File.WriteAllLines(file, [ClaudeUser(AtfPrompt.Json(Marker)),
+            ClaudeUsageLimit.Replace("2026-09-27T18:04:31Z", "2026-09-27T12:00:00Z").Replace("8:20pm", "5pm"), ClaudeTurnDuration]);
+        var error = reader.Read(launch, Marker, DateTimeOffset.UtcNow)!.ApiError!;
+        var admission = new AccountAdmission(new AccountWindowStore(fixture.Database));
+
+        Assert.True(admission.BlockIfLimited("claude", "default", error.Code, error.Message, observed));
+
+        Assert.False(admission.CanStart("claude", "default", reset.AddTicks(-1)));
+        Assert.True(admission.CanStart("claude", "default", reset));
+    }
+
     static DateTimeOffset Since => DateTimeOffset.UtcNow.AddMinutes(-1);
     static string Text(string value) => ClaudeSessionLog.Text(value);
 
@@ -805,7 +840,7 @@ public sealed class InteractiveTranscriptReaderTests
     [Fact]
     public void Claude_transcript_is_found_under_the_physical_cwd_when_the_launch_cwd_is_a_symlink()
     {
-        if (OperatingSystem.IsWindows()) { return; }
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The test makes a symbolic link, which needs a special right on Windows.");
         using var state = new TempStateDir();
         // Claude names the project after getcwd(), which resolves every link (macOS /tmp is /private/tmp).
         var physical = Path.Combine(CodexPaths.TrustKey(state.Path), "real", "work");

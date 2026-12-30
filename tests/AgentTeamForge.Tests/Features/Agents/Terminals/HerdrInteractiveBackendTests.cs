@@ -153,6 +153,8 @@ public sealed class HerdrInteractiveBackendTests
     [Fact]
     public async Task Idle_interrupted_turn_settles_and_follow_up_reuses_native_session()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(),
+            "Herdr does not run on Windows. Open fault: a failed job cannot get a follow-up on Windows, because ATF has no proof that its processes are gone.");
         using var f = new JobFixture();
         var reader = new BoundMutableReader(new InteractiveTranscript("native-1", "partial", ["partial"]));
         var control = new FakeControl { Status = InteractiveAgentStatus.Idle };
@@ -904,6 +906,8 @@ public sealed class HerdrInteractiveBackendTests
     [Fact]
     public void Restart_logs_and_keeps_unprovable_Herdr_record_without_blocking_startup()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(),
+            "Herdr does not run on Windows; its ownership record uses Unix file modes.");
         using var f = new JobFixture();
         using var state = new TempStateDir();
         var launch = new InteractiveLaunch(InteractiveAgentKind.Codex, "atftest", state.Path, null, null,
@@ -923,6 +927,8 @@ public sealed class HerdrInteractiveBackendTests
     [Fact]
     public void Restart_preserves_recorded_Herdr_session_and_fences_interrupted_follow_up()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(),
+            "Herdr does not run on Windows; its ownership record uses Unix file modes.");
         using var f = new JobFixture();
         using var state = new TempStateDir();
         var parent = f.Submit("parent");
@@ -1072,6 +1078,8 @@ public sealed class HerdrInteractiveBackendTests
     [Fact]
     public void CodexTrustsOnlyTheLaunchDirectoryViaConfigOverride()
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(),
+            "Windows does not permit \" in a folder name; see WtInteractiveBackendTests.FreshWindowsCodexDirectoryIsTrustedOnlyInTheLaunchArguments.");
         using var state = new TempStateDir();
         var cwd = Path.Combine(state.Path, "atf-new-'\"project.v1");
         Directory.CreateDirectory(cwd);
