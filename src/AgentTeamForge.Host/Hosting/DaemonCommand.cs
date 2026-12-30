@@ -109,7 +109,7 @@ public static class DaemonCommand
             }
         });
 
-        if (OpenDatabase(state, limits.BusyTimeout) is not { } database) { return 70; }
+        if (OpenDatabase(state, limits.BusyTimeout, backup: true) is not { } database) { return 70; }
 
         var store = new JobStore(database, checkpoints);
         var jobLogs = new JobLogs(state.Path, Log, launchMode is "herdr" or "wt");
@@ -499,12 +499,12 @@ public static class DaemonCommand
     }
 
     // Verify before the backup: a damaged database must neither serve jobs nor rotate out a good backup. Null = logged.
-    static JobDatabase? OpenDatabase(StateDirectory state, TimeSpan busyTimeout)
+    static JobDatabase? OpenDatabase(StateDirectory state, TimeSpan busyTimeout, bool backup)
     {
         try
         {
             JobDatabase.Verify(state.Database, busyTimeout);
-            StartupBackup.Run(state, busyTimeout, Log);
+            if (backup) { StartupBackup.Run(state, busyTimeout, Log); }
             return JobDatabase.Open(state.Database, busyTimeout);
         }
         catch (StorageException ex) when (ex.Failure == StorageFailure.Corrupt)
@@ -520,7 +520,7 @@ public static class DaemonCommand
 
     /// <summary>
     /// One-shot mode for <c>atf drain</c>: prints the stored work and exits. It runs no recovery, serves no socket, starts no
-    /// job and takes no work.
+    /// job and takes no work. It makes no backup, because the backup copies the complete database; the next daemon start makes it.
     /// </summary>
     public static async Task<int> InspectWorkAsync(StateDirectory state)
     {
@@ -537,7 +537,7 @@ public static class DaemonCommand
         if (File.Exists(state.Database))
         {
             var limits = ProfileFile.Load(state).Limits;
-            if (OpenDatabase(state, limits.BusyTimeout) is not { } database) { return 70; }
+            if (OpenDatabase(state, limits.BusyTimeout, backup: false) is not { } database) { return 70; }
             var jobs = new JobStore(database, new DurabilityCheckpoints(_ => { }));
             var connected = PRFactoryConnection.LoadSettings(state)?.Url;
             found = [.. MachineDrain.Snapshot(new MachineWork(database), new PRFactoryTeamStore(database), new HumanWaitStore(database),

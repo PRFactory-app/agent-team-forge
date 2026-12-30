@@ -431,7 +431,11 @@ during the wait. At the end, the daemon stops.
 | `--timeout-seconds 600` | After 600 seconds, ATF hands the unfinished work back to PRFactory. |
 | `--timeout-seconds 0` | ATF hands the work over at once. |
 
-`SECONDS` is a whole number, 0 or more. The handover and the daemon stop take at most 5 minutes more.
+`SECONDS` is a whole number, 0 or more.
+
+After the daemon stop, ATF reads the stored work. This check has a limit of 2 minutes. With `--timeout-seconds`, the
+handover, the daemon stop and the check together take at most 5 minutes after the limit. The check can thus have less
+than 2 minutes. If the check does not end in its time, the exit code is 1.
 
 | Exit code | Meaning |
 |---|---|
