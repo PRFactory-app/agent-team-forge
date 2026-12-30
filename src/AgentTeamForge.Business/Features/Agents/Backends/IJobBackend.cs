@@ -55,10 +55,17 @@ public abstract record BackendEvidence
     public sealed record LaunchFailed(string Details) : BackendEvidence;
 
     public sealed record EndOfOutput : BackendEvidence;
+
+    /// <summary>Proof that the prompt was not sent. <paramref name="TabUncertain"/>: a new tab possibly remains.</summary>
+    public sealed record PromptNotSent(string Code, string Details, bool TabUncertain = false) : BackendEvidence;
 }
 
 /// <summary>Thrown only when the backend provably never started or its owned launch effects were fully cleaned up.</summary>
-public sealed class BackendNotStartedException(string message, Exception? inner = null) : Exception(message, inner);
+public sealed class BackendNotStartedException(string message, Exception? inner = null) : Exception(message, inner)
+{
+    /// <summary>A follow-up to an open tab was refused before its prompt was sent.</summary>
+    public bool PromptNotSent { get; init; }
+}
 
 public interface IJobBackend
 {

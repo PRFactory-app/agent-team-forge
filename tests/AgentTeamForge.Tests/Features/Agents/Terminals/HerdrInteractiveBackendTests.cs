@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using AgentTeamForge.Business;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Agents.Terminals;
@@ -778,6 +779,8 @@ public sealed class HerdrInteractiveBackendTests
         }
         first.InterruptTurn();
         await first.DisposeAsync();
+        // The interrupted agent is idle again; a working one is never closed for a new selection.
+        control.Status = InteractiveAgentStatus.Idle;
 
         await using var second = backend.Start(new BackendRequest("child", "corr-child", "second", "model=gpt-6-sol;effort=medium")
         { WorkingDirectory = Path.GetTempPath(), ResumeSessionId = "native-1" });
@@ -1631,8 +1634,95 @@ public sealed class HerdrInteractiveBackendTests
         Assert.Equal(before, File.Exists(config) ? File.ReadAllText(config) : "");
     }
 
+    static async Task<HerdrInteractiveBackend> RetainedClaude(FakeControl control, params string[] sessions)
+    {
+        var backend = new HerdrInteractiveBackend(control, new SessionReader(), InteractiveAgentKind.Claude, Path.GetTempPath());
+        foreach (var session in sessions)
+        {
+            var first = backend.Start(new BackendRequest("job-" + session, "corr-" + session, session, "") { WorkingDirectory = Path.GetTempPath() });
+            await first.DeliverAsync(CancellationToken.None);
+            await using (var evidence = first.ReadEvidenceAsync(TestContext.Current.CancellationToken).GetAsyncEnumerator(TestContext.Current.CancellationToken))
+            {
+                while (await evidence.MoveNextAsync()) { }
+            }
+            await first.DisposeAsync();
+        }
+        return backend;
+    }
+
+    static BackendRequest NextTurn(string session) =>
+        new("next-" + session, "corr-next-" + session, "next", "") { WorkingDirectory = Path.GetTempPath(), ResumeSessionId = session };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stop_during_the_wait_never_opens_a_replacement_tab(bool interrupt)
+    {
+        var control = new FakeControl { Refusal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously) };
+        using var backend = await RetainedClaude(control, "native-1");
+        await using var second = backend.Start(NextTurn("native-1"));
+        var delivery = second.DeliverAsync(CancellationToken.None);
+        var prompts = control.Prompts;
+
+        if (interrupt) { second.InterruptTurn(); }
+        else { second.TerminateOwnedChild(); }
+        control.Refusal.SetResult();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delivery);
+        Assert.Equal((1, prompts), (control.Starts, control.Prompts));
+    }
+
+    [Fact]
+    public async Task Replacement_closes_only_the_tab_of_its_own_session()
+    {
+        var control = new FakeControl { Refusal = new TaskCompletionSource() };
+        control.Refusal.SetResult();
+        using var backend = await RetainedClaude(control, "native-1", "native-2");
+        var first = control.Started[0];
+
+        await using (var run = backend.Start(NextTurn("native-1")))
+        {
+            await run.DeliverAsync(CancellationToken.None);
+            Assert.False(run.DeliveryFailed);
+            Assert.True(backend.HasIdleSession("native-2"));
+        }
+        await using (var run = backend.Start(NextTurn("native-2")))
+        {
+            await run.DeliverAsync(CancellationToken.None);
+        }
+
+        Assert.Equal(first.AgentName, Assert.Single(control.Closed).AgentName);
+        Assert.Equal(3, control.Starts); // Two first tabs and one replacement; native-2 keeps its tab.
+    }
+
+    [Fact]
+    public async Task A_prompt_that_was_not_sent_reports_a_failed_delivery()
+    {
+        var control = new FakeControl { FailPrompt = true };
+        using var backend = new HerdrInteractiveBackend(control, new SessionReader(), InteractiveAgentKind.Claude, Path.GetTempPath());
+        await using var run = backend.Start(new BackendRequest("job", "corr", "work", "") { WorkingDirectory = Path.GetTempPath() });
+
+        await run.DeliverAsync(CancellationToken.None);
+
+        Assert.True(run.DeliveryFailed);
+    }
+
+    /// <summary>Each launch completes in the session that its first instruction named.</summary>
+    sealed class SessionReader : IInteractiveTranscriptReader
+    {
+        readonly ConcurrentDictionary<string, string> _sessions = new();
+        public InteractiveTranscript? Read(InteractiveLaunch launch, string correlationMarker, DateTimeOffset started) =>
+            new(_sessions.GetOrAdd(launch.AgentName, _ => launch.ResumeSessionId ?? correlationMarker["atf-corr:corr-".Length..]), "ok", Completed: true);
+        public string? FindPiSessionDirectory(string root, string sessionId) => null;
+    }
+
     sealed class FakeControl : IHerdrAgentControl
     {
+        public List<InteractiveLaunch> Started { get; } = [];
+        public List<InteractiveLaunch> Closed { get; } = [];
+        /// <summary>When set, the first prompt into a retained tab waits for it and then finds the tab not ready.</summary>
+        public TaskCompletionSource? Refusal { get; init; }
+        bool _refused;
         public InteractiveLaunch? Launch { get; private set; }
         public int Starts { get; private set; }
         public int Interrupts { get; private set; }
@@ -1648,6 +1738,7 @@ public sealed class HerdrInteractiveBackendTests
                 throw new InteractiveTerminalUnavailableException("no desktop");
             }
             Launch = launch;
+            Started.Add(launch);
             Starts++;
             return Task.CompletedTask;
         }
@@ -1668,6 +1759,11 @@ public sealed class HerdrInteractiveBackendTests
 
         public Task PromptAsync(InteractiveLaunch launch, string prompt, CancellationToken cancellationToken)
         {
+            if (Refusal is not null && launch.LiveReuse && !_refused)
+            {
+                _refused = true;
+                return RefuseAsync();
+            }
             if (FailPrompt)
             {
                 throw new HerdrLaunchException("herdr agent prompt exited 1: agent_blocked");
@@ -1687,7 +1783,18 @@ public sealed class HerdrInteractiveBackendTests
         public Task<InteractiveAgentStatus> StatusAsync(InteractiveLaunch launch, CancellationToken cancellationToken) =>
             FailStatus ? throw new HerdrLaunchException("herdr agent get exited 1: io") : Task.FromResult(OnStatus?.Invoke() ?? (Statuses?.Count > 0 ? Statuses.Dequeue() : Status));
 
-        public void StopOwned(InteractiveLaunch launch) => Stopped = true;
+        async Task RefuseAsync()
+        {
+            await Refusal!.Task;
+            throw new HerdrLaunchException("interactive agent not ready before prompt delivery")
+            { Refusal = new PromptRefusal(PromptRefusalKind.NotReady, DateTimeOffset.UtcNow.AddMinutes(3)) };
+        }
+
+        public void StopOwned(InteractiveLaunch launch)
+        {
+            Stopped = true;
+            Closed.Add(launch);
+        }
         public async Task InterruptAsync(InteractiveLaunch launch, CancellationToken cancellationToken)
         {
             PromptCancelledAtInterrupt = _promptToken.IsCancellationRequested;

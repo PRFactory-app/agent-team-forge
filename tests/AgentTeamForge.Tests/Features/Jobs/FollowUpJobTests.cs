@@ -1,10 +1,14 @@
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.Business.Features.Recovery;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
+using AgentTeamForge.Host.Transport;
+using Microsoft.Data.Sqlite;
 using AgentTeamForge.Tests.Support;
 
 namespace AgentTeamForge.Tests.Features.Jobs;
@@ -550,5 +554,210 @@ public sealed class FollowUpJobTests
 
         Assert.Equal(p.JobId, f.Store.GetJob(answer)!.ParentJobId);
         Assert.Equal([answer, m, a], Drain(f));
+    }
+
+    static (string State, int? Position, string? JobInFront)? Place(JobView view) =>
+        view.Queue is { } queue ? (queue.State, queue.Position, queue.JobInFront) : null;
+
+    static (string State, int? Position, string? JobInFront)? Waits(int position, string jobInFront) => ("waiting", position, jobInFront);
+
+    static void AssertPlace(JobFixture f, string jobId, (string State, int? Position, string? JobInFront)? expected) =>
+        Assert.Equal(expected, Place(f.Get().Execute(jobId).Job!));
+
+    static FollowUpJob Interrupting(JobFixture f) => new(f.Store, JobFixture.Operator, f.Accept(), _ => { });
+
+    static JobStore FailingPlaceRead(JobFixture f) => new(f.Database, new DurabilityCheckpoints(point =>
+    {
+        if (point == DurabilityCheckpoints.QueuePlaceRead)
+        {
+            throw new SqliteException("injected", 1);
+        }
+    }));
+
+    static string Finish(JobFixture f, JobStatusEnd end, RunRef run)
+    {
+        if (end == JobStatusEnd.Completed) { Assert.True(f.Store.Complete(run, "done")); }
+        else { Assert.True(f.Store.EndUnsuccessfully(run, JobStatus.NeedsReconciliation, "daemon_restart_uncertain")); }
+        return run.JobId;
+    }
+
+    public enum JobStatusEnd { Completed, Uncertain }
+
+    [Fact]
+    public void Six_follow_ups_to_a_busy_agent_show_places_one_to_six()
+    {
+        using var f = new JobFixture();
+        var (p, _, follow, _) = Queue(f);
+        var inFront = p.JobId;
+
+        for (var place = 1; place <= 6; place++)
+        {
+            var job = follow.Execute(new FollowUpRequest(p.JobId, "m" + place, "m" + place) { Defer = true }).Job!;
+
+            Assert.Equal(Waits(place, inFront), Place(job));
+            inFront = job.JobId;
+        }
+    }
+
+    [Theory]
+    [InlineData("completed")]
+    [InlineData("interrupted")]
+    [InlineData("unfenced")]
+    public void Follow_up_to_an_idle_agent_shows_no_queue(string parentState)
+    {
+        using var f = new JobFixture();
+        var (p, run, _, _) = Queue(f);
+        var follow = Interrupting(f);
+        if (parentState == "completed") { Finish(f, JobStatusEnd.Completed, run); }
+        if (parentState == "unfenced")
+        {
+            Finish(f, JobStatusEnd.Uncertain, run);
+            f.Store.ReconcileStoppedJob(p.JobId);
+        }
+
+        var result = follow.Execute(new FollowUpRequest(p.JobId, "next", "next") { Interrupt = parentState == "interrupted" });
+
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Null(result.Job!.Queue);
+        AssertPlace(f, result.Job.JobId, null);
+    }
+
+    [Fact]
+    public void Interrupt_waits_behind_older_follow_ups()
+    {
+        using var f = new JobFixture();
+        var (p, _, _, waiting) = Queue(f, "a", "b");
+
+        var child = Interrupting(f).Execute(new FollowUpRequest(p.JobId, "now", "now") { Interrupt = true }).Job!;
+
+        Assert.Equal(Waits(2, waiting[1]), Place(child));
+        f.Store.ReconcileStoppedJob(p.JobId);
+        Assert.Equal([waiting[0], waiting[1], child.JobId], Drain(f));
+    }
+
+    [Theory]
+    [InlineData("ends")]
+    [InlineData("stopped")]
+    [InlineData("expires")]
+    [InlineData("priority")]
+    public void Get_job_shows_the_new_place_after_the_queue_changes(string change)
+    {
+        using var f = new JobFixture();
+        var (p, run, follow, _) = Queue(f);
+        // All address the running turn, so a stop of it cancels none of the other waiting turns.
+        var a = follow.Execute(new FollowUpRequest(p.JobId, "a", "a")
+        {
+            Defer = true,
+            QueueTtlSeconds = change == "expires" ? 1 : null,
+        }).Job!.JobId;
+        var b = Add(follow, p.JobId, "b", first: false);
+        var c = Add(follow, p.JobId, "c", first: false);
+        AssertPlace(f, b, Waits(2, a));
+        AssertPlace(f, c, Waits(3, b));
+
+        switch (change)
+        {
+            case "ends":
+                Finish(f, JobStatusEnd.Completed, run);
+                AssertPlace(f, a, null);
+                AssertPlace(f, b, Waits(1, a));
+                AssertPlace(f, c, Waits(2, b));
+                break;
+            case "stopped":
+                new StopJob(f.Store, JobFixture.Operator, _ => { }).Execute(a);
+                AssertPlace(f, b, Waits(1, p.JobId));
+                AssertPlace(f, c, Waits(2, b));
+                break;
+            case "expires":
+                Thread.Sleep(1100);
+                Assert.Equal([a], f.Store.ExpireQueued());
+                AssertPlace(f, b, Waits(1, p.JobId));
+                AssertPlace(f, c, Waits(2, b));
+                break;
+            default:
+                var m = Add(follow, p.JobId, "m", first: true);
+                AssertPlace(f, m, Waits(1, p.JobId));
+                AssertPlace(f, a, Waits(2, m));
+                AssertPlace(f, b, Waits(3, a));
+                AssertPlace(f, c, Waits(4, b));
+                break;
+        }
+    }
+
+    [Fact]
+    public void Get_job_shows_no_queue_without_a_turn_in_front()
+    {
+        using var f = new JobFixture();
+        var first = f.Submit("first");
+        AssertPlace(f, first.JobId, null);
+        var claim = f.Store.BeginNextAttempt()!;
+        AssertPlace(f, first.JobId, null);
+        Finish(f, JobStatusEnd.Completed, new RunRef(first.JobId, claim.RunId, claim.Generation, claim.Correlation));
+        AssertPlace(f, first.JobId, null);
+    }
+
+    [Fact]
+    public void Retry_with_the_same_key_shows_the_present_place()
+    {
+        using var f = new JobFixture();
+        var (p, run, follow, waiting) = Queue(f, "a");
+        var request = new FollowUpRequest(p.JobId, "b", "b") { Defer = true };
+        var accepted = follow.Execute(request).Job!;
+        Assert.Equal(Waits(2, waiting[0]), Place(accepted));
+        Finish(f, JobStatusEnd.Completed, run);
+        var jobs = f.Store.ListJobs(JobFixture.Operator.Principal, JobFixture.Operator.Team, 200).Count;
+
+        var retry = follow.Execute(request);
+
+        Assert.Equal("existing", retry.Outcome);
+        Assert.Equal(accepted.JobId, retry.Job!.JobId);
+        Assert.Equal(Waits(1, waiting[0]), Place(retry.Job));
+        Assert.Equal(jobs, f.Store.ListJobs(JobFixture.Operator.Principal, JobFixture.Operator.Team, 200).Count);
+    }
+
+    [Fact]
+    public void Failed_place_read_keeps_the_accepted_job_and_reports_unknown()
+    {
+        using var f = new JobFixture();
+        var (p, _, _, _) = Queue(f);
+        var store = FailingPlaceRead(f);
+        var follow = new FollowUpJob(store, JobFixture.Operator, f.Accept(store));
+
+        var result = follow.Execute(new FollowUpRequest(p.JobId, "a", "a") { Defer = true });
+
+        Assert.Equal("accepted", result.Outcome);
+        Assert.Equal(("unknown", null, null), Place(result.Job!));
+        AssertPlace(f, result.Job!.JobId, Waits(1, p.JobId));
+        var view = new GetJob(store, JobFixture.Operator).Execute(result.Job.JobId).Job!;
+        Assert.Equal(JobStatus.Queued, view.Status);
+        Assert.Equal(("unknown", null, null), Place(view));
+    }
+
+    [Fact]
+    public void Get_job_shows_the_place_behind_a_job_that_needs_reconciliation()
+    {
+        using var f = new JobFixture();
+        var (p, run, _, waiting) = Queue(f, "a");
+
+        Finish(f, JobStatusEnd.Uncertain, run);
+
+        var view = f.Get().Execute(waiting[0]).Job!;
+        Assert.Equal(Waits(1, p.JobId), Place(view));
+        Assert.Equal("parent_needs_reconciliation", view.ReasonCode);
+    }
+
+    [Fact]
+    public void Queue_adds_only_one_member_to_the_job_json()
+    {
+        var view = new JobView("job_2", JobStatus.Queued, null, null, 0) { ParentJobId = "job_1", SessionId = "s" };
+        static JsonObject Members(JobView job) => JsonSerializer.SerializeToNode(job, IpcJson.Default.JobView)!.AsObject();
+
+        var with = Members(view with { Queue = new JobQueue("waiting", 1, "job_1") });
+        var without = Members(view);
+
+        var expected = JsonNode.Parse("""{"state":"waiting","position":1,"job_in_front":"job_1"}""");
+        Assert.True(JsonNode.DeepEquals(expected, with["queue"]), with.ToJsonString());
+        Assert.True(with.Remove("queue"));
+        Assert.True(JsonNode.DeepEquals(without, with), with.ToJsonString());
     }
 }
