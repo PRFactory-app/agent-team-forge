@@ -142,9 +142,10 @@ public sealed class WakeTests
 
         await coordinator.TickAsync(TestContext.Current.CancellationToken);
 
-        Assert.Equal("[AgentTeamForge wake] 3 job(s) finished or need attention. 2 job(s) stopped with provider_policy_block: select a different backend, do not retry. Call mcp__agentteamforge__list_jobs with unread=true, then get_job.",
+        long Revision(WakeRegistration target) => wake.Pending().Single(s => s.Target.Key == target.Key).LatestSeq;
+        Assert.Equal($"[AgentTeamForge wake] 3 job(s) finished (job revision {Revision(first)}). 2 of the finished job(s) stopped with provider_policy_block: select a different backend, do not retry. To list all unread jobs, call mcp__agentteamforge__list_jobs with unread=true. Then call get_job.",
             poster.Attempts.Single(a => a.Target.Key == first.Key).Notice);
-        Assert.Equal("[AgentTeamForge wake] 1 job(s) finished or need attention. Call mcp__agentteamforge__list_jobs with unread=true, then get_job.",
+        Assert.Equal($"[AgentTeamForge wake] 1 job(s) finished (job revision {Revision(second)}). To list all unread jobs, call mcp__agentteamforge__list_jobs with unread=true. Then call get_job.",
             poster.Attempts.Single(a => a.Target.Key == second.Key).Notice);
 
         foreach (var id in blocked) { wake.MarkRead(id, JobStatus.Failed, first.Key, first.Generation); }
@@ -1781,6 +1782,250 @@ public sealed class WakeTests
 
         Assert.Equal(2, poster.Attempts.Count);
         Assert.Contains("2 job(s)", poster.Attempts[1].Notice);
+    }
+
+    const string ReminderLabel = "Reminder: nothing new happened since the last wake message. Still unread: ";
+    const string ListStuck = "To list the jobs that need action, call mcp__agentteamforge__list_jobs with status=needs_reconciliation and unread=true. ";
+    const string ListUnread = "To list all unread jobs, call mcp__agentteamforge__list_jobs with unread=true. ";
+
+    static string End(JobFixture fixture, WakeRegistration target, string key, string status, string reason = "backend_eof")
+    {
+        Assert.Equal("accepted", fixture.Accept().Execute(new SubmitJobRequest(key, "secret result", null, false)
+        { WakeKey = target.Key, WakeGeneration = target.Generation }).Outcome);
+        var claim = fixture.Store.BeginNextAttempt()!;
+        Assert.True(fixture.Store.EndUnsuccessfully(new(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation), status, reason));
+        return claim.Job.JobId;
+    }
+
+    sealed class NoticeLead : IDisposable
+    {
+        public readonly JobFixture Fixture = new();
+        public readonly FakePoster Poster;
+        public readonly WakeStore Wake;
+        public WakeRegistration Target;
+        public WakeCoordinator Coordinator;
+        public DateTimeOffset Time = DateTimeOffset.UtcNow;
+        public bool Accept = true;
+
+        public NoticeLead()
+        {
+            Poster = new FakePoster((_, _) => Accept);
+            Wake = new WakeStore(Fixture.Database);
+            Target = Register();
+            Coordinator = NewCoordinator();
+        }
+
+        public WakeRegistration Register() => Wake.Register("codex:notice", "codex", "thread", "", "/tmp");
+        public WakeCoordinator NewCoordinator() => new(Wake, Poster, _ => { }, () => Time, TimeSpan.Zero, claudeGone: _ => false);
+
+        public async Task<string> Tick(TimeSpan after = default)
+        {
+            Time += after;
+            var before = Poster.Attempts.Count;
+            await Coordinator.TickAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(before + 1, Poster.Attempts.Count);
+            return Poster.Attempts[^1].Notice;
+        }
+
+        public void Dispose() => Fixture.Dispose();
+    }
+
+    [Fact]
+    public async Task Notice_counts_finished_and_stuck_jobs_separately()
+    {
+        using var lead = new NoticeLead();
+        var done = Enumerable.Range(0, 6).Select(i => Finish(lead.Fixture, lead.Target, "done" + i)).ToArray();
+        End(lead.Fixture, lead.Target, "stuck", JobStatus.NeedsReconciliation);
+        using (var connection = lead.Fixture.Database.OpenConnection())
+        using (var command = connection.CreateCommand())
+        {
+            // A second ended event of one job, so the join repeats the job.
+            command.CommandText = "INSERT INTO events (job_id, kind, created_at) SELECT job_id, kind, created_at FROM events WHERE job_id=$job AND kind='completed'";
+            command.Parameters.AddWithValue("$job", done[0]);
+            Assert.Equal(1, command.ExecuteNonQuery());
+        }
+        var revision = Assert.Single(lead.Wake.Pending()).LatestSeq;
+
+        Assert.Equal($"[AgentTeamForge wake] 6 job(s) finished, 1 job(s) need action (needs_reconciliation) (job revision {revision}). "
+            + ListStuck + ListUnread + "Then call get_job.", await lead.Tick());
+    }
+
+    [Fact]
+    public async Task Notice_with_only_finished_jobs_does_not_mention_action()
+    {
+        using var lead = new NoticeLead();
+        Finish(lead.Fixture, lead.Target, "completed");
+        End(lead.Fixture, lead.Target, "failed", JobStatus.Failed);
+        var cancelled = lead.Fixture.Accept().Execute(new SubmitJobRequest("cancelled", "work", null, false)
+        { WakeKey = lead.Target.Key, WakeGeneration = lead.Target.Generation }).Job!;
+        lead.Fixture.Store.BeginNextAttempt();
+        lead.Fixture.Store.CancelOwned(cancelled.JobId, "stopped");
+
+        var notice = await lead.Tick();
+
+        Assert.Contains("3 job(s) finished", notice);
+        Assert.DoesNotContain("need action", notice);
+        Assert.DoesNotContain("needs_reconciliation", notice);
+    }
+
+    [Fact]
+    public async Task Repeated_notice_without_a_new_ended_job_is_a_reminder()
+    {
+        using var lead = new NoticeLead();
+        Finish(lead.Fixture, lead.Target, "one");
+
+        Assert.DoesNotContain("Reminder", await lead.Tick());
+        Assert.Contains(ReminderLabel + "1 job(s) finished", await lead.Tick(TimeSpan.FromMinutes(5)));
+        lead.Coordinator = lead.NewCoordinator();
+        Assert.Contains(ReminderLabel, await lead.Tick(TimeSpan.FromMinutes(5)));
+    }
+
+    [Fact]
+    public async Task Notice_after_a_new_ended_job_is_not_a_reminder()
+    {
+        using var lead = new NoticeLead();
+        Finish(lead.Fixture, lead.Target, "one");
+        await lead.Tick();
+
+        Finish(lead.Fixture, lead.Target, "two");
+        var notice = await lead.Tick();
+        Assert.Contains("2 job(s) finished", notice);
+        Assert.DoesNotContain("Reminder", notice);
+
+        var read = Finish(lead.Fixture, lead.Target, "read");
+        lead.Wake.MarkRead(read, JobStatus.Completed, lead.Target.Key, lead.Target.Generation);
+        Assert.Contains(ReminderLabel + "2 job(s) finished", await lead.Tick(TimeSpan.FromMinutes(5)));
+    }
+
+    [Fact]
+    public async Task Notice_with_only_stuck_jobs_says_how_to_list_them()
+    {
+        using var lead = new NoticeLead();
+        End(lead.Fixture, lead.Target, "stuck", JobStatus.NeedsReconciliation);
+
+        var notice = await lead.Tick();
+
+        Assert.Contains("1 job(s) need action", notice);
+        Assert.Contains(ListStuck, notice);
+        Assert.DoesNotContain("job(s) finished", notice);
+        Assert.DoesNotContain(ListUnread, notice);
+    }
+
+    [Fact]
+    public async Task No_reminder_after_every_job_is_read_with_get_job()
+    {
+        using var fixture = new JobFixture();
+        var (endpoint, wake, lead) = FollowUpSetup(fixture);
+        var ids = new[] { Submit(endpoint, lead, "one"), Submit(endpoint, lead, "two") };
+        for (var i = 0; i < ids.Length; i++)
+        {
+            var claim = fixture.Store.BeginNextAttempt()!;
+            Assert.True(fixture.Store.Complete(new(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation), "done"));
+        }
+        var time = DateTimeOffset.UtcNow;
+        var poster = new FakePoster();
+        var coordinator = new WakeCoordinator(wake, poster, _ => { }, () => time, TimeSpan.Zero, claudeGone: _ => false);
+        await coordinator.TickAsync(TestContext.Current.CancellationToken);
+        Assert.Single(poster.Attempts);
+
+        foreach (var id in ids)
+        {
+            Assert.True(endpoint.Handle(new IpcRequest
+            { Op = IpcProtocol.JobGet, JobId = id, LeadSessionId = lead.SessionId, Workspace = lead.Workspace }).Ok);
+        }
+        time += TimeSpan.FromMinutes(5);
+        await coordinator.TickAsync(TestContext.Current.CancellationToken);
+
+        Assert.Single(poster.Attempts);
+    }
+
+    [Fact]
+    public async Task Listing_from_the_notice_shows_only_the_stuck_job()
+    {
+        using var fixture = new JobFixture();
+        var (endpoint, wake, lead) = FollowUpSetup(fixture);
+        Submit(endpoint, lead, "one");
+        Submit(endpoint, lead, "two");
+        var stuck = Submit(endpoint, lead, "stuck");
+        for (var i = 0; i < 3; i++)
+        {
+            var claim = fixture.Store.BeginNextAttempt()!;
+            var run = new RunRef(claim.Job.JobId, claim.RunId, claim.Generation, claim.Correlation);
+            Assert.True(claim.Job.JobId == stuck
+                ? fixture.Store.EndUnsuccessfully(run, JobStatus.NeedsReconciliation, "backend_eof")
+                : fixture.Store.Complete(run, "done"));
+        }
+        var poster = new FakePoster();
+        await new WakeCoordinator(wake, poster, _ => { }, coalesce: TimeSpan.Zero, claudeGone: _ => false)
+            .TickAsync(TestContext.Current.CancellationToken);
+        Assert.Contains("status=needs_reconciliation and unread=true", Assert.Single(poster.Attempts).Notice);
+
+        var listed = endpoint.Handle(new IpcRequest
+        {
+            Op = IpcProtocol.JobList,
+            LeadSessionId = lead.SessionId,
+            Workspace = lead.Workspace,
+            Status = JobStatus.NeedsReconciliation,
+            Unread = true
+        });
+
+        Assert.True(listed.Ok, listed.Error);
+        Assert.Equal(stuck, Assert.Single(listed.Page!.Jobs).JobId);
+        var remaining = Assert.Single(wake.Pending());
+        Assert.Equal((2, 0), (remaining.Unread, remaining.NeedsAction));
+    }
+
+    [Fact]
+    public async Task Undelivered_notice_is_resent_with_current_counts_and_no_reminder_label()
+    {
+        using var lead = new NoticeLead();
+        Finish(lead.Fixture, lead.Target, "one");
+        lead.Accept = false;
+        await lead.Tick();
+        Finish(lead.Fixture, lead.Target, "two");
+        lead.Accept = true;
+
+        var retry = await lead.Tick(TimeSpan.FromSeconds(3));
+
+        Assert.Contains("2 job(s) finished", retry);
+        Assert.DoesNotContain("Reminder", retry);
+
+        // Two single jobs must not give the same text, or Claude Code drops the second one.
+        using var other = new NoticeLead();
+        var read = Finish(other.Fixture, other.Target, "one");
+        var one = await other.Tick();
+        other.Wake.MarkRead(read, JobStatus.Completed, other.Target.Key, other.Target.Generation);
+        Finish(other.Fixture, other.Target, "two");
+        Assert.NotEqual(one, await other.Tick());
+    }
+
+    [Fact]
+    public async Task Policy_blocked_jobs_stay_in_the_finished_count()
+    {
+        using var lead = new NoticeLead();
+        End(lead.Fixture, lead.Target, "p1", JobStatus.Failed, "provider_policy_block");
+        End(lead.Fixture, lead.Target, "p2", JobStatus.Failed, "provider_policy_block");
+        End(lead.Fixture, lead.Target, "other", JobStatus.Failed);
+
+        var notice = await lead.Tick();
+
+        Assert.Contains("3 job(s) finished", notice);
+        Assert.Contains("2 of the finished job(s) stopped with provider_policy_block", notice);
+        Assert.DoesNotContain("need action", notice);
+    }
+
+    [Fact]
+    public async Task First_notice_to_a_new_registration_is_not_a_reminder()
+    {
+        using var lead = new NoticeLead();
+        Finish(lead.Fixture, lead.Target, "one");
+        await lead.Tick();
+        lead.Target = lead.Register();
+
+        var notice = await lead.Tick();
+
+        Assert.Contains("1 job(s) finished", notice);
+        Assert.DoesNotContain("Reminder", notice);
     }
 
     [Fact]
