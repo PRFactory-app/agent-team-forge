@@ -132,16 +132,19 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
                         && reconcileIdleInteractive?.Invoke(peer) == true) { continue; }
                     var peerRuns = store.GetRuns(peerId);
                     if (peer.Status is JobStatus.NeedsReconciliation or JobStatus.Cancelled && peerRuns.Count > 0
-                        && peerRuns[^1].BackendPid is not null && peerRuns.All(r => r.State != "started")
-                        && !OrphanedBackendProcess.HasMarkedProcess([.. peerRuns.Select(r => r.Correlation)],
-                            [.. peerRuns.Where(r => r.BackendPid.HasValue).Select(r => r.BackendPid!.Value)], readProcessEnvironment))
+                        && peerRuns.All(r => r.State != "started")
+                        && (OperatingSystem.IsWindows() ? AgentProcesses.Check(store, peerId).Proof == RunProof.Ended
+                            : peerRuns[^1].BackendPid is not null
+                                && !OrphanedBackendProcess.HasMarkedProcess([.. peerRuns.Select(r => r.Correlation)],
+                                    [.. peerRuns.Where(r => r.BackendPid.HasValue).Select(r => r.BackendPid!.Value)], readProcessEnvironment)))
                     {
                         store.ReconcileStoppedJob(peerId);
+                        store.RecordStopVerified(peerId);
                     }
                 }
                 if (store.IsSessionFenced(parent.JobId))
                 {
-                    return JobErrors.ParentNotReadyResult(store, parent.JobId);
+                    return NotReady(parent.JobId);
                 }
                 // A needs_reconciliation row can be committed before its child exits. Only
                 // a terminal run with no live marked process proves this session is idle.
@@ -150,10 +153,13 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
                 if (runs.Any(r => r.State == "started")
                     || (parent.Status is JobStatus.Failed or JobStatus.NeedsReconciliation
                         && (runs.Count == 0
-                            || OrphanedBackendProcess.HasMarkedProcess([.. runs.Select(r => r.Correlation)],
-                                [.. runs.Where(r => r.BackendPid.HasValue).Select(r => r.BackendPid!.Value)], readProcessEnvironment))))
+                            || (OperatingSystem.IsWindows() ? AgentProcesses.Check(store, parent.JobId).Proof != RunProof.Ended
+                                : OrphanedBackendProcess.HasMarkedProcess([.. runs.Select(r => r.Correlation)],
+                                    [.. runs.Where(r => r.BackendPid.HasValue).Select(r => r.BackendPid!.Value)], readProcessEnvironment))))
+                    || (parent.Status == JobStatus.Completed && store.IncompleteStop(parent.JobId) is not null
+                        && AgentProcesses.Check(store, parent.JobId).Proof == RunProof.Live))
                 {
-                    return JobErrors.ParentNotReadyResult(store, parent.JobId);
+                    return NotReady(parent.JobId);
                 }
 
             }
@@ -203,5 +209,19 @@ public sealed class FollowUpJob(JobStore store, BoundPrincipal principal, Accept
             timeoutSeconds: request.TimeoutSeconds, queueTtlSeconds: request.QueueTtlSeconds,
             interruptParent: interruptRunning, cancelRunning: cancelRunning, leadSessionId: request.LeadSessionId,
             targetAgent: parent.TargetAgent, deferParent: defer && !interruptRunning, queueFirst: request.QueueFirst);
+    }
+
+    /// <summary>Names the processes of the blocking job when the Windows proof shows that some still run.</summary>
+    JobResult NotReady(string parentJobId)
+    {
+        var jobId = store.FencingPeer(parentJobId)?.JobId ?? parentJobId;
+        if (store.GetJob(jobId) is { } job
+            && (job.Status is JobStatus.Failed or JobStatus.NeedsReconciliation
+                || job.Status == JobStatus.Completed && store.IncompleteStop(jobId) is not null)
+            && AgentProcesses.Check(store, jobId) is { Proof: RunProof.Live } check)
+        {
+            return AgentProcesses.StillRuns(jobId, check);
+        }
+        return JobErrors.ParentNotReadyResult(store, parentJobId);
     }
 }

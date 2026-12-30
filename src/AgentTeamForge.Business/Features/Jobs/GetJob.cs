@@ -53,6 +53,7 @@ public sealed class GetJob(JobStore store, BoundPrincipal principal, bool intera
             ? "parent_needs_reconciliation" : job.ReasonCode,
         Startup = StartupProgress.Read(store, job.JobId, job.Status, job.Backend, job.ReasonCode, interactiveLaunch),
         LastActivityAt = store.LastTurnActivity(job.JobId),
+        StopIncomplete = store.IncompleteStop(job.JobId),
         Delivery = Delivery(job)
     };
 

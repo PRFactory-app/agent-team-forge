@@ -283,6 +283,59 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
         return 0;
     });
 
+    const string IncompleteKind = "stop_incomplete:";
+
+    static string? NewestStopEvent(SqliteConnection connection, SqliteTransaction? tx, string jobId)
+    {
+        using var command = Command(connection, tx,
+            "SELECT kind FROM events WHERE job_id=$id AND (kind='stop_verified' OR substr(kind,1,16)='stop_incomplete:') ORDER BY seq DESC LIMIT 1",
+            ("$id", jobId));
+        return command.ExecuteScalar() as string;
+    }
+
+    /// <summary>
+    /// A stop was not complete. An unfinished or cancelled turn goes to reconciliation and fences its session; a completed or
+    /// failed turn keeps its status, reason, result and fence.
+    /// </summary>
+    public void MarkStopIncomplete(string jobId, string text) => Write(connection =>
+    {
+        using var tx = connection.BeginTransaction(deferred: false);
+        var changed = Execute(connection, tx, """
+            UPDATE jobs SET
+                session_fenced=CASE WHEN status IN ('running','cancelled','needs_reconciliation') THEN 1 ELSE session_fenced END,
+                reason_code=CASE WHEN status IN ('running','cancelled','needs_reconciliation') THEN $incomplete ELSE reason_code END,
+                status=CASE WHEN status IN ('running','cancelled','needs_reconciliation') THEN 'needs_reconciliation' ELSE status END,
+                updated_at=$now
+            WHERE job_id=$id AND status<>'queued'
+            """, ("$id", jobId), ("$incomplete", JobReasons.StopIncomplete), ("$now", Now()));
+        var kind = IncompleteKind + text;
+        if (changed > 0 && NewestStopEvent(connection, tx, jobId) != kind)
+        {
+            Execute(connection, tx, "INSERT INTO events(job_id,kind,created_at) VALUES ($id,$kind,$now)",
+                ("$id", jobId), ("$kind", kind), ("$now", Now()));
+        }
+        tx.Commit();
+        return 0;
+    });
+
+    /// <summary>The text of the last stop of the job, when it was not complete.</summary>
+    public string? IncompleteStop(string jobId) => Read(connection =>
+        NewestStopEvent(connection, null, jobId) is { } kind && kind.StartsWith(IncompleteKind, StringComparison.Ordinal)
+            ? kind[IncompleteKind.Length..] : null);
+
+    /// <summary>A later stop proved the end; writes only after an incomplete one.</summary>
+    public void RecordStopVerified(string jobId) => Write(connection =>
+    {
+        using var tx = connection.BeginTransaction(deferred: false);
+        if (NewestStopEvent(connection, tx, jobId)?.StartsWith(IncompleteKind, StringComparison.Ordinal) == true)
+        {
+            Execute(connection, tx, "INSERT INTO events(job_id,kind,created_at) VALUES ($id,'stop_verified',$now)",
+                ("$id", jobId), ("$now", Now()));
+        }
+        tx.Commit();
+        return 0;
+    });
+
     // Prevent a queued sibling from claiming between ownership verification and stop.
     public bool TryFenceSessionForStop(string jobId) => Write(connection =>
     {

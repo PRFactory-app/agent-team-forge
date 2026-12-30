@@ -115,6 +115,57 @@ public sealed class WebConsoleServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Refused_follow_up_names_the_live_processes_in_the_console()
+    {
+        var detail = "Processes of job j1 still run: node (PID 1234), cmd (PID 5678). stop_agent({\"job_id\":\"j1\"}), then retry.";
+        Daemon = _ => Task.FromResult(new IpcResponse(false, JobErrors.ParentNotReady, ErrorDetail: detail));
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await Send(FollowUp(token: WebConsoleServer.NewToken()))).Status);
+        Assert.Equal(HttpStatusCode.Forbidden, (await Send(FollowUp(origin: "http://attacker.example"))).Status);
+        Assert.Empty(_forwarded);
+        Assert.Equal("Processes of this agent still run: node (PID 1234), cmd (PID 5678). Use Stop agent, then send again.",
+            (await Send(FollowUp())).Body.ErrorDetail);
+
+        detail = "Parent j1 is not idle; wait for it to finish or stop_job({\"job_id\":\"j1\"}), then retry.";
+        Assert.Equal("This agent cannot take a message yet. Wait for its current turn to finish, then send again.",
+            (await Send(FollowUp())).Body.ErrorDetail);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Job_detail_carries_stop_incomplete_with_its_exact_name(bool failed)
+    {
+        const string sentence = "The stop is not complete. These processes still run: node (PID 1234). Stop the agent again.";
+        using var fixture = new JobFixture();
+        var job = fixture.Submit("incomplete");
+        var claim = fixture.Store.BeginNextAttempt()!;
+        if (failed)
+        {
+            Assert.True(fixture.Store.EndUnsuccessfully(new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation),
+                JobStatus.Failed, "launch_failed", "broke"));
+        }
+        fixture.Store.MarkStopIncomplete(job.JobId, sentence);
+
+        foreach (var store in new[] { fixture.Store, fixture.NewStore() })
+        {
+            var accept = fixture.Accept(store);
+            var endpoint = new JobsEndpoint(accept, new GetJob(store, JobFixture.Operator), new FollowUpJob(store, JobFixture.Operator, accept),
+                fixture.List(), new StopJob(store, JobFixture.Operator, _ => { }), DurabilityCheckpoints.None, () => { });
+            Daemon = request => Task.FromResult(endpoint.Handle(request));
+
+            using var response = await _http.SendAsync(Api(HttpMethod.Get, "/api/jobs/" + job.JobId), TestContext.Current.CancellationToken);
+            var json = await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+
+            Assert.Contains("\"stop_incomplete\":", json, StringComparison.Ordinal);
+            var view = store.GetJob(job.JobId)!;
+            Assert.Equal(sentence, new GetJob(store, JobFixture.Operator).Execute(job.JobId).Job!.StopIncomplete);
+            Assert.Equal(failed ? (JobStatus.Failed, "launch_failed", "broke") : (JobStatus.NeedsReconciliation, "stop_incomplete", null),
+                (view.Status, view.ReasonCode, view.ResultText));
+        }
+    }
+
+    [Fact]
     public async Task Release_of_nonnative_reconciled_job_never_closes_the_agent()
     {
         using var fixture = new JobFixture();

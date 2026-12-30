@@ -167,6 +167,8 @@ public sealed record JobView(string JobId, string Status, string? Result, string
     public JobQueue? Queue { get; init; }
     public bool? AgentLive { get; init; }
     public bool ReleaseAvailable { get; init; }
+    /// <summary>Why the last stop was not complete, with the processes that still ran. Only the single-job read fills it.</summary>
+    public string? StopIncomplete { get; init; }
     public JobDelivery? Delivery { get; init; }
     public StartupProgress? Startup { get; init; }
     public string? LastActivityAt { get; init; }

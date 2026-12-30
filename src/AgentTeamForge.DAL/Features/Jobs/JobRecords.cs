@@ -15,6 +15,9 @@ public static class JobReasons
 {
     /// <summary>The model provider refused the turn; another backend is needed, a retry is not useful.</summary>
     public const string ProviderPolicyBlock = "provider_policy_block";
+
+    /// <summary>A stop left a process of the agent running, or could not prove that none is left.</summary>
+    public const string StopIncomplete = "stop_incomplete";
 }
 
 public sealed record NewJob(

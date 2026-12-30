@@ -1,5 +1,8 @@
 using System.Net;
 using System.Text.Json;
+using AgentTeamForge.Business;
+using AgentTeamForge.Business.Features.Agents.Backends;
+using AgentTeamForge.DAL.Sqlite;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.Host.Features.PRFactory;
@@ -218,6 +221,37 @@ public sealed class FailedMemberTests
 
         Assert.Empty(h.Server.Completions);
         Assert.Contains("cannot resume", Error(h), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Failed_member_with_ended_processes_continues_in_its_session()
+    {
+        using var agents = new WindowsAgents();
+        using var h = new ChainHarness(Item());
+        await h.TickAsync();
+        string? member = null;
+        for (var i = 0; i < 2; i++)
+        {
+            var (job, run) = h.StartOne();
+            h.Store.RecordSession(run, "session-" + job.JobId);
+            if (Name(job) == "lead") { h.Store.Complete(run, "done"); continue; }
+            var (agent, _) = agents.Headless(run.Correlation);
+            agent.StandardInput.Close();
+            await agent.WaitForExitAsync(Ct);
+            h.Store.EndUnsuccessfully(run, JobStatus.Failed, "launch_failed", "broke", true);
+            member = job.JobId;
+        }
+        h.Server.Commands.Add(new(Guid.NewGuid(), "SendMessage", "qa", "Go on"));
+        await h.TickAsync();
+
+        var backend = new ScriptedBackend(r => [new BackendEvidence.Result(r.Correlation, "done")]);
+        using var dispatcher = new DispatchJob(h.Store, new BackendCatalog().Register("codex", () => backend), new SpikeLimits(),
+            DurabilityCheckpoints.None, new AdmissionGate(), h.Logs.Add);
+        var claim = h.Store.BeginNextAttempt()!;
+        Assert.Equal(member, claim.Job.ParentJobId);
+        await dispatcher.RunAttemptAsync(claim, Ct);
+        Assert.Equal("session-" + member, Assert.Single(backend.Started).ResumeSessionId);
+        Assert.Null(h.Store.BeginNextAttempt());
     }
 
     [Theory]

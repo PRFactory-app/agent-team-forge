@@ -64,6 +64,7 @@ internal sealed class WtTabControl : IWtTabControl
         }
         if (File.Exists(startError)) { File.Delete(startError); }
         File.Delete(Path.ChangeExtension(wrapper, ".claim"));
+        File.Delete(Path.ChangeExtension(wrapper, ".proof"));
 
         if (launch.JobId is { } jobId)
         {
@@ -150,7 +151,7 @@ internal sealed class WtTabControl : IWtTabControl
             {
                 if (TryIdentity(tab.Pid) != tab.Created) { return null; }
                 _tabs[launch.AgentName] = tab;
-                await Task.Delay(TimeSpan.FromSeconds(2), token);
+                await AwaitProofAsync(launch, wrapper, tab.Pid, token);
                 if (!IsAlive(launch))
                 {
                     // The wrapper ran. A retry could launch the agent twice; evidence
@@ -166,6 +167,28 @@ internal sealed class WtTabControl : IWtTabControl
                 return code;
             }
             await Task.Delay(100, token);
+        }
+    }
+
+    internal static string RunJobName(string agentName) => @"Local\atf-run-" + agentName;
+
+    /// <summary>Waits the two seconds after the wrapper reported and takes its run Job Object in that time.</summary>
+    static async Task AwaitProofAsync(InteractiveLaunch launch, string wrapper, int wrapperPid, CancellationToken token)
+    {
+        var proof = Path.ChangeExtension(wrapper, ".proof");
+        var pending = OperatingSystem.IsWindows() && launch.RunCorrelation is not null;
+        for (var i = 0; i < 20; i++)
+        {
+            await Task.Delay(100, token);
+            if (!pending) { continue; }
+            try
+            {
+                var state = File.Exists(proof) ? File.ReadAllText(proof).Trim() : "";
+                if (state is not ("joined" or "unavailable")) { continue; }
+                pending = false;
+                if (state == "joined") { WindowsRunJobs.Adopt(launch.RunCorrelation!, RunJobName(launch.AgentName), wrapperPid); }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { pending = true; }
         }
     }
 
@@ -253,6 +276,7 @@ internal sealed class WtTabControl : IWtTabControl
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".job")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".agent")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".claim")); } catch (IOException) { }
+        try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".proof")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".hook.ps1")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".hook.cmd")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".start-error")); } catch (IOException) { }
@@ -342,7 +366,9 @@ internal sealed class WtTabControl : IWtTabControl
             // The wrapper owns this handle. Closing the tab or stopping the
             // recorded agent kills its descendants without daemon ownership.
             WindowsAgentJobScript.Replace("__AGENT_SIDECAR__", Quote(Path.ChangeExtension(sidecar, ".agent")), StringComparison.Ordinal)
-                .Replace("__START_ERROR__", Quote(Path.ChangeExtension(sidecar, ".start-error")), StringComparison.Ordinal),
+                .Replace("__START_ERROR__", Quote(Path.ChangeExtension(sidecar, ".start-error")), StringComparison.Ordinal)
+                .Replace("__RUN_JOB__", Quote(RunJobName(launch.AgentName)), StringComparison.Ordinal)
+                .Replace("__PROOF__", Quote(Path.ChangeExtension(sidecar, ".proof")), StringComparison.Ordinal),
             "exit 0"
         };
         if (launch.LongPaths)
@@ -394,9 +420,25 @@ internal sealed class WtTabControl : IWtTabControl
             public static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
             [DllImport("kernel32.dll", SetLastError=true)]
             public static extern bool CloseHandle(IntPtr handle);
+            [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode, EntryPoint="CreateJobObjectW")]
+            static extern IntPtr CreateNamed(IntPtr attributes, string name);
+            // Never a Job Object that exists already: it can hold a process of a person.
+            public static IntPtr CreateNewJobObject(string name) {
+                IntPtr job = CreateNamed(IntPtr.Zero, name);
+                int error = Marshal.GetLastWin32Error();
+                if (job != IntPtr.Zero && error == 183) { CloseHandle(job); return IntPtr.Zero; }
+                return job;
+            }
         }
         '@
         $native = Add-Type -TypeDefinition $source -PassThru
+        # The proof for the daemon: a Job Object without limits that holds this wrapper, so the agent is in it from
+        # its first instruction. The handle stays open until the wrapper ends. No failure here stops the start.
+        try {
+            $outer = $native::CreateNewJobObject(__RUN_JOB__)
+            $proof = if ($outer -ne [IntPtr]::Zero -and $native::AssignProcessToJobObject($outer, [System.Diagnostics.Process]::GetCurrentProcess().Handle)) { 'joined' } else { 'unavailable' }
+            $proof | Out-File -FilePath __PROOF__ -Encoding ascii
+        } catch { }
         $job = $native::CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero)
         if ($job -eq [IntPtr]::Zero) { throw 'agent job creation failed' }
         try {
