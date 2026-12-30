@@ -35,6 +35,33 @@ public sealed class OrphanedBackendProcessTests
         }
     }
 
+    [Fact]
+    public void End_leaves_a_foreign_process_in_the_same_checkout()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows ownership is the Job Object");
+        var run = Guid.NewGuid().ToString("N");
+        var script = $"exec '{MarkerVisibleExecutable.Sleep}' 300";
+        var owned = Start(info => OrphanedBackendProcess.Mark(info, run), script);
+        var otherRun = Start(info => OrphanedBackendProcess.Mark(info, run + "0"), script);
+        var foreign = Start(_ => { }, script);
+        try
+        {
+            OrphanedBackendProcess.End([run]);
+
+            Assert.True(owned.WaitForExit(TimeSpan.FromSeconds(10)));
+            Assert.False(otherRun.HasExited);
+            Assert.False(foreign.HasExited);
+        }
+        finally
+        {
+            foreach (var process in new[] { owned, otherRun, foreign })
+            {
+                if (!process.HasExited) { process.Kill(); }
+                process.Dispose();
+            }
+        }
+    }
+
     static Process Start(Action<ProcessStartInfo> tag, string script)
     {
         var info = new ProcessStartInfo(MarkerVisibleExecutable.Shell, ["-c", script]) { RedirectStandardOutput = true };

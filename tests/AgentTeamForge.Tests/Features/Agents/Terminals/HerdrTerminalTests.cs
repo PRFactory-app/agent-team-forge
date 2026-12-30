@@ -151,9 +151,13 @@ public class HerdrTerminalTests
         ["HERDR_PANE_ID"] = Sentinel,
     };
 
-    private static HerdrTerminal Terminal(FakeHerdr fake, IReadOnlyDictionary<string, string?>? env = null, Func<IReadOnlyDictionary<string, string>>? sessionEnvironment = null) =>
+    private static HerdrTerminal Terminal(FakeHerdr fake, IReadOnlyDictionary<string, string?>? env = null, Func<IReadOnlyDictionary<string, string>>? sessionEnvironment = null,
+        Func<string, int, IRunGroup>? group = null, Action<IReadOnlyCollection<string>>? end = null) =>
         new(new HerdrTerminalOptions
         {
+            // The fake server has no real shell to move.
+            CreateRunGroup = group ?? ((_, _) => new RecordedGroup([])),
+            EndProcesses = end ?? (static _ => { }),
             SessionEnvironment = sessionEnvironment,
             Environment = new Dictionary<string, string?>(env ?? Desktop)
             {
@@ -1105,10 +1109,87 @@ public class HerdrTerminalTests
         Assert.False(File.Exists(HerdrOwnedSessions.PathFor(launch)));
     }
 
-    static async Task<(FakeHerdr Fake, HerdrTerminal Terminal, HerdrAgentControl Control, InteractiveLaunch Launch)> StartedRestoredLaunch(string state, string jobId = "job-leak", InteractiveAgentKind kind = InteractiveAgentKind.Codex)
+    sealed class RecordedGroup(List<string> calls, bool agent = true) : IRunGroup
+    {
+        public void Join() => calls.Add("join");
+        public void Leave() => calls.Add("leave");
+        public bool HasOtherMember() => agent;
+    }
+
+    [Fact]
+    public async Task Pane_shell_leaves_the_run_group_also_when_the_agent_start_fails()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "the run group is Linux only");
+        using var state = new TempStateDir();
+        var fake = new FakeHerdr { SharedRunning = true, BootstrapFromTab = true, AgentStartFails = true, SharedWorkspaceLabel = Path.GetFileName(state.Path) };
+        List<string> calls = [];
+        fake.OnAgentStart = () => calls.Add("start");
+        var launch = new InteractiveLaunch(InteractiveAgentKind.Claude, "atftest", state.Path, null, null, state.File("herdr/bootstrap"))
+        { JobId = "job-group", HerdrPlacement = "herdr-session:default" };
+
+        await Assert.ThrowsAsync<BackendNotStartedException>(
+            () => new HerdrAgentControl(Terminal(fake, group: (_, _) => new RecordedGroup(calls))).StartAsync(launch, CancellationToken.None));
+
+        Assert.Equal(["join", "start", "leave"], calls);
+        Assert.Single(fake.Calls, c => c.Args is ["pane" or "tab", "close", ..]);
+    }
+
+    [Fact]
+    public async Task Resume_without_an_agent_in_the_run_group_closes_the_tab()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "the run group is Linux only");
+        using var state = new TempStateDir();
+        var fake = new FakeHerdr { SharedRunning = true, BootstrapFromTab = true, AgentStartFails = true, SharedWorkspaceLabel = Path.GetFileName(state.Path) };
+        var launch = new InteractiveLaunch(InteractiveAgentKind.Claude, "atftest", state.Path, "native-1", null, state.File("herdr/bootstrap"))
+        { JobId = "job-resume", HerdrPlacement = "herdr-session:default" };
+
+        await Assert.ThrowsAsync<BackendNotStartedException>(
+            () => new HerdrAgentControl(Terminal(fake, group: (_, _) => new RecordedGroup([], agent: false))).StartAsync(launch, CancellationToken.None));
+
+        Assert.Single(fake.Calls, c => c.Args is ["pane" or "tab", "close", ..]);
+    }
+
+    [Fact]
+    public async Task Launch_without_a_run_group_is_refused_before_the_agent_start()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "the run group is Linux only");
+        using var state = new TempStateDir();
+        var fake = new FakeHerdr { SharedRunning = true, BootstrapFromTab = true, SharedWorkspaceLabel = Path.GetFileName(state.Path) };
+        var launch = new InteractiveLaunch(InteractiveAgentKind.Claude, "atftest", state.Path, null, null, state.File("herdr/bootstrap"))
+        { JobId = "job-refused", HerdrPlacement = "herdr-session:default" };
+
+        var error = await Assert.ThrowsAsync<BackendNotStartedException>(
+            () => new HerdrAgentControl(Terminal(fake, group: (id, pid) => LinuxRunGroup.Create(id, pid, state.Path))).StartAsync(launch, CancellationToken.None));
+
+        Assert.Contains(state.Path, error.Message);
+        Assert.Contains("systemd-run --user --scope herdr", error.Message);
+        Assert.DoesNotContain(fake.Calls, c => c.Args is ["agent", "start", ..]);
+        Assert.Single(fake.Calls, c => c.Args is ["pane" or "tab", "close", ..]);
+    }
+
+    [Fact]
+    public async Task StopOwned_ends_a_leftover_and_keeps_the_record_when_it_survives()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Herdr is a Unix terminal");
+        using var state = new TempStateDir();
+        var calls = 0;
+        var (_, _, control, launch) = await StartedRestoredLaunch(state.Path,
+            end: _ => { if (++calls == 1) { throw new AgentProcessSurvivedException(["node (PID 4711)"]); } });
+        var record = HerdrOwnedSessions.PathFor(launch);
+
+        var error = Assert.Throws<AgentProcessSurvivedException>(() => control.StopOwned(launch));
+        Assert.Contains("node (PID 4711)", error.Message);
+        Assert.True(File.Exists(record));
+
+        control.StopOwned(launch);
+        Assert.False(File.Exists(record));
+    }
+
+    static async Task<(FakeHerdr Fake, HerdrTerminal Terminal, HerdrAgentControl Control, InteractiveLaunch Launch)> StartedRestoredLaunch(string state, string jobId = "job-leak", InteractiveAgentKind kind = InteractiveAgentKind.Codex,
+        Action<IReadOnlyCollection<string>>? end = null)
     {
         var fake = new FakeHerdr { SharedRunning = true, BootstrapFromTab = true, SharedWorkspaceLabel = Path.GetFileName(state) };
-        var terminal = Terminal(fake);
+        var terminal = Terminal(fake, end: end);
         var control = new HerdrAgentControl(terminal);
         var launch = new InteractiveLaunch(kind, RestoredAgent, state, null, null, Path.Combine(state, "herdr", RestoredAgent + ".bootstrap"))
         { JobId = jobId, HerdrPlacement = "herdr-session:default" };
