@@ -39,6 +39,9 @@ src/AgentTeamForge.Host/bin/Release/net11.0/atf --version
                       # result retrieval, idempotent replay, daemon restart
 ```
 
+On Linux, run `verify.sh` in a cgroup that you own (a desktop or systemd user
+session, or `systemd-run --user --scope`); the tests that start agents need it.
+
 `verify.sh` publishes the AOT binary for the host's runtime identifier
 (`linux-x64`, `linux-arm64`, `osx-arm64` or `osx-x64`; override with `RID=`) to
 a new, unique directory and prints its path. Use that path rather than

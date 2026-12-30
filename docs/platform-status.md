@@ -43,6 +43,17 @@ worktree cleanup cycles, ignored-file preservation, native wake and unread
 clearing. No leftover `git.exe` processes remained. The reader-cancel path with
 a descendant holding pipes was reviewed but was not executed on Windows.
 
+## Process cleanup at stop
+
+Linux needs cgroup v2 in which the user owns the current cgroup; a systemd user
+service has this. Without it ATF refuses the launch (`backend_not_started`), for
+example in a container with a read-only `/sys/fs/cgroup` or in a Herdr server
+started in an SSH session. The automated tests ran on Linux (WSL2); the live run
+with the published binary is **Untested**.
+
+Windows: the Job Object tests for headless agents passed on Windows 11. The live
+run with a headless and a Windows Terminal agent is **Untested**.
+
 ## Linux daemon lifetime
 
 A lazily started Linux daemon runs in its own transient

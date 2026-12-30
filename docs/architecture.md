@@ -150,7 +150,13 @@ Rules that hold everywhere ([ADR 0008](adr/0008-never-replay-uncertain-prompts.m
 
 - An uncertain prompt is never resent. Only a proven pre-delivery failure is
   retried.
-- A PID alone never proves ownership. Linux uses a marker plus pidfd for
+- A stop is complete only with proof that no process of the agent runs. On Linux
+  each agent starts in its own cgroup (`atf-run-<id>`), and ATF starts no agent
+  without one: the user of the daemon (and of the Herdr server) must own its
+  cgroup. On Windows each headless agent starts suspended in its own Job Object,
+  and a Windows Terminal agent has a named Job Object. A working directory is
+  never proof.
+- A PID alone never proves ownership. Linux uses the cgroup and a marker plus pidfd for
   headless processes; macOS reads the same marker where the kernel shows it
   (not for Apple platform binaries such as `/bin/sh`) and also stops the
   marked process's descendants. Codex builds its tool shells' environment from

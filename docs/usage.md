@@ -95,6 +95,15 @@ this branch") or call the MCP tools directly:
    close a retained agent, and `revive_agent` to resume a dead session
    with a new instruction and idempotency key.
 
+A stop that closes an agent also ends every process that the agent started, also
+one that left its process tree. A process that you started stays. When a process
+survives, `stop_job` returns the outcome `stop_incomplete` and `stop_agent`
+fails with `ownership_not_proven`; both name the processes. An unfinished job is
+then `needs_reconciliation` with the reason `stop_incomplete`, a completed or
+failed job keeps its result, the session stays fenced, and `get_job` returns the
+names in `stop_incomplete`. Stop it again. PRFactory cancellation is retried by
+ATF. An interrupt that keeps the session does not end processes.
+
 For a native follow-up child, `stop_job` and `interrupt_job` request a turn
 interrupt and keep the pane/session. The reply returns promptly; only the
 correlated Claude interrupt sentinel or Codex interrupted abort confirms

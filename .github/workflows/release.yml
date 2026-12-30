@@ -80,7 +80,12 @@ jobs:
           install_dependencies
           clang --version
       - name: Gates
-        run: scripts/verify.sh
+        run: |
+          # Agents start only in a cgroup that their user owns.
+          sudo mkdir /sys/fs/cgroup/atf-ci
+          sudo chown "$(id -u)" /sys/fs/cgroup/atf-ci /sys/fs/cgroup/atf-ci/cgroup.procs
+          echo $$ | sudo tee /sys/fs/cgroup/atf-ci/cgroup.procs >/dev/null
+          scripts/verify.sh
       - name: Bundle
         run: scripts/release-build.sh "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/release"
       - uses: actions/upload-artifact@v4

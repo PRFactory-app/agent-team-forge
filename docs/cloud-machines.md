@@ -19,6 +19,8 @@ rents machines. For the full reference, see [install](install.md), [usage](usage
 - Disk that stays between stops for the full home directory of the user. It holds the ATF state directory, the
   repositories and the agent sessions.
 - A user that is not `root`. Run the agents, ATF and the script as this user.
+- cgroup v2 in which this user owns the cgroup of the daemon. A systemd user service has this. A container without
+  systemd needs a writable cgroup v2. Without it ATF starts no agent.
 
 If the machine uses systemd, run this command one time. Without it, systemd can stop the daemon when your last login
 session ends.

@@ -90,6 +90,9 @@ disposition so historical intent cannot rearm after restart. `stop_fenced`
 continues to denote explicit session close, whose pane cleanup may be deferred
 under the existing `stop_agent` semantics.
 
+`stop_incomplete:<names>` records the processes that a stop left running;
+`stop_verified` ends the validity of the earlier names after a proven stop.
+
 ## Transaction rules
 
 These are the atomic operations in `DAL/Features/Jobs/JobStore.cs`:
