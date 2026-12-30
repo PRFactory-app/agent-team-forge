@@ -345,11 +345,12 @@ public sealed partial class WorkspaceFailureTests : IDisposable
                 break;
             case "other branch":
                 ChainHarness.Git(lead, "checkout", "-b", "other");
-                expected = [$"its branch is 'other', not '{branch}'"];
+                expected = [$"its branch is 'other', not '{branch}'", "HEAD is " + ChainHarness.Git(lead, "rev-parse", "HEAD")];
                 break;
             case "detached member":
                 ChainHarness.Git(member, "checkout", "--detach");
-                expected = ["it is not on a branch"];
+                expected = ["it is not on a branch", $"the expected branch is '{saved.Members[0].Branch}'",
+                    "detached HEAD at " + ChainHarness.Git(member, "rev-parse", "HEAD")];
                 break;
             case "new root commit":
                 ChainHarness.Git(lead, "reset", "--hard", RootCommit(lead));

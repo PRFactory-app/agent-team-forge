@@ -12,6 +12,38 @@ public sealed record RepositoryManifestEntry(string Id, string Name, string Base
 [JsonSerializable(typeof(RepositoryManifestEntry[]))]
 internal sealed partial class RepositoryManifestJson : JsonSerializerContext;
 
+/// <summary>The strict check of one member's checkouts, run before a later turn of its connector job starts.</summary>
+public sealed class CheckoutProblemOfJob(PRFactoryAuthorityStore owners, PRFactoryTeamStore teams, PRFactoryWorkspaceStore workspaces,
+    PRFactoryRepositorySetStore repositorySets)
+{
+    public string? Find(JobRecord job)
+    {
+        if (job.Cwd is null || owners.OwnerOf(job.JobId) is not { } owner
+            || teams.Get(owner.Server, owner.WorkItemId) is not { } team
+            || JsonSerializer.Deserialize(team.ClaimedJson, PRFactoryWorkItemJson.Default.PRFactoryWorkItem) is not { } item
+            // Conflict work can leave a rebase open between two turns.
+            || PRFactoryWorkItems.IsConflictWork(item))
+        {
+            return null;
+        }
+        var key = $"{owner.Server}|{owner.WorkItemId:D}";
+        if (workspaces.Get(key) is not { RepositoryPath: not null } primary) { return null; }
+        var member = primary.LeadPath == job.Cwd ? null : primary.Members.FirstOrDefault(m => m.Path == job.Cwd);
+        if (member is null && primary.LeadPath != job.Cwd) { return null; }
+        foreach (var workspaceKey in new[] { key }.Concat(repositorySets.Get(key)?.Members.Select(m => m.WorkspaceKey) ?? []).Distinct())
+        {
+            if (workspaces.Get(workspaceKey) is not { RepositoryPath: { } repository, StartingSha: { } start } workspace) { continue; }
+            var (path, branch) = member is null ? (workspace.LeadPath, workspace.InternalBranch!)
+                : workspace.Members.Where(m => m.Name == member.Name).Select(m => (m.Path, m.Branch!)).Single();
+            if (JobWorktree.CheckoutProblem(repository, path, branch, start) is { } problem)
+            {
+                return $"The checkout {path} cannot be used: {problem}";
+            }
+        }
+        return null;
+    }
+}
+
 /// <summary>Validated accepted repository metadata. Server authorization remains authoritative.</summary>
 public sealed class PRFactoryRepositorySet(PRFactoryRepositorySetStore store, PRFactoryWorkspace workspaces,
     PRFactoryWorkspaceStore workspaceStore, PRFactoryHandoverStore handovers)
@@ -260,7 +292,7 @@ public sealed class PRFactoryRepositorySet(PRFactoryRepositorySetStore store, PR
         new($"Repository '{(string.IsNullOrEmpty(name) || name == id ? Path.GetFileName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path))) : name)}' ({id}): {ex.Message}");
 
     public async Task<RepositorySetSnapshot> PrepareAsync(string key, PRFactoryWorkItem item,
-        IReadOnlyList<RepositoryMapping> mappings, string[] members)
+        IReadOnlyList<RepositoryMapping> mappings, string[] members, Func<string, bool>? turnRuns = null)
     {
         var entries = await ParseAsync(item, mappings, key);
         var primary = workspaces.Get(key) ?? throw new InvalidOperationException("Primary workspace must be prepared first.");
@@ -278,7 +310,7 @@ public sealed class PRFactoryRepositorySet(PRFactoryRepositorySetStore store, PR
                     ExpectedBaseSha: entry.BaseCommitSha)
                 : new WorkspaceRequest(entry.WorkspaceKey, primary.Root, saved.RepositoryId, saved.RepositoryPath,
                     saved.Remote, saved.BaseBranch, saved.PublishBranch, saved.ReadOnly, members);
-            try { await workspaces.PrepareAsync(request); }
+            try { await workspaces.PrepareAsync(request with { TurnRuns = turnRuns }); }
             catch (WorkspacePreparationException ex) { throw InRepository(entry.Name, entry.MappingPath, entry.Id, ex); }
         }
         RepositoryManifestEntry[] manifest = [.. entries.Select(entry => new RepositoryManifestEntry(entry.Id, entry.Name, entry.BaseBranch,

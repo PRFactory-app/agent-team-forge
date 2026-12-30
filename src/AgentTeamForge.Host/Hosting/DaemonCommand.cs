@@ -248,6 +248,8 @@ public static class DaemonCommand
         var workspaceRoot = Path.Combine(state.Path, SandboxLaunch.PRFactoryWorkspaces);
         var connectorPublications = new PRFactoryPublicationStore(database);
         dispatcher.ApprovedMockup = new ApprovedMockupOfJob(authorityRows, connectorTeams, connectorWorkspaceStore).Find;
+        dispatcher.CheckoutProblem = new CheckoutProblemOfJob(authorityRows, connectorTeams, connectorWorkspaceStore,
+            new PRFactoryRepositorySetStore(database)).Find;
         var connectorHandovers = new PRFactoryHandoverStore(database);
         using var workspaceCleanup = new PhaseWorkspaceCleanup(store, connectorWorkspaceStore, connectorTeams, authorityRows, connectorHandovers,
             connectorPublications, worktreeCleanup, workspaceRoot, (server, id) => PRFactoryUploads.Read(connectorTeams, server, id));

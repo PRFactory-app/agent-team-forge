@@ -55,6 +55,8 @@ public sealed class DispatchJob : IDisposable
     /// <summary>This machine's sandbox settings, read at each sandboxed launch so a change applies to the next launch.</summary>
     /// <summary>The downloaded approved mockup that a job's agent may read, or null (PRFactory connector).</summary>
     public Func<string, string?> ApprovedMockup { get; set; } = static _ => null;
+    /// <summary>Why the checkout of a connector job is not ready for its next turn, or null. A text refuses the turn.</summary>
+    public Func<JobRecord, string?>? CheckoutProblem { get; set; }
     public Func<SandboxSettings> SandboxSettings { get; init; } = () => Agents.Backends.SandboxSettings.Default;
     string? _haltReason;
 
@@ -1012,7 +1014,7 @@ public sealed class DispatchJob : IDisposable
                     var reason = claim.Job.WorktreePath is not null && SandboxedWorktrees.Tampered(claim.Job.WorktreePath)
                         ? SandboxedWorktrees.TamperedReason : refusal.Reason;
                     log($"{run.JobId}: {reason}: {refusal.Detail}");
-                    End(run, JobStatus.Failed, reason, WorktreeRecovery(claim.Job, refusal));
+                    End(run, JobStatus.Failed, reason, refusal.Plain ? refusal.Detail : WorktreeRecovery(claim.Job, refusal));
                     // A stop or timeout during the check already ended the job; no backend ran, so its session fence is released.
                     ReconcileIfStopped(run.JobId);
                     return;
@@ -1898,6 +1900,7 @@ public sealed class DispatchJob : IDisposable
     WorktreeRefusal? PrepareWorkspace(JobRecord job, CancellationToken ct = default)
     {
         if (JobWorktree.Prepare(job, ct) is { } refusal) { return refusal; }
+        if (CheckoutProblem?.Invoke(job) is { } problem) { return new(JobWorktree.Unavailable, problem) { Plain = true }; }
         if (job is not { ParentJobId: not null, WorktreePath: null, Cwd: { } cwd } || Directory.Exists(cwd)
             || Path.GetDirectoryName(store.WorktreeRoot) is not { } state
             || !SandboxLaunch.Contains(Path.Combine(state, SandboxLaunch.PRFactoryWorkspaces), cwd))
