@@ -262,6 +262,8 @@ public sealed class FailedMemberTests
             Assert.True(File.Exists(Path.Combine(checkout.Path, "draft.txt")));
             Assert.Contains($"`{checkout.Path}`, branch `{checkout.Branch}`: 1 commit, uncommitted changes.", result, StringComparison.Ordinal);
         }
+        await Prune(h);
+        Assert.All(repositories, r => Assert.True(File.Exists(Path.Combine(r.Members.Single(m => m.Name == "writer").Path, "draft.txt"))));
     }
 
     [Fact]
@@ -320,6 +322,80 @@ public sealed class FailedMemberTests
         AssertCompleted(h);
         Assert.Single(batches.Distinct());
         Assert.True(batches.Count >= 2);
+    }
+
+    sealed class Later : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UtcNow.AddDays(2);
+    }
+
+    static async Task<List<WorktreeCleanupResult>> Prune(ChainHarness h)
+    {
+        var results = new List<WorktreeCleanupResult>();
+        await new PhaseWorkspacePrune(h.Cleanup(new Later())).RunAsync(false, results.Add, Ct);
+        return results;
+    }
+
+    [Fact]
+    public async Task Uploaded_report_with_a_block_does_not_keep_the_workspace()
+    {
+        using var h = await Run(Item(), (n, _) => n == "qa" ? "broke" : null);
+        AssertCompleted(h);
+        var lead = h.Workspaces.Get($"{ChainServer.Url}|{h.Server.Item.Id:D}")!.LeadPath;
+
+        var results = await Prune(h);
+
+        Assert.True(!Directory.Exists(lead), string.Join(" | ", results));
+    }
+
+    [Theory]
+    [InlineData("CustomStep")]
+    [InlineData("Discovery")]
+    public async Task An_html_document_stays_unchanged_and_the_stream_names_the_member(string type)
+    {
+        const string html = "<!doctype html>\n<html><body>x</body></html>";
+        var item = Item(type);
+        var mockup = type == "Discovery";
+        if (mockup) { item.ContextJson = """{"phase":"epic-mockup"}"""; }
+        else { item.ExpectedOutput = "out.html"; }
+
+        using var h = await Run(item, (n, _) => n == "qa" ? "member broke" : null,
+            (n, job) => { if (n == "lead" && !mockup) { Write(job, "out.html", html); } },
+            _ => mockup ? "```html\n" + html + "\n```" : "done");
+
+        AssertCompleted(h);
+        var result = Assert.Single(h.Server.Completions).GetProperty("resultMarkdown").GetString()!;
+        Assert.Equal(html, result.Trim());
+        Assert.Contains("member broke", Stream(h), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Publish_retry_keeps_the_text_about_the_failed_member()
+    {
+        using var h = new ChainHarness(Item("Implementation", false));
+        var hook = Path.Combine(h.Remote, "hooks", "pre-receive");
+        FakeExecutable.Write(hook, "#!/bin/sh\nexit 1\n");
+        await h.TickAsync();
+        var lead = h.Workspaces.Get($"{ChainServer.Url}|{h.Server.Item.Id:D}")!.LeadPath;
+        Turns(h, (n, _) => n == "qa" ? "broke" : null, (n, _) =>
+        {
+            if (n == "lead") { ChainHarness.Commit(lead, "feature.txt", "work"); }
+        });
+        await h.TickAsync();
+        await h.TickAsync();
+        Turns(h);
+        await h.TickAsync();
+        Assert.Single(h.Server.Failures);
+
+        File.Delete(hook);
+        var item = h.Server.Item;
+        (item.Id, item.LeaseToken, item.PublishFromWorkItemId) = (Guid.NewGuid(), Guid.NewGuid(), item.Id);
+        h.Server.Requeue();
+        await h.TickAsync();
+
+        var result = Assert.Single(h.Server.Completions).GetProperty("resultMarkdown").GetString()!;
+        Assert.Equal(2, result.Split(FailedMembersBlock.Header).Length);
+        Assert.Contains("`qa`", Stream(h), StringComparison.Ordinal);
     }
 
     [Theory]
