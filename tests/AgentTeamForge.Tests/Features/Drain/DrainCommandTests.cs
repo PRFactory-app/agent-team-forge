@@ -270,8 +270,14 @@ public sealed class DrainCommandTests
         var drain = usage[usage.IndexOf("atf " + CommandLine.UsageOf("drain"), StringComparison.Ordinal)..usage.IndexOf("## Job states", StringComparison.Ordinal)]
             .ReplaceLineEndings(" ");
 
-        Assert.Contains("limit of 2 minutes", drain, StringComparison.Ordinal);
-        Assert.Contains("handover, the daemon stop and the check together take at most 5 minutes", drain, StringComparison.Ordinal);
+        var sentences = System.Text.RegularExpressions.Regex.Split(drain, @"(?<=\.)\s+");
+        Assert.Equal(["2 minutes", "5 minutes"],
+            System.Text.RegularExpressions.Regex.Matches(drain, @"\d+ minutes").Select(m => m.Value).Distinct().Order());
+        Assert.All(sentences.Where(s => s.Contains("2 minutes", StringComparison.Ordinal)),
+            s => Assert.Contains("check", s, StringComparison.OrdinalIgnoreCase));
+        var total = Assert.Single(sentences, s => s.Contains("5 minutes", StringComparison.Ordinal));
+        Assert.All<string>(["handover", "daemon stop", "check"],
+            part => Assert.Contains(part, total, StringComparison.OrdinalIgnoreCase));
     }
 
     static string Usage()
