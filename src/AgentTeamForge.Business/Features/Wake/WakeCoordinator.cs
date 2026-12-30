@@ -96,6 +96,25 @@ public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<
         }
     }
 
+    static string JobNotice(WakeSnapshot snapshot, bool reminder)
+    {
+        var needsAction = snapshot.NeedsAction;
+        var finished = snapshot.Unread - needsAction;
+        var counts = new List<string>();
+        if (finished > 0) { counts.Add($"{finished} job(s) finished"); }
+        if (needsAction > 0) { counts.Add($"{needsAction} job(s) need action ({JobStatus.NeedsReconciliation})"); }
+        return "[AgentTeamForge wake] "
+            + (reminder ? "Reminder: nothing new happened since the last wake message. Still unread: " : "")
+            + $"{string.Join(", ", counts)} (job revision {snapshot.LatestSeq}). "
+            // A fixed reason code and a number: still no result content.
+            + (snapshot.PolicyBlocked > 0
+                ? $"{snapshot.PolicyBlocked} of the finished job(s) stopped with {JobReasons.ProviderPolicyBlock}: select a different backend, do not retry. " : "")
+            + (needsAction > 0
+                ? $"To list the jobs that need action, call mcp__agentteamforge__list_jobs with status={JobStatus.NeedsReconciliation} and unread=true. " : "")
+            + (finished > 0 ? "To list all unread jobs, call mcp__agentteamforge__list_jobs with unread=true. " : "")
+            + "Then call get_job.";
+    }
+
     public async Task TickAsync(CancellationToken cancellationToken = default)
     {
         if (now() >= nextPrune)
@@ -173,7 +192,8 @@ public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<
             string? blocker = null;
             if (snapshot.BlockedJobId is { } followUp && (blocker = store.BlockingJob(followUp)) is null) { continue; }
             // Notice-only: result content stays in get_job, and only a blocked follow-up names job IDs. The external notice carries the inbox
-            // revision because Claude Code silently drops a channel message repeating the previous body within 30s.
+            // revision because Claude Code silently drops a channel message repeating the previous body within 30s. The job
+            // notice carries its latest event number for the same reason: different jobs can give the same counts.
             var notice = snapshot.BlockedJobId is not null
                 ? $"[AgentTeamForge wake] Follow-up {snapshot.BlockedJobId} is accepted but blocked by job {blocker} ({JobReasons.ParentNeedsReconciliation}). "
                     + $"Call mcp__agentteamforge__get_job with job_id={blocker}. To release the session, call mcp__agentteamforge__stop_job with job_id={blocker}; "
@@ -182,11 +202,7 @@ public sealed class WakeCoordinator(WakeStore store, IWakePoster poster, Action<
                 ? "[AgentTeamForge wake] An interactive agent is idle without a native completion. Call mcp__agentteamforge__list_jobs and mcp__agentteamforge__get_job."
                 : snapshot.External
                 ? $"[AgentTeamForge wake] {snapshot.Unread} external message(s) await reading (inbox revision {snapshot.LatestSeq}). Call mcp__agentteamforge__external_read or mcp__agentteamforge__read_messages."
-                : $"[AgentTeamForge wake] {snapshot.Unread} job(s) finished or need attention. "
-                    // A fixed reason code and a number: still no result content.
-                    + (snapshot.PolicyBlocked > 0
-                        ? $"{snapshot.PolicyBlocked} job(s) stopped with {JobReasons.ProviderPolicyBlock}: select a different backend, do not retry. " : "")
-                    + "Call mcp__agentteamforge__list_jobs with unread=true, then get_job.";
+                : JobNotice(snapshot, reminder: !isNew);
             string reason;
             try { reason = await poster.PostWithReasonAsync(target, notice, cancellationToken); }
             catch (Exception ex) when (ex is not OperationCanceledException)

@@ -56,7 +56,9 @@ this branch") or call the MCP tools directly:
    independent jobs back to back.
 2. **Yield.** Save each `job_id` and end the turn. Do not run a watcher or poll
    while native wake is available.
-3. **On wake,** call `list_jobs` and `get_job(job_id=...)` for the result.
+3. **On wake,** if jobs need action, list them first with
+   `list_jobs(status="needs_reconciliation", unread=true)`. Then call
+   `list_jobs` and `get_job(job_id=...)` for the result.
    `get_job_output(job_id=...)` shows live output of a job still running.
 4. **Follow up** on a finished job with
    `follow_up(job_id=..., instruction=..., idempotency_key="task-1-b")`. It
@@ -335,6 +337,9 @@ from.
 
 When a job finishes, its result is stored first; then the lead's host gets a
 short notice naming `list_jobs` and `get_job`. The notice carries no result.
+A job notice counts finished jobs and jobs that need action
+(`needs_reconciliation`) separately. A repeated job notice with nothing new says
+that it is a reminder.
 See [ADR 0005](adr/0005-native-wake.md).
 
 A follow-up that ATF already accepted can become blocked, when a job in front
