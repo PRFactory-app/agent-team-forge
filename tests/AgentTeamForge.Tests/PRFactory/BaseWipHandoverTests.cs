@@ -890,6 +890,42 @@ public sealed class BaseWipHandoverTests
         File.WriteAllText(Path.Combine(cwd, "docs/PRF-42/qa.md"), "# Notes");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Wip_push_waits_while_the_lead_is_off_its_branch_and_continues_on_return(bool detached)
+    {
+        using var h = new ChainHarness(Work("Implementation"));
+        h.Server.BaseWipSupported = true;
+        Task Tick() => h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+        await Tick();
+        var (lead, _) = h.StartOne();
+        var branch = JobWorktree.Branch(lead.Cwd!)!;
+        var head = ChainHarness.Commit(lead.Cwd!, "work.txt", "committed");
+        var wip = WipPublisher.BranchName(Environment.MachineName, "PRF-42");
+        ChainHarness.Git(lead.Cwd!, detached ? ["checkout", "--detach"] : ["checkout", "-b", "elsewhere"]);
+        var before = h.RemoteHead(wip);
+        var reports = h.Server.WipReports.Count;
+
+        await Tick();
+        await Tick();
+        Assert.Equal(before, h.RemoteHead(wip));
+        Assert.Equal(reports, h.Server.WipReports.Count);
+
+        ChainHarness.Git(lead.Cwd!, "checkout", branch);
+        await Tick();
+        Assert.Equal(head, h.RemoteHead(wip));
+
+        ChainHarness.Git(lead.Cwd!, "checkout", "--detach");
+        var stray = ChainHarness.Commit(lead.Cwd!, "detached.txt", "not on the branch");
+        await Tick();
+        ChainHarness.Git(lead.Cwd!, "checkout", branch);
+        await Tick();
+        Assert.Equal(head, h.RemoteHead(wip));
+        Assert.DoesNotContain(h.Server.WipReports, r => r.GetProperty("headSha").GetString() == stray);
+        Assert.Empty(h.Server.Failures);
+    }
+
     [Fact]
     public async Task Refinement_completes_without_any_wip_publication()
     {

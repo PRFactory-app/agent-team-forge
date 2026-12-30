@@ -328,6 +328,34 @@ public sealed class WorkspaceTests
     }
 
     [Fact]
+    public async Task Wip_publication_pushes_the_branch_tip_and_not_a_detached_head()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "the git stand-in is a shell script");
+        using var f = new WorkspaceFixture();
+        var workspace = await f.Workspaces.PrepareAsync(f.Request);
+        var tip = Commit(workspace.LeadPath, "work.txt", "saved");
+        Git(workspace.LeadPath, "checkout", "--detach");
+        var detached = Commit(workspace.LeadPath, "detached.txt", "stray");
+        Git(workspace.LeadPath, "checkout", workspace.InternalBranch!);
+        // Detaches directly after the branch check, as an agent can between two git commands.
+        var program = f.Root.File("git");
+        FakeExecutable.Write(program, "#!/bin/sh\ncase \" $* \" in *\" symbolic-ref HEAD \"*) git \"$@\"; code=$?; git \"$1\" \"$2\" checkout -q "
+            + detached + "; exit $code;; esac\nexec git \"$@\"\n");
+        var publisher = new WipPublisher(new PRFactoryHandoverStore(f.Db), async (_, effect, _) => { await effect(); return true; });
+        var branch = WipPublisher.BranchName("Machine One", "PRF-7");
+        JobWorktree.GitProgram.Value = program;
+        try
+        {
+            var published = await publisher.PublishAsync(Guid.NewGuid(), workspace, branch, (_, sha) => Task.FromResult("receipt:" + sha),
+                ct: TestContext.Current.CancellationToken);
+            Assert.Equal(tip, published.HeadSha);
+        }
+        finally { JobWorktree.GitProgram.Value = null; }
+        Assert.Equal(tip, Git(f.Repo, "ls-remote", "--heads", "origin", "refs/heads/" + branch).Split('\t')[0]);
+        Assert.Equal(detached, Git(workspace.LeadPath, "rev-parse", "HEAD"));
+    }
+
+    [Fact]
     public async Task Lost_release_reply_retries_same_identity_and_cleanup_waits_for_receipt()
     {
         using var f = new WorkspaceFixture();
