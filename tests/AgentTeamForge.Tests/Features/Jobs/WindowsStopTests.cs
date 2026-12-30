@@ -33,9 +33,10 @@ public sealed class WindowsStopTests
         }
     }
 
-    sealed class Reader : IInteractiveTranscriptReader
+    sealed class Reader(bool completed) : IInteractiveTranscriptReader
     {
-        public InteractiveTranscript? Read(InteractiveLaunch launch, string correlationMarker, DateTimeOffset started) => new("session-1", null);
+        public InteractiveTranscript? Read(InteractiveLaunch launch, string correlationMarker, DateTimeOffset started) =>
+            new("session-1", completed ? "done" : null, Completed: completed);
         public string? FindPiSessionDirectory(string root, string sessionId) => null;
     }
 
@@ -58,7 +59,7 @@ public sealed class WindowsStopTests
 
     static async Task<Running> Start(WindowsAgents agents, JobFixture f, bool tab = false, int detached = 1, string key = "run",
         Func<nint>? createJob = null, bool throwOnTerminate = false, Func<WtTabControl, IWtTabControl>? wrap = null,
-        Action<string>? beforeStart = null, Func<SubmitJobRequest, JobView>? submit = null)
+        Action<string>? beforeStart = null, Func<SubmitJobRequest, JobView>? submit = null, bool completed = false)
     {
         var job = submit?.Invoke(new SubmitJobRequest(key, "work", null, false)) ?? f.Submit(key);
         WindowsStubBackend? stub = null;
@@ -67,7 +68,7 @@ public sealed class WindowsStopTests
         if (tab)
         {
             control = agents.Tabs(detached, gap: detached > 0);
-            interactive = new WtInteractiveBackend(wrap?.Invoke(control) ?? control, new Reader(), InteractiveAgentKind.Claude, agents.Dir);
+            interactive = new WtInteractiveBackend(wrap?.Invoke(control) ?? control, new Reader(completed), InteractiveAgentKind.Claude, agents.Dir);
         }
         else { stub = new WindowsStubBackend(agents, detached) { CreateJob = createJob, ThrowOnTerminate = throwOnTerminate }; }
         var catalog = new BackendCatalog().Register("fake", () => (IJobBackend?)interactive ?? stub!);
@@ -172,6 +173,83 @@ public sealed class WindowsStopTests
         Assert.True(r.Programs[0].HasExited);
         Assert.False(f.Store.IsSessionFenced(job.JobId));
         Assert.Null(View(f, job.JobId).StopIncomplete);
+    }
+
+    /// <summary>Gives the tab of the run a handle that can list its processes but not end them, or a full one.</summary>
+    static string JobName(WindowsAgents agents, Running r) =>
+        WtTabControl.RunJobName(WtInteractiveBackend.FindRecoveredLaunch(agents.Dir, InteractiveAgentKind.Claude, r.Job.JobId)!.AgentName);
+
+    /// <summary>Gives the tab of the run a handle that can list its processes but not end them, or a full one.</summary>
+    static void ReplaceTabHandle(Running r, string jobName, uint access)
+    {
+        var handle = WindowsRunJobs.OpenJobObject(access, false, jobName);
+        Assert.NotEqual(0, handle);
+        WindowsRunJobs.Replace(r.Correlation, handle);
+    }
+
+    [Fact]
+    public async Task Incomplete_stop_of_a_completed_tab_can_be_retried()
+    {
+        using var agents = new WindowsAgents();
+        using var f = new JobFixture();
+        using var r = await Start(agents, f, tab: true, completed: true);
+        var jobName = JobName(agents, r);
+        await Done(r);
+        var result = f.Store.GetJob(r.Job.JobId)!;
+        Assert.Equal(JobStatus.Completed, result.Status);
+        ReplaceTabHandle(r, jobName, Query);
+
+        // The first stop closes the idle tab; the retry has no idle session left.
+        foreach (var attempt in new[] { 1, 2 })
+        {
+            var stopped = Agent(f, r).Execute(r.Job.JobId);
+
+            Assert.True(stopped.Error == JobErrors.OwnershipNotProven, $"stop {attempt}: {stopped.Outcome}");
+            Assert.Contains($"(PID {r.Programs[0].Id})", stopped.Detail, StringComparison.Ordinal);
+            Assert.False(r.Programs[0].HasExited);
+        }
+
+        ReplaceTabHandle(r, jobName, AllAccess);
+        var last = Agent(f, r).Execute(r.Job.JobId);
+
+        Assert.Equal((null, "agent_stopped"), (last.Error, last.Outcome));
+        Assert.True(r.Programs[0].HasExited);
+        var view = View(f, r.Job.JobId);
+        Assert.Null(view.StopIncomplete);
+        Assert.Equal((JobStatus.Completed, result.ReasonCode, "done"), (view.Status, view.ReasonCode, view.Result));
+    }
+
+    [Fact]
+    public async Task Error_while_a_retained_tab_is_closed_is_an_incomplete_stop()
+    {
+        using var agents = new WindowsAgents();
+        using var f = new JobFixture();
+        FailingStop? control = null;
+        using var r = await Start(agents, f, tab: true, completed: true, wrap: inner => control = new FailingStop(inner));
+        var jobName = JobName(agents, r);
+        await Done(r);
+        var before = View(f, r.Job.JobId);
+        ReplaceTabHandle(r, jobName, Query);
+        var survivors = WindowsRunJobs.Check([r.Correlation]).Processes;
+        Assert.True(survivors.Count >= 3, string.Join(", ", survivors));
+
+        var stopped = Agent(f, r).Execute(r.Job.JobId);
+
+        Assert.Equal(JobErrors.OwnershipNotProven, stopped.Error);
+        Assert.Contains("An error occurred while ATF ended the processes: test failure", stopped.Detail, StringComparison.Ordinal);
+        Assert.All(survivors, p => Assert.Contains(p, stopped.Detail, StringComparison.Ordinal));
+        var view = View(f, r.Job.JobId);
+        Assert.Equal(stopped.Detail, view.StopIncomplete);
+        Assert.Equal(stopped.Detail, f.NewStore().IncompleteStop(r.Job.JobId));
+        Assert.Equal((before.Status, before.ReasonCode, before.Result), (view.Status, view.ReasonCode, view.Result));
+
+        control!.Fail = false;
+        ReplaceTabHandle(r, jobName, AllAccess);
+        var second = Agent(f, r).Execute(r.Job.JobId);
+
+        Assert.Equal((null, "agent_stopped"), (second.Error, second.Outcome));
+        Assert.All(r.Programs, p => Assert.True(p.HasExited));
+        Assert.Null(View(f, r.Job.JobId).StopIncomplete);
     }
 
     [Theory]

@@ -210,9 +210,14 @@ public sealed class StopAgent(JobStore store, BoundPrincipal principal, BackendC
             }
             else
             {
-                stopped = job.SessionId is { } sessionId
-                    && backend is IInteractiveSessionStop interactive && interactive.StopIdleSession(sessionId);
-                if (OperatingSystem.IsWindows() && ProofStop(job, backend, stopped) is { } proven) { return proven; }
+                Exception? closeError = null;
+                try
+                {
+                    stopped = job.SessionId is { } sessionId
+                        && backend is IInteractiveSessionStop interactive && interactive.StopIdleSession(sessionId);
+                }
+                catch (Exception ex) when (OperatingSystem.IsWindows() && backend is WtInteractiveBackend && IsTabStopError(ex)) { closeError = ex; }
+                if (OperatingSystem.IsWindows() && ProofStop(job, backend, stopped, closeError) is { } proven) { return proven; }
                 if (job.Status == JobStatus.NeedsReconciliation)
                 {
                     var runs = store.GetRuns(job.JobId);
@@ -239,30 +244,39 @@ public sealed class StopAgent(JobStore store, BoundPrincipal principal, BackendC
         }
     }
 
+    static bool IsTabStopError(Exception ex) =>
+        ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception;
+
     /// <summary>
     /// Windows: ends what is left in the Job Objects of a finished or uncertain job. Null when there is nothing for the proof
     /// to do, so the ordinary stop goes on.
     /// </summary>
-    JobResult? ProofStop(JobRecord job, IJobBackend? backend, bool closedIdle)
+    JobResult? ProofStop(JobRecord job, IJobBackend? backend, bool closedIdle, Exception? error)
     {
-        if (!(job.Status is JobStatus.Failed or JobStatus.NeedsReconciliation || job.Status == JobStatus.Completed && closedIdle))
+        // An incomplete stop may have closed the idle session already, so a retry must not depend on closing it again.
+        var incomplete = store.IncompleteStop(job.JobId) is not null;
+        // A failed close of the tab is an incomplete stop, whatever the job or its proof says.
+        if (error is null)
         {
-            return null;
-        }
-        var check = AgentProcesses.Check(store, job.JobId);
-        if (check.Proof == RunProof.None
-            || check.Proof == RunProof.Ended && job.Status != JobStatus.NeedsReconciliation && store.IncompleteStop(job.JobId) is null)
-        {
-            return null;
+            if (!(job.Status is JobStatus.Failed or JobStatus.NeedsReconciliation
+                || job.Status == JobStatus.Completed && (closedIdle || incomplete)))
+            {
+                return null;
+            }
+            var proof = AgentProcesses.Check(store, job.JobId).Proof;
+            if (proof == RunProof.None && !(closedIdle && incomplete)
+                || proof == RunProof.Ended && job.Status != JobStatus.NeedsReconciliation && !incomplete)
+            {
+                return null;
+            }
         }
         if (!store.TryFenceSessionForStop(job.JobId))
         {
             return JobResult.Fail(JobErrors.ParentNotReady, "Another turn in this agent session started; stop that job (stop_job) or retry stop_agent after it ends.");
         }
-        Exception? error = null;
         try { (backend as WtInteractiveBackend)?.StopOwnedJob(job.JobId); }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or System.ComponentModel.Win32Exception) { error = ex; }
-        check = AgentProcesses.End(store, job.JobId);
+        catch (Exception ex) when (IsTabStopError(ex)) { error ??= ex; }
+        var check = AgentProcesses.End(store, job.JobId);
         if (error is not null || check.NotEnded())
         {
             var sentence = AgentProcesses.StopSentence(check, error);
