@@ -620,6 +620,47 @@ public sealed class BaseWipHandoverTests
         return (h, workspace.Root);
     }
 
+    /// <summary>Build output in the released lead checkout, which git reports as bin/Debug/ and obj/.</summary>
+    static void AddBuildOutput(ChainHarness h, string lead)
+    {
+        File.AppendAllText(Path.Combine(h.Repo, ".git", "info", "exclude"), "[Dd]ebug/\n**/[Bb]in/*\n[Oo]bj/\n.env\n");
+        foreach (var file in new[] { "src/App/bin/Debug/app.dll", "src/App/obj/app.cache" })
+        {
+            var path = Path.Combine(lead, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "x");
+        }
+    }
+
+    [Fact]
+    public async Task A_released_workspace_with_only_build_output_is_removed()
+    {
+        var (h, root) = await ReleasedAsync(null);
+        using var _ = h;
+        var lead = Path.Combine(root, "lead");
+        AddBuildOutput(h, lead);
+
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+
+        Assert.False(Directory.Exists(lead), string.Join('\n', h.Logs));
+        Assert.DoesNotContain(h.Logs, l => l.Contains("cleanup refused", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task A_released_workspace_with_an_ignored_file_is_refused_and_stays()
+    {
+        var (h, root) = await ReleasedAsync(null);
+        using var _ = h;
+        var lead = Path.Combine(root, "lead");
+        AddBuildOutput(h, lead);
+        File.WriteAllText(Path.Combine(lead, ".env"), "SECRET=1");
+
+        await h.Adapter(baseWip: true).TickAsync(ChainHarness.Machine, TestContext.Current.CancellationToken);
+
+        Assert.Contains(h.Logs, l => l.Contains("Workspace has ignored files; cleanup refused.", StringComparison.Ordinal));
+        Assert.Equal("SECRET=1", File.ReadAllText(Path.Combine(lead, ".env")));
+    }
+
     // T27
     [Fact]
     public async Task A_released_workspace_with_an_approved_mockup_is_removed()

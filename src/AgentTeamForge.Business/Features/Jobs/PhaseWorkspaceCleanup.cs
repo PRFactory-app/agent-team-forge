@@ -432,8 +432,7 @@ public sealed class PhaseWorkspaceCleanup(JobStore jobs, PRFactoryWorkspaceStore
         {
             if (InTicket(name)) { continue; } // Each file of the ticket folder is examined above.
             var directory = name.EndsWith('/');
-            var last = name.TrimEnd('/').Split('/')[^1];
-            var disposable = WorktreeCleanup.Disposable.Contains(last, StringComparer.Ordinal);
+            var disposable = WorktreeCleanup.IsBuildOutput(name);
             if (directory && (folder + "/").StartsWith(name, StringComparison.Ordinal))
             {
                 var inside = await Listed(path, ct, "ls-files", "--others", "-z", "--", ":(top,literal)" + name.TrimEnd('/'));
