@@ -7,7 +7,7 @@ public sealed record WorkspaceRequest(string Key, string OwnedRoot, string? Repo
     string? Remote, string? BaseBranch, string? PublishBranch, bool ReadOnly, string[] Members,
     string? PriorBranch = null, string? PriorSha = null, string? StartFromBranch = null,
     string? StartCommitSha = null, bool ProjectInit = false, string? ExpectedBaseSha = null, bool ExactWipTip = false,
-    bool BaseFromItem = false, IReadOnlyList<RequiredCommit>? RequiredCommits = null);
+    bool BaseFromItem = false, IReadOnlyList<RequiredCommit>? RequiredCommits = null, Func<string, bool>? TurnRuns = null);
 
 /// <summary>A commit that the preparation must be able to fetch; its failure names it.</summary>
 public sealed record RequiredCommit(string Name, string Branch, string Sha);
@@ -91,7 +91,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
                 {
                     throw new InvalidOperationException("Workspace request changed after acceptance.");
                 }
-                await Materialize(saved);
+                await Materialize(saved, request.TurnRuns);
                 return saved;
             }
             if (request.Members.Distinct(StringComparer.Ordinal).Count() != request.Members.Length)
@@ -150,7 +150,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
         finally { gate.Release(); }
     }
 
-    static async Task Materialize(WorkspaceSnapshot snapshot)
+    static async Task Materialize(WorkspaceSnapshot snapshot, Func<string, bool>? turnRuns = null)
     {
         PrivateFiles.CreateDirectory(snapshot.Root);
         PrivateFiles.CreateDirectory(snapshot.StagingPath);
@@ -161,7 +161,8 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
             return;
         }
         await ValidateRemote(PreparationGit, snapshot.RepositoryPath, snapshot.Remote);
-        if (JobWorktree.PrepareCheckout(snapshot.RepositoryPath, snapshot.LeadPath, snapshot.InternalBranch!, snapshot.StartingSha!) is { } lead)
+        if (JobWorktree.PrepareCheckout(snapshot.RepositoryPath, snapshot.LeadPath, snapshot.InternalBranch!, snapshot.StartingSha!,
+            turnRuns is null ? null : () => turnRuns("lead")) is { } lead)
         {
             throw new WorkspacePreparationException(lead.Existing
                 ? $"The existing lead workspace {snapshot.LeadPath} cannot be used: {lead.Detail}"
@@ -169,7 +170,8 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
         }
         foreach (var member in snapshot.Members)
         {
-            if (JobWorktree.PrepareCheckout(snapshot.RepositoryPath, member.Path, member.Branch!, snapshot.StartingSha!) is { } refusal)
+            if (JobWorktree.PrepareCheckout(snapshot.RepositoryPath, member.Path, member.Branch!, snapshot.StartingSha!,
+                turnRuns is null ? null : () => turnRuns(member.Name)) is { } refusal)
             {
                 throw new WorkspacePreparationException(refusal.Existing
                     ? $"The existing workspace {member.Path} of team member '{member.Name}' cannot be used: {refusal.Detail}"

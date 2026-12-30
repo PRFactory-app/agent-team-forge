@@ -163,10 +163,14 @@ sealed class ChainServer(PRFactoryWorkItem item)
         throw new System.Diagnostics.UnreachableException();
     }
 
+    /// <summary>A callback during a request, for what happens in the middle of a tick.</summary>
+    public Action<string>? OnRequest { get; set; }
+
     HttpResponseMessage Reply(HttpRequestMessage request)
     {
         lock (this)
         {
+            OnRequest?.Invoke(request.RequestUri!.AbsolutePath);
             if (Intercept?.Invoke(request) is { } intercepted) { return intercepted; }
             var path = request.RequestUri!.AbsolutePath;
             if (path == "/api/worker/capabilities")

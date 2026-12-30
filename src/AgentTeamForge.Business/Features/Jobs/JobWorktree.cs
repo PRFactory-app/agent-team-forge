@@ -62,21 +62,25 @@ public static partial class JobWorktree
 
     /// <summary>Prepare from the persisted SHA, never resolve a moving branch on recovery.</summary>
     public static bool Prepare(string repository, string path, string branch, string startingSha, CancellationToken cancellationToken = default) =>
-        PrepareCheckout(repository, path, branch, startingSha, cancellationToken) is null;
+        PrepareCheckout(repository, path, branch, startingSha, cancellationToken: cancellationToken) is null;
 
     /// <summary>
     /// Like the bool form, and says why the checkout is not ready; null means ready. A check of an existing checkout that did not finish
-    /// throws <see cref="WorkspaceCheckIncompleteException"/>.
+    /// throws <see cref="WorkspaceCheckIncompleteException"/>. While <paramref name="turnRuns"/> says that an agent works in the checkout,
+    /// only the branch of the step is checked, not what is checked out.
     /// </summary>
-    public static CheckoutRefusal? PrepareCheckout(string repository, string path, string branch, string startingSha, CancellationToken cancellationToken = default)
+    public static CheckoutRefusal? PrepareCheckout(string repository, string path, string branch, string startingSha,
+        Func<bool>? turnRuns = null, CancellationToken cancellationToken = default)
     {
         if (!IsCommitSha(startingSha)) { return new(Directory.Exists(path), $"the starting commit '{startingSha}' is not a full commit SHA"); }
         if (Directory.Exists(path))
         {
-            // A sandboxed agent works in this checkout now: it was checked before the agent started, daemon git refuses there until the
-            // agent ends, and the next preparation after that checks it again. In use is not lost.
-            return SandboxedWorktrees.IsLive(path) ? null
-                : ExistingProblem(repository, path, branch, startingSha) is { } problem ? new(true, problem) : null;
+            bool InUse() => SandboxedWorktrees.IsLive(path) || turnRuns?.Invoke() == true;
+            var relaxed = InUse();
+            var problem = ExistingProblem(repository, path, branch, startingSha, relaxed);
+            // A turn can start during the strict check: ask again before the refusal counts.
+            if (problem is not null && !relaxed && InUse()) { problem = ExistingProblem(repository, path, branch, startingSha, true); }
+            return problem is null ? null : new(true, problem);
         }
         PrivateFiles.CreateDirectory(Path.GetDirectoryName(path)!);
         string[] args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
@@ -125,23 +129,57 @@ public static partial class JobWorktree
     }
 
     /// <summary>The first check that an existing checkout does not pass; a failed git command is its own reason, never a "no".</summary>
-    static string? ExistingProblem(string repository, string path, string branch, string startingSha)
+    static string? ExistingProblem(string repository, string path, string branch, string startingSha, bool relaxed)
     {
+        // Daemon git is refused in a live sandboxed checkout; the mapped repository shares its branches.
+        var sandboxed = SandboxedWorktrees.IsLive(path);
         string[] args = ["rev-parse", "--show-prefix"];
-        var outcome = CheckOutcome(path, args);
-        if (Output(outcome) is not { } prefix) { return GitReason.Describe(args, outcome); }
-        if (prefix.Length != 0) { return "it is not the root of a git worktree"; }
-
-        args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
-        outcome = CheckOutcome(path, args);
-        if (Output(outcome) is not { } actual) { return outcome.Result is { ExitCode: 1 } ? "it is not on a branch" : GitReason.Describe(args, outcome); }
-        if (actual != branch) { return $"its branch is '{actual}', not '{branch}'"; }
-
-        args = ["merge-base", "--is-ancestor", startingSha, "HEAD"];
-        outcome = CheckOutcome(path, args);
-        if (Output(outcome) is null)
+        GitOutcome outcome;
+        if (!sandboxed)
         {
-            return outcome.Result is { ExitCode: 1 } ? $"its HEAD does not contain the starting commit {startingSha}" : GitReason.Describe(args, outcome);
+            outcome = CheckOutcome(path, args);
+            if (Output(outcome) is not { } prefix) { return GitReason.Describe(args, outcome); }
+            if (prefix.Length != 0) { return "it is not the root of a git worktree"; }
+        }
+
+        if (relaxed)
+        {
+            args = ["rev-parse", "--verify", "--quiet", $"refs/heads/{branch}"];
+            outcome = CheckOutcome(repository, args);
+            if (Output(outcome) is null)
+            {
+                return outcome.Result is { ExitCode: 1 } ? $"the branch '{branch}' does not exist" : GitReason.Describe(args, outcome);
+            }
+            args = ["merge-base", "--is-ancestor", startingSha, $"refs/heads/{branch}"];
+            outcome = CheckOutcome(repository, args);
+            if (Output(outcome) is null)
+            {
+                return outcome.Result is { ExitCode: 1 } ? $"its branch '{branch}' does not contain the starting commit {startingSha}" : GitReason.Describe(args, outcome);
+            }
+            if (sandboxed) { return null; }
+        }
+        else
+        {
+            args = ["symbolic-ref", "--quiet", "--short", "HEAD"];
+            outcome = CheckOutcome(path, args);
+            if (Output(outcome) is not { } actual)
+            {
+                if (outcome.Result is not { ExitCode: 1 }) { return GitReason.Describe(args, outcome); }
+                var (at, tip) = Commits(path, branch);
+                return $"it is not on a branch ({(at is null ? "HEAD has no commit" : "detached HEAD at " + at)}); the expected branch is '{branch}'" + TipText(branch, at, tip);
+            }
+            if (actual != branch)
+            {
+                var (at, tip) = Commits(path, branch);
+                return $"its branch is '{actual}', not '{branch}'; {(at is null ? "HEAD has no commit" : "HEAD is " + at)}" + TipText(branch, at, tip);
+            }
+
+            args = ["merge-base", "--is-ancestor", startingSha, "HEAD"];
+            outcome = CheckOutcome(path, args);
+            if (Output(outcome) is null)
+            {
+                return outcome.Result is { ExitCode: 1 } ? $"its HEAD does not contain the starting commit {startingSha}" : GitReason.Describe(args, outcome);
+            }
         }
 
         args = ["rev-parse", "--path-format=absolute", "--git-common-dir"];
@@ -151,6 +189,18 @@ public static partial class JobWorktree
         if (Output(outcome) is not { } expected) { return GitReason.Describe(args, outcome); }
         return own == expected ? null : "it belongs to a different repository";
     }
+
+    /// <summary>The commit of HEAD and of the tip of the expected branch; null where there is none.</summary>
+    static (string? Head, string? Tip) Commits(string path, string branch) =>
+        (Output(CheckOutcome(path, ["rev-parse", "--verify", "--quiet", "HEAD"])),
+         Output(CheckOutcome(path, ["rev-parse", "--verify", "--quiet", $"refs/heads/{branch}"])));
+
+    static string TipText(string branch, string? head, string? tip) =>
+        tip is null ? $"; the branch '{branch}' does not exist" : tip == head ? "" : $"; the tip of '{branch}' is {tip}";
+
+    /// <summary>The strict check of an existing checkout between two turns: null when it is on its branch and usable.</summary>
+    public static string? CheckoutProblem(string repository, string path, string branch, string startingSha) =>
+        !Directory.Exists(path) ? null : PrepareCheckout(repository, path, branch, startingSha)?.Detail;
 
     /// <summary>Trimmed stdout on exit code 0, otherwise null.</summary>
     static string? Output(GitOutcome outcome) => outcome.Result is { ExitCode: 0 } result ? result.Output.Trim() : null;
@@ -698,7 +748,11 @@ public static partial class JobWorktree
 public sealed record CheckoutRefusal(bool Existing, string Detail);
 
 /// <summary>Why a job's worktree cannot serve it: a reason code for the job and the failed check for the operator.</summary>
-public sealed record WorktreeRefusal(string Reason, string Detail);
+public sealed record WorktreeRefusal(string Reason, string Detail)
+{
+    /// <summary>The text is complete by itself: a failed turn gets no recovery advice after it.</summary>
+    public bool Plain { get; init; }
+}
 
 /// <summary>A git validation of an existing checkout did not finish: the checkout is not proven invalid, so the work is retried later.</summary>
 public sealed class WorkspaceCheckIncompleteException(string message) : TimeoutException(message);
