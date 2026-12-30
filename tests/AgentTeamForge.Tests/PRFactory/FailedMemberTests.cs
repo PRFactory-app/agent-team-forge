@@ -377,7 +377,8 @@ public sealed class FailedMemberTests
         FakeExecutable.Write(hook, "#!/bin/sh\nexit 1\n");
         await h.TickAsync();
         var lead = h.Workspaces.Get($"{ChainServer.Url}|{h.Server.Item.Id:D}")!.LeadPath;
-        Turns(h, (n, _) => n == "qa" ? "broke" : null, (n, _) =>
+        var source = h.Server.Item.LeaseToken!.Value;
+        Turns(h, (n, _) => n == "qa" ? $"broke\n{source:D}\n{source:N}" : null, (n, _) =>
         {
             if (n == "lead") { ChainHarness.Commit(lead, "feature.txt", "work"); }
         });
@@ -391,11 +392,18 @@ public sealed class FailedMemberTests
         var item = h.Server.Item;
         (item.Id, item.LeaseToken, item.PublishFromWorkItemId) = (Guid.NewGuid(), Guid.NewGuid(), item.Id);
         h.Server.Requeue();
-        await h.TickAsync();
+        h.Server.Lines.Clear();
+        // A restarted daemon: its client never saw the lease of the source item.
+        await h.Adapter(client: h.Server.Client()).TickAsync(h.MachineId, Ct);
 
         var result = Assert.Single(h.Server.Completions).GetProperty("resultMarkdown").GetString()!;
         Assert.Equal(2, result.Split(FailedMembersBlock.Header).Length);
-        Assert.Contains("`qa`", Stream(h), StringComparison.Ordinal);
+        foreach (var text in new[] { result, Stream(h) })
+        {
+            Assert.Contains("broke", text, StringComparison.Ordinal);
+            Assert.DoesNotContain(source.ToString("D"), text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(source.ToString("N"), text, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Theory]
