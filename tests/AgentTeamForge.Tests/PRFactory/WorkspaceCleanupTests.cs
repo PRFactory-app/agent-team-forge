@@ -172,6 +172,65 @@ public sealed class WorkspaceCleanupTests
         Assert.False(Directory.Exists(phase.Child));
     }
 
+    const string BuildRules = "[Dd]ebug/\n**/[Bb]in/*\n[Oo]bj/\n";
+
+    static Task<Phase> FinishWithBuildOutput(string rules = "") => Phase.Finish((lead, path) =>
+    {
+        if (!lead) { return; }
+        Write(path, "src/App/bin/Debug/app.dll", "x");
+        Write(path, "src/App/obj/app.cache", "x");
+    }, prepare: h => File.AppendAllText(Path.Combine(h.Repo, ".git/info/exclude"), BuildRules + rules));
+
+    [Fact]
+    public async Task Build_output_that_git_reports_below_bin_does_not_stop_the_removal()
+    {
+        using var f = await FinishWithBuildOutput();
+        Assert.Contains("!! src/App/bin/Debug/", Git(f.Lead, "status", "--porcelain", "--ignored=matching"));
+
+        Assert.Equal("would_remove", (await f.One(dryRun: true)).Outcome);
+        Removed(f, await f.One());
+    }
+
+    [Theory]
+    [InlineData("src/App/appsettings.Local.json", "appsettings.Local.json\n", "src/App/appsettings.Local.json")]
+    [InlineData("src/Debug/out.txt", "", "src/Debug/")]
+    [InlineData("src/App/bin/.env", ".env\n", "src/App/bin/.env")]
+    [InlineData("src/Web/logs/server.log", "logs/\n", "src/Web/logs/")]
+    public async Task Ignored_content_that_is_not_build_output_stops_the_removal_and_is_named(string file, string rule, string detail)
+    {
+        using var f = await FinishWithBuildOutput(rule);
+        Write(f.Lead, file, "keep");
+        var before = f.Snapshot();
+
+        var result = await f.One();
+
+        Kept(result, PhaseWorkspaceReasons.IgnoredFiles);
+        Assert.Equal([detail], result.Details!);
+        f.Unchanged(before);
+    }
+
+    [Fact]
+    public async Task Build_output_below_bin_in_a_submodule_still_stops_the_removal()
+    {
+        using var f = await Phase.Finish();
+        var module = AddSubmodule(f);
+        // The module of the fixture ignores bin/ itself, so git would report bin/. Deliver the rules that make it report bin/Debug/.
+        Write(module, ".gitignore", BuildRules);
+        Git(module, "add", ".gitignore");
+        Git(module, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-m", "rules");
+        Git(module, "push", "origin", "HEAD:refs/heads/main");
+        Git(f.Lead, "add", "libs/module");
+        Git(f.Lead, "-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-m", "rules");
+        Git(f.Lead, "push", "origin", "HEAD:refs/heads/" + f.Workspace.PublishBranch);
+        Write(module, "bin/Debug/app.dll", "x");
+        Assert.Equal("!! bin/Debug/", Git(module, "status", "--porcelain", "--ignored=matching"));
+
+        var result = await f.One();
+
+        Kept(result, PhaseWorkspaceReasons.IgnoredFiles);
+        Assert.StartsWith("libs/module", Assert.Single(result.Details!), StringComparison.Ordinal);
+    }
+
     // T01
     [Fact]
     public async Task Finished_delivered_workspace_is_removed_and_its_branches_stay()

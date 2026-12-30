@@ -133,6 +133,49 @@ public sealed class WorkspacePruneScenarios
         Assert.Equal(head, Git(local.LeadPath, "rev-parse", "HEAD"));
     }
 
+    static void AddBuildOutput(string repo, string lead)
+    {
+        File.AppendAllText(Path.Combine(repo, ".git", "info", "exclude"), "[Dd]ebug/\n**/[Bb]in/*\n[Oo]bj/\nscratch/\n");
+        foreach (var file in new[] { "src/App/bin/Debug/app.dll", "src/App/obj/app.cache" })
+        {
+            var path = Path.Combine(lead, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, "x");
+        }
+    }
+
+    // An earlier version stores nothing when it keeps a workspace as ignored_files: this is the state after an upgrade.
+    [Fact]
+    public async Task First_daily_prune_after_the_upgrade_removes_a_workspace_with_only_build_output()
+    {
+        using var site = await Site.Create(autoPrune: true);
+        var workspace = await site.Add();
+        AddBuildOutput(site.Repo, workspace.LeadPath);
+
+        await site.Rig.StartDaemonAsync();
+        await Bounded.Until(() => site.Rig.DaemonLog.Any(l => l.Contains("prfactory workspaces: removed 1, kept 0", StringComparison.Ordinal)), "the first prune");
+
+        Assert.False(Directory.Exists(workspace.Root));
+    }
+
+    [Fact]
+    public async Task Prune_names_the_unknown_directory_and_not_the_build_output()
+    {
+        using var site = await Site.Create();
+        var workspace = await site.Add();
+        AddBuildOutput(site.Repo, workspace.LeadPath);
+        Directory.CreateDirectory(Path.Combine(workspace.LeadPath, "scratch"));
+        File.WriteAllText(Path.Combine(workspace.LeadPath, "scratch", "notes.txt"), "keep");
+        await site.Rig.StartDaemonAsync();
+
+        var (results, _, _) = await site.Prune();
+
+        var result = Assert.Single(results, r => r.Path == workspace.Root);
+        Assert.Equal(("kept", PhaseWorkspaceReasons.IgnoredFiles), (result.Outcome, result.Reason));
+        Assert.Equal(["scratch/"], result.Details!);
+        Assert.True(Directory.Exists(workspace.LeadPath));
+    }
+
     // T13
     [Fact]
     public async Task Dry_run_shows_each_workspace_and_changes_nothing()
