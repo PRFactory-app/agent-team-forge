@@ -1,5 +1,4 @@
 using AgentTeamForge.Business.Features.Agents.Backends;
-using AgentTeamForge.Business.Features.Agents.Terminals;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
@@ -91,7 +90,7 @@ public sealed class WindowsFollowUpTests
         Assert.EndsWith($"stop_agent({{\"job_id\":\"{job.JobId}\"}}), then retry.", refused.Detail, StringComparison.Ordinal);
         Assert.All(programs, p => Assert.Contains($"ping (PID {p.Id})", refused.Detail, StringComparison.OrdinalIgnoreCase));
         Assert.Equal(new JobRecovery("stop_agent", new(job.JobId)), refused.Recovery);
-        Assert.Equal(1, f.List().Execute(new ListJobsRequest()).Page!.Jobs.Count);
+        Assert.Single(f.List().Execute(new ListJobsRequest()).Page!.Jobs);
         Assert.All(programs, p => Assert.False(p.HasExited));
 
         using var dispatcher = new DispatchJob(f.Store, new ScriptedBackend(_ => []), f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });

@@ -83,7 +83,7 @@ public sealed class WindowsStopTests
         {
             var launch = WtInteractiveBackend.FindRecoveredLaunch(agents.Dir, InteractiveAgentKind.Claude, job.JobId)!;
             agents.Register(control!, launch);
-            await agents.AgentReported(launch);
+            await WindowsAgents.AgentReported(launch);
             programs = agents.Detached(launch.AgentName, detached);
         }
         else
@@ -93,8 +93,14 @@ public sealed class WindowsStopTests
         }
         return new Running
         {
-            Job = job, Dispatcher = dispatcher, Attempt = attempt, Correlation = claim.Correlation, Programs = programs,
-            Stub = stub, Tab = interactive, Catalog = catalog,
+            Job = job,
+            Dispatcher = dispatcher,
+            Attempt = attempt,
+            Correlation = claim.Correlation,
+            Programs = programs,
+            Stub = stub,
+            Tab = interactive,
+            Catalog = catalog,
         };
     }
 

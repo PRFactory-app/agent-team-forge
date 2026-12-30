@@ -4,7 +4,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using AgentTeamForge.Business.Features.Agents.Backends;
 using AgentTeamForge.Business.Features.Agents.Terminals;
-using AgentTeamForge.DAL.Features.Jobs;
 
 namespace AgentTeamForge.Tests.Support;
 
@@ -50,7 +49,7 @@ sealed class WindowsAgents : IDisposable
         {
             var file = Path.Combine(Dir, $"{prefix}-{i}.pid");
             var until = DateTime.UtcNow + Bounded.ScenarioDeadline;
-            int pid = 0;
+            var pid = 0;
             while (pid == 0)
             {
                 Assert.True(DateTime.UtcNow < until, "no detached program: " + file);
@@ -154,7 +153,7 @@ sealed class WindowsAgents : IDisposable
         await AgentReported(launch);
     }
 
-    public Task AgentReported(InteractiveLaunch launch) =>
+    public static Task AgentReported(InteractiveLaunch launch) =>
         Bounded.Until(() => File.Exists(Path.ChangeExtension(launch.BootstrapPath, ".agent")), "agent report");
 
     public void Register(WtTabControl tabs, InteractiveLaunch launch) => _tabs.Add((tabs, launch));
