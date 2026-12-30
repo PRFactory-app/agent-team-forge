@@ -167,6 +167,8 @@ public sealed record JobView(string JobId, string Status, string? Result, string
     public JobQueue? Queue { get; init; }
     public bool? AgentLive { get; init; }
     public bool ReleaseAvailable { get; init; }
+    /// <summary>The processes that an incomplete stop left running.</summary>
+    public string? StopIncomplete { get; init; }
     public JobDelivery? Delivery { get; init; }
     public StartupProgress? Startup { get; init; }
     public string? LastActivityAt { get; init; }

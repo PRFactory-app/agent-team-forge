@@ -14,6 +14,9 @@ namespace AgentTeamForge.Business.Features.Agents.Terminals;
 internal sealed class WtTabControl : IWtTabControl
 {
     readonly ConcurrentDictionary<string, OwnedTab> _tabs = [];
+    // Job Object handles of live tabs, by wrapper path. A held handle also keeps the wrapper's kill-on-close from acting.
+    readonly ConcurrentDictionary<string, nint> _jobs = [];
+    readonly ConcurrentDictionary<string, bool> _watched = [];
     readonly string? _codexHome = CodexPaths.LaunchHome(Environment.GetEnvironmentVariable, Environment.CurrentDirectory);
 
     // Launch seams: tests substitute real, windowless processes for wt.exe and the console.
@@ -150,6 +153,7 @@ internal sealed class WtTabControl : IWtTabControl
             {
                 if (TryIdentity(tab.Pid) != tab.Created) { return null; }
                 _tabs[launch.AgentName] = tab;
+                Watch(launch.AgentName, tab);
                 await Task.Delay(TimeSpan.FromSeconds(2), token);
                 if (!IsAlive(launch))
                 {
@@ -180,6 +184,7 @@ internal sealed class WtTabControl : IWtTabControl
         var found = TryReadOwned(sidecar, launch.BootstrapPath);
         if (found is null || !MayBeLive(found)) { return null; }
         _tabs[launch.AgentName] = found;
+        Watch(launch.AgentName, found);
         return found;
     }
 
@@ -217,14 +222,51 @@ internal sealed class WtTabControl : IWtTabControl
             return;
         }
 
-        if (!StopOwned(tab))
+        // Proof that the descendants ended is read from the job, so it is opened while the wrapper still holds it.
+        var job = _jobs.GetValueOrDefault(tab.Wrapper);
+        if (OperatingSystem.IsWindows() && MayBeLive(tab) && File.Exists(Path.ChangeExtension(tab.Wrapper, ".agent")))
+        {
+            if (job == 0 && (job = WindowsRunJobs.Open(JobName(launch.AgentName))) != 0) { _jobs[tab.Wrapper] = job; }
+            if (job == 0 || WindowsRunJobs.Pids(job) is null)
+            {
+                throw new InvalidOperationException($"the Job Object of agent {launch.AgentName} cannot be read; retaining terminal ownership");
+            }
+        }
+
+        if (!StopOwned(tab, job))
         {
             throw new InvalidOperationException($"PID {tab.Pid} is still live; retaining terminal ownership");
         }
         _tabs.TryRemove(launch.AgentName, out _);
+        _watched.TryRemove(tab.Wrapper, out _);
+        if (_jobs.TryRemove(tab.Wrapper, out var held)) { WindowsRunJobs.Close(held); }
     }
 
-    static bool StopOwned(OwnedTab tab)
+    internal static string JobName(string agentName) => @"Local\atf-" + agentName;
+
+    /// <summary>Holds the job of a reported agent and ends what is left in it when the wrapper ends, as on a closed tab.</summary>
+    void Watch(string agentName, OwnedTab tab)
+    {
+        if (!OperatingSystem.IsWindows() || !_watched.TryAdd(tab.Wrapper, true)) { return; }
+        _ = Task.Run(async () =>
+        {
+            var reported = Path.ChangeExtension(tab.Wrapper, ".agent");
+            while (MayBeLive(tab) && !File.Exists(reported)) { await Task.Delay(100); }
+            if (!MayBeLive(tab)) { return; }
+            var job = WindowsRunJobs.Open(JobName(agentName));
+            if (job == 0)
+            {
+                // A live agent that ATF could not stop with proof must not keep running.
+                if (TryReadOwned(reported, tab.Wrapper) is { } agent && TryIdentity(agent.Pid) == agent.Created) { KillIfSame(tab.Pid, tab.Created); }
+                return;
+            }
+            if (!_jobs.TryAdd(tab.Wrapper, job)) { WindowsRunJobs.Close(job); }
+            while (MayBeLive(tab)) { await Task.Delay(500); }
+            if (_jobs.TryGetValue(tab.Wrapper, out var held)) { WindowsRunJobs.Terminate(held); }
+        });
+    }
+
+    static bool StopOwned(OwnedTab tab, nint job)
     {
         if (TryIdentity(tab.Pid) == tab.Created)
         {
@@ -247,6 +289,7 @@ internal sealed class WtTabControl : IWtTabControl
             // Preserve the sidecar so the next daemon can retry owned cleanup.
             return false;
         }
+        if (job != 0) { EndJob(job); }
         try { File.Delete(tab.Sidecar); } catch (IOException) { }
         try { File.Delete(tab.Wrapper); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".prompt.txt")); } catch (IOException) { }
@@ -258,6 +301,32 @@ internal sealed class WtTabControl : IWtTabControl
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".start-error")); } catch (IOException) { }
         try { File.Delete(Path.ChangeExtension(tab.Wrapper, ".session")); } catch (IOException) { }
         return true;
+    }
+
+    static void EndJob(nint job)
+    {
+        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
+        while (true)
+        {
+            WindowsRunJobs.Terminate(job);
+            var pids = WindowsRunJobs.Pids(job) ?? throw new InvalidOperationException("the Job Object of the agent cannot be read");
+            if (pids.Count == 0) { return; }
+            if (Stopwatch.GetTimestamp() >= deadline)
+            {
+                throw new AgentProcessSurvivedException([.. pids.Select(pid => $"{ProcessName(pid)} (PID {pid})")]);
+            }
+            Thread.Sleep(50);
+        }
+    }
+
+    static string ProcessName(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return process.ProcessName;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { return "unknown"; }
     }
 
     public bool ProvenGone(InteractiveLaunch launch) => WrapperExited(launch);
@@ -342,6 +411,7 @@ internal sealed class WtTabControl : IWtTabControl
             // The wrapper owns this handle. Closing the tab or stopping the
             // recorded agent kills its descendants without daemon ownership.
             WindowsAgentJobScript.Replace("__AGENT_SIDECAR__", Quote(Path.ChangeExtension(sidecar, ".agent")), StringComparison.Ordinal)
+                .Replace("__JOB_NAME__", Quote(JobName(launch.AgentName)), StringComparison.Ordinal)
                 .Replace("__START_ERROR__", Quote(Path.ChangeExtension(sidecar, ".start-error")), StringComparison.Ordinal),
             "exit 0"
         };
@@ -387,7 +457,7 @@ internal sealed class WtTabControl : IWtTabControl
         using System.Runtime.InteropServices;
         public static class AtfAgentJob {
             [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode)]
-            public static extern IntPtr CreateJobObject(IntPtr attributes, IntPtr name);
+            public static extern IntPtr CreateJobObject(IntPtr attributes, string name);
             [DllImport("kernel32.dll", SetLastError=true)]
             public static extern bool SetInformationJobObject(IntPtr job, int infoClass, IntPtr info, uint length);
             [DllImport("kernel32.dll", SetLastError=true)]
@@ -397,7 +467,7 @@ internal sealed class WtTabControl : IWtTabControl
         }
         '@
         $native = Add-Type -TypeDefinition $source -PassThru
-        $job = $native::CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero)
+        $job = $native::CreateJobObject([IntPtr]::Zero, __JOB_NAME__)
         if ($job -eq [IntPtr]::Zero) { throw 'agent job creation failed' }
         try {
             $size = if ([IntPtr]::Size -eq 8) { 144 } else { 112 }

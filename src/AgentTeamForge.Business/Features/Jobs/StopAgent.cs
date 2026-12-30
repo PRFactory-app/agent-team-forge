@@ -8,8 +8,12 @@ namespace AgentTeamForge.Business.Features.Jobs;
 /// <summary>Stops an owned interactive session after its turn, including quarantined restart ownership.</summary>
 public sealed class StopAgent(JobStore store, BoundPrincipal principal, BackendCatalog backends,
     Func<JobRecord, bool>? settleCompletedInteractive = null, TimeSpan? settleWait = null,
-    Action<string>? cancelRunning = null, Func<string, bool>? executionStopped = null)
+    Action<string>? cancelRunning = null, Func<string, bool>? executionStopped = null,
+    Func<IReadOnlyCollection<string>, IReadOnlyCollection<int>, bool>? endProcesses = null,
+    Func<IReadOnlyCollection<string>, IReadOnlyList<string>>? survivors = null)
 {
+    readonly Func<IReadOnlyCollection<string>, IReadOnlyCollection<int>, bool> endProcesses = endProcesses ?? OrphanedBackendProcess.End;
+    readonly Func<IReadOnlyCollection<string>, IReadOnlyList<string>> survivors = survivors ?? OrphanedBackendProcess.Survivors;
     readonly TimeSpan settleWait = settleWait ?? TimeSpan.FromSeconds(5);
 
     /// <summary>Connector authority and KillAgent explicitly close execution, including active native turns.</summary>
@@ -28,7 +32,39 @@ public sealed class StopAgent(JobStore store, BoundPrincipal principal, BackendC
         }
         catch (StorageException ex) { return JobResult.Fail(JobErrors.FromStorage(ex), JobErrors.StorageDetail(ex)); }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException or HerdrLaunchException)
-        { return JobResult.Fail(JobErrors.OwnershipNotProven, ex.Message); }
+        { return Failed(jobId, ex); }
+    }
+
+    /// <summary>Records the incomplete stop before the failure is returned.</summary>
+    JobResult Failed(string jobId, Exception error)
+    {
+        try
+        {
+            return JobResult.Fail(JobErrors.OwnershipNotProven,
+                IncompleteStop.Detail(IncompleteStop.Record(store, store.GetJob(jobId)!, error)));
+        }
+        catch (StorageException ex) { return JobResult.Fail(JobErrors.FromStorage(ex), JobErrors.StorageDetail(ex)); }
+    }
+
+    /// <summary>Ends the processes of every turn of the session; true when that is proven.</summary>
+    bool EndSession(IReadOnlyList<string> peers)
+    {
+        var runs = peers.SelectMany(store.GetRuns).ToList();
+        return runs.Count == 0 || endProcesses([.. runs.Select(r => r.Correlation)],
+            [.. runs.Where(r => r.BackendPid.HasValue).Select(r => r.BackendPid!.Value)]);
+    }
+
+    /// <summary>After a proven stop: cancels the turns in reconciliation and lifts the session fence.</summary>
+    void Reconciled(string jobId, IReadOnlyList<string> peers)
+    {
+        foreach (var peer in peers)
+        {
+            if (store.GetJob(peer)?.Status == JobStatus.NeedsReconciliation)
+            {
+                store.CancelReconciled(peer, principal.Principal, principal.Team);
+            }
+        }
+        store.ReconcileStoppedSession(jobId);
     }
 
     JobResult Close(JobRecord job, IJobBackend? backend)
@@ -58,6 +94,13 @@ public sealed class StopAgent(JobStore store, BoundPrincipal principal, BackendC
             {
                 store.Cancel(peer, principal.Principal, principal.Team);
                 cancelRunning?.Invoke(peer);
+            }
+            if (EndSession(peers))
+            {
+                foreach (var peer in peers.Where(p => store.GetJob(p)?.ReasonCode == JobReasons.StopIncomplete))
+                {
+                    store.CancelReconciled(peer, principal.Principal, principal.Team);
+                }
             }
             closed = executionStopped is not null && peers.All(executionStopped);
         }
@@ -187,17 +230,33 @@ public sealed class StopAgent(JobStore store, BoundPrincipal principal, BackendC
             {
                 stopped = job.SessionId is { } sessionId
                     && backend is IInteractiveSessionStop interactive && interactive.StopIdleSession(sessionId);
-                if (job.Status == JobStatus.NeedsReconciliation)
+                var peers = store.GetSessionJobs(job.JobId);
+                var tabs = backend as WtInteractiveBackend ?? (backend as MacInteractiveBackend)?.Tabs;
+                var pending = job.Status == JobStatus.NeedsReconciliation
+                    || tabs is null && job.Status is JobStatus.Completed or JobStatus.Failed
+                        && (peers.Any(p => store.StopSurvivors(p) is not null)
+                            || survivors([.. peers.SelectMany(store.GetRuns).Select(r => r.Correlation)]).Count > 0);
+                var tabsStopped = false;
+                if (tabs is not null && !peers.Any(p => store.GetJob(p)?.Status == JobStatus.Running))
                 {
-                    var runs = store.GetRuns(job.JobId);
-                    var markers = runs.Select(run => run.Correlation).ToArray();
-                    OrphanedBackendProcess.TerminateMarked(markers);
-                    if (OrphanedBackendProcess.HasMarkedProcess(markers,
-                        [.. runs.Where(run => run.BackendPid.HasValue).Select(run => run.BackendPid!.Value)]))
+                    // The retained sidecar lets a retry find the tab again.
+                    foreach (var peer in peers) { tabsStopped |= tabs.StopOwnedJob(peer); }
+                    tabsStopped &= !peers.Any(tabs.OwnsLiveJob);
+                    stopped |= tabsStopped;
+                    pending |= peers.Any(p => store.StopSurvivors(p) is not null);
+                }
+                if (pending)
+                {
+                    if (!store.TryFenceSessionForStop(job.JobId))
+                    {
+                        return JobResult.Fail(JobErrors.ParentNotReady, "Another turn in this agent session started; stop that job (stop_job) or retry stop_agent after it ends.");
+                    }
+                    // A stopped terminal tab is its own proof; a headless agent needs the proof of its processes.
+                    if (!EndSession(peers) && !tabsStopped)
                     {
                         return JobResult.Fail(JobErrors.OwnershipNotProven, "A marked backend process survived termination; the job was left fenced.");
                     }
-                    store.CancelReconciled(job.JobId, principal.Principal, principal.Team);
+                    Reconciled(job.JobId, peers);
                     stopped = true;
                 }
             }
@@ -207,6 +266,7 @@ public sealed class StopAgent(JobStore store, BoundPrincipal principal, BackendC
         {
             return JobResult.Fail(JobErrors.FromStorage(ex), JobErrors.StorageDetail(ex));
         }
+        catch (InvalidOperationException ex) { return Failed(jobId, ex); }
         catch (Exception ex) when (ex is HerdrLaunchException or IOException or UnauthorizedAccessException)
         {
             return JobResult.Fail(JobErrors.BackendUnavailable, $"Herdr control failed: {ex.Message}");

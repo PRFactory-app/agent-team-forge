@@ -115,6 +115,32 @@ public sealed class WebConsoleServerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Job_detail_carries_the_names_of_an_incomplete_stop()
+    {
+        using var fixture = new JobFixture();
+        var job = fixture.Submit("console-stop");
+        var claim = fixture.Store.BeginNextAttempt()!;
+        Assert.True(fixture.Store.EndUnsuccessfully(new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation),
+            JobStatus.NeedsReconciliation, "daemon_restart_uncertain"));
+        fixture.Store.MarkStopIncomplete(job.JobId, "node (PID 4711)");
+        var accept = fixture.Accept();
+        var endpoint = new JobsEndpoint(accept, fixture.Get(), new FollowUpJob(fixture.Store, JobFixture.Operator, accept),
+            fixture.List(), new StopJob(fixture.Store, JobFixture.Operator, _ => { }), DurabilityCheckpoints.None, () => { });
+        Daemon = request => Task.FromResult(endpoint.Handle(request));
+        async Task<string> Detail()
+        {
+            using var response = await _http.SendAsync(Api(HttpMethod.Get, "/api/jobs/" + job.JobId), TestContext.Current.CancellationToken);
+            return await response.Content.ReadAsStringAsync(TestContext.Current.CancellationToken);
+        }
+
+        var stopped = await Detail();
+        Assert.Contains("\"stop_incomplete\":\"node (PID 4711)\"", stopped);
+        Assert.Contains("\"reason_code\":\"stop_incomplete\"", stopped);
+        fixture.Store.CancelReconciled(job.JobId, JobFixture.Operator.Principal, JobFixture.Operator.Team);
+        Assert.DoesNotContain("node (PID 4711)", await Detail());
+    }
+
+    [Fact]
     public async Task Release_of_nonnative_reconciled_job_never_closes_the_agent()
     {
         using var fixture = new JobFixture();

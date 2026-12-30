@@ -25,7 +25,6 @@ public sealed class DispatchJob : IDisposable
     readonly SemaphoreSlim _signal = new(0);
     readonly CancellationTokenSource _halted = new();
     readonly ConcurrentDictionary<string, ActiveRun> _running = new();
-    readonly ConcurrentDictionary<string, IBackendRun> _reconciledWindows = new();
     readonly ConcurrentDictionary<string, InteractiveBackgroundWait> _nativeBackgroundWaits = new();
     readonly ConcurrentDictionary<string, Task> _nativeInterruptDrivers = new();
 
@@ -55,6 +54,8 @@ public sealed class DispatchJob : IDisposable
     /// <summary>This machine's sandbox settings, read at each sandboxed launch so a change applies to the next launch.</summary>
     /// <summary>The downloaded approved mockup that a job's agent may read, or null (PRFactory connector).</summary>
     public Func<string, string?> ApprovedMockup { get; set; } = static _ => null;
+    /// <summary>Ends the processes of runs; true when that is proven, an exception when one stays. Tests replace it.</summary>
+    public Func<IReadOnlyCollection<string>, IReadOnlyCollection<int>, bool> EndProcesses { get; init; } = OrphanedBackendProcess.End;
     /// <summary>Why the checkout of a connector job is not ready for its next turn, or null. A text refuses the turn.</summary>
     public Func<JobRecord, string?>? CheckoutProblem { get; set; }
     public Func<SandboxSettings> SandboxSettings { get; init; } = () => Agents.Backends.SandboxSettings.Default;
@@ -143,8 +144,7 @@ public sealed class DispatchJob : IDisposable
 
     /// <summary>Quiescence proof: no attempt of this job is still unwinding and none is quarantined.</summary>
     public bool ExecutionStopped(string jobId) =>
-        !_running.ContainsKey(jobId) && !_reconciledWindows.ContainsKey(jobId)
-        && store.GetJob(jobId)?.Status is { } status && status is not (JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation);
+        !_running.ContainsKey(jobId) && store.GetJob(jobId)?.Status is { } status && status is not (JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation);
 
     internal static TimeSpan TurnRuntime(bool interactive, SpikeLimits limits) => interactive ? MaxAllowedRuntime : limits.MaxFakeRuntime;
 
@@ -262,36 +262,18 @@ public sealed class DispatchJob : IDisposable
             }
         }
         if (TabBackend(backend) is { } wt) { return wt.StopOwnedJob(job.JobId); }
-        // While the attempt is still unwinding, its held Process is the only
-        // trustworthy Windows ownership proof. Never reconstruct a handle from a PID.
+        // While the attempt is still unwinding, its held child is killed first.
+        var held = false;
         if (_running.TryGetValue(job.JobId, out var active) && active.BackendRun is { OwnedChildAlive: true }
             && active.TerminateOnce(run => run!.TerminateOwnedChild()))
         {
             try { active.Stop.Cancel(); } catch (ObjectDisposedException) { }
-            return true;
-        }
-        if (_reconciledWindows.TryGetValue(job.JobId, out var retained) && retained.OwnedChildAlive)
-        {
-            retained.TerminateOwnedChild();
-            return true;
+            held = true;
         }
         var runs = store.GetRuns(job.JobId);
-        if (runs.Count == 0) { return false; }
-        string[] correlation = [runs[^1].Correlation];
-        int[] knownPids = runs[^1].BackendPid is int pid ? [pid] : [];
-        // No marked process remains: a stop can safely cancel the fenced row.
-        if (!OrphanedBackendProcess.HasMarkedProcess(correlation, knownPids)) { return true; }
-        // SIGKILL can be delivered after the signal call returns, and a marked
-        // descendant may fork during the scan. Keep the fence until every marked
-        // process actually disappears; poll so a stuck process does not burn a core.
-        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
-        while (true)
-        {
-            OrphanedBackendProcess.TerminateMarked(correlation);
-            if (!OrphanedBackendProcess.HasMarkedProcess(correlation, knownPids)) { return true; }
-            if (Stopwatch.GetTimestamp() >= deadline) { return false; }
-            Thread.Sleep(50);
-        }
+        if (runs.Count == 0) { return held; }
+        var proven = EndProcesses([runs[^1].Correlation], runs[^1].BackendPid is int pid ? [pid] : []);
+        return held || proven;
     }
 
     public void ForgetReconciledOwnership(JobRecord job)
@@ -299,10 +281,6 @@ public sealed class DispatchJob : IDisposable
         if (backends.Resolve(job.Backend) is HerdrInteractiveBackend herdr)
         {
             herdr.ForgetStoppedJobs(store.GetSessionJobs(job.JobId));
-        }
-        if (_reconciledWindows.TryRemove(job.JobId, out var retained))
-        {
-            _ = DisposeQuietly(retained);
         }
     }
 
@@ -1301,14 +1279,7 @@ public sealed class DispatchJob : IDisposable
                 OrphanedBackendProcess.TerminateMarked([run.Correlation]);
             }
 
-            if (OperatingSystem.IsWindows() && backendRun is { OwnedChildAlive: true }
-                && RetryBusy(() => store.GetJob(run.JobId))?.Status == JobStatus.NeedsReconciliation)
-            {
-                // Windows cannot re-prove a terminal job's PID after its Process
-                // handle is disposed. Retain that handle for an explicit stop.
-                _reconciledWindows[run.JobId] = backendRun;
-            }
-            else { await DisposeQuietly(backendRun); }
+            await DisposeQuietly(backendRun);
             if (headless is not null) { ReapHeadless(headless); }
             if (liveRoot is not null)
             {
@@ -1719,8 +1690,18 @@ public sealed class DispatchJob : IDisposable
         try
         {
             backendRun?.TerminateOwnedChild();
-            if (backendRun is not null && store.GetJob(jobId)?.Status == JobStatus.Cancelled)
+            if (backendRun is not null && store.GetJob(jobId) is { Status: JobStatus.Cancelled } cancelled)
             {
+                // A stop that a person or the connector asked for is complete only when no process of the run is left.
+                if (cancelled.ReasonCode != "interrupted" && store.GetRuns(jobId) is [.., var last])
+                {
+                    try { EndProcesses([last.Correlation], last.BackendPid is int pid ? [pid] : []); }
+                    catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException)
+                    {
+                        log($"{jobId}: stop incomplete: {IncompleteStop.Record(store, cancelled, ex)}");
+                        return;
+                    }
+                }
                 store.ReconcileStoppedJob(jobId);
             }
         }

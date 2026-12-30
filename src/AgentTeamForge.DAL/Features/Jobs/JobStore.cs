@@ -284,6 +284,55 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     });
 
     // Prevent a queued sibling from claiming between ownership verification and stop.
+    const string NewestStopEvent = """
+        SELECT kind FROM events WHERE job_id=$id AND (kind='stop_verified' OR substr(kind,1,16)='stop_incomplete:') ORDER BY seq DESC LIMIT 1
+        """;
+
+    static string? StopEvent(SqliteConnection connection, SqliteTransaction? tx, string jobId)
+    {
+        using var command = Command(connection, tx, NewestStopEvent, ("$id", jobId));
+        return command.ExecuteScalar() as string;
+    }
+
+    static void RecordStopVerified(SqliteConnection connection, SqliteTransaction tx, string jobId)
+    {
+        if (StopEvent(connection, tx, jobId)?.StartsWith("stop_incomplete:", StringComparison.Ordinal) == true)
+        {
+            Execute(connection, tx, "INSERT INTO events(job_id,kind,created_at) VALUES ($id,'stop_verified',$now)",
+                ("$id", jobId), ("$now", Now()));
+        }
+    }
+
+    /// <summary>
+    /// A stop left these processes. An unfinished or cancelled turn goes to reconciliation; a completed or failed turn keeps its
+    /// result and only fences its session.
+    /// </summary>
+    public void MarkStopIncomplete(string jobId, string names) => Write(connection =>
+    {
+        using var tx = connection.BeginTransaction(deferred: false);
+        var changed = Execute(connection, tx, """
+            UPDATE jobs SET session_fenced=1,
+                reason_code=CASE WHEN status IN ('running','cancelled','needs_reconciliation') THEN $incomplete ELSE reason_code END,
+                status=CASE WHEN status IN ('running','cancelled','needs_reconciliation') THEN 'needs_reconciliation' ELSE status END,
+                updated_at=$now
+            WHERE job_id=$id AND status<>'queued'
+            """, ("$id", jobId), ("$incomplete", JobReasons.StopIncomplete), ("$now", Now()));
+        var kind = "stop_incomplete:" + names;
+        if (changed > 0 && StopEvent(connection, tx, jobId) != kind)
+        {
+            Execute(connection, tx, "INSERT INTO events(job_id,kind,created_at) VALUES ($id,$kind,$now)",
+                ("$id", jobId), ("$kind", kind), ("$now", Now()));
+        }
+        tx.Commit();
+        return 0;
+    });
+
+    /// <summary>The processes an incomplete stop named, while the session is still fenced for it.</summary>
+    public string? StopSurvivors(string jobId) => Read(connection =>
+        Scalar(connection, null, "SELECT session_fenced FROM jobs WHERE job_id=$id", ("$id", jobId)) == 1
+            && StopEvent(connection, null, jobId) is { } kind && kind.StartsWith("stop_incomplete:", StringComparison.Ordinal)
+            ? kind["stop_incomplete:".Length..] : null);
+
     public bool TryFenceSessionForStop(string jobId) => Write(connection =>
     {
         using var tx = connection.BeginTransaction(deferred: false);
@@ -334,6 +383,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
                     reason_code=CASE WHEN status='needs_reconciliation' THEN 'stopped' ELSE reason_code END,session_fenced=0 WHERE job_id=$id;
                 UPDATE runs SET state='cancelled',reason_code='stopped',finished_at=$now WHERE job_id=$id AND state IN ('started','needs_reconciliation');
                 """, ("$id", peer), ("$now", Now()));
+            RecordStopVerified(connection, tx, peer);
         }
         tx.Commit();
         return 0;
@@ -361,7 +411,12 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     public void ReconcileStoppedJob(string jobId) => Write(connection =>
     {
         using var tx = connection.BeginTransaction(deferred: false);
-        Execute(connection, tx, "UPDATE jobs SET session_fenced=0 WHERE job_id=$id", ("$id", jobId));
+        // An incomplete stop keeps its fence until a stop is proven.
+        if (Execute(connection, tx, "UPDATE jobs SET session_fenced=0 WHERE job_id=$id AND reason_code IS NOT $incomplete",
+            ("$id", jobId), ("$incomplete", JobReasons.StopIncomplete)) > 0)
+        {
+            RecordStopVerified(connection, tx, jobId);
+        }
         tx.Commit();
         return 0;
     });
@@ -390,7 +445,14 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
     public void ReconcileStoppedSession(string jobId) => Write(connection =>
     {
         using var tx = connection.BeginTransaction(deferred: false);
+        List<string> peers = [];
+        using (var command = Command(connection, tx, SessionPeers, ("$id", jobId)))
+        using (var reader = command.ExecuteReader())
+        {
+            while (reader.Read()) { peers.Add(reader.GetString(0)); }
+        }
         Execute(connection, tx, $"UPDATE jobs SET session_fenced=0 WHERE job_id IN ({SessionPeers})", ("$id", jobId));
+        foreach (var peer in peers) { RecordStopVerified(connection, tx, peer); }
         tx.Commit();
         return 0;
     });
@@ -1269,6 +1331,7 @@ public sealed class JobStore(JobDatabase database, DurabilityCheckpoints checkpo
             UPDATE jobs SET status='cancelled', session_fenced=0, reason_code='stopped', updated_at=$now WHERE job_id=$id;
             INSERT INTO events(job_id, kind, created_at) VALUES ($id, 'cancelled', $now);
             """, ("$id", jobId), ("$now", now));
+        RecordStopVerified(connection, tx, jobId);
         CancelDeferredChildren(connection, tx, jobId);
         tx.Commit();
         return new CancelOutcome(GetJob(connection, null, jobId), false, true);

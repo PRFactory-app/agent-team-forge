@@ -1,16 +1,154 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
 
 namespace AgentTeamForge.Business.Features.Agents.Backends;
 
-/// <summary>Unix (Linux and macOS) restart cleanup for backend processes started by an earlier daemon.</summary>
+/// <summary>A stop could not end every process that the agent started.</summary>
+public sealed class AgentProcessSurvivedException(IReadOnlyCollection<string> names)
+    : InvalidOperationException("A process that the agent started still runs: " + string.Join(", ", names))
+{
+    public string Names { get; } = string.Join(", ", names);
+}
+
+/// <summary>
+/// The processes of a run: its cgroup and run marker on Linux, its Job Object on Windows, its marker and recorded tree on macOS.
+/// </summary>
 public static class OrphanedBackendProcess
 {
     const string Marker = "ATF_RUN_CORRELATION";
     const int SigKill = 9;
 
     public static void Mark(ProcessStartInfo info, string correlation) => info.Environment[Marker] = correlation;
+
+    /// <summary>
+    /// Starts a headless agent inside the group of its run, before it can start a child. No process starts when the group
+    /// cannot be made.
+    /// </summary>
+    public static Process? Start(ProcessStartInfo info, string correlation)
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            var group = LinuxRunGroup.Create(correlation, Environment.ProcessId);
+            var target = Processes.NonInteractiveProcess.Resolve(info.FileName, info)
+                ?? throw new BackendNotStartedException($"{info.FileName} was not found");
+            JoinFirst(info, target, group.Members);
+            return Process.Start(info);
+        }
+        if (!OperatingSystem.IsWindows()) { return Process.Start(info); }
+        info.StartSuspended = true;
+        var process = Process.Start(info);
+        if (process is null) { return null; }
+        try
+        {
+            WindowsRunJobs.Assign(correlation, process);
+            process.SafeHandle.Resume();
+            return process;
+        }
+        catch (Exception ex)
+        {
+            try { process.Kill(); }
+            catch (Exception kill) when (kill is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            process.Dispose();
+            throw ex as System.ComponentModel.Win32Exception ?? new System.ComponentModel.Win32Exception(ex.Message);
+        }
+    }
+
+    /// <summary>A shell step that joins the group and then execs the program, with the same PID; it never runs the program otherwise.</summary>
+    internal static void JoinFirst(ProcessStartInfo info, string target, string members)
+    {
+        var args = info.ArgumentList.ToList();
+        info.ArgumentList.Clear();
+        foreach (var arg in new[] { "-c", "echo $$ > \"$1\" || exit 125; shift; exec \"$@\"", "sh", members, target }.Concat(args))
+        {
+            info.ArgumentList.Add(arg);
+        }
+        info.FileName = "/bin/sh";
+    }
+
+    /// <summary>Name and PID of each live process of these runs.</summary>
+    public static IReadOnlyList<string> Survivors(IReadOnlyCollection<string> correlations)
+    {
+        IEnumerable<int> pids;
+        if (OperatingSystem.IsWindows()) { pids = correlations.SelectMany(WindowsRunJobs.MembersOf); }
+        else if (OperatingSystem.IsMacOS())
+        {
+            var markers = DarwinMarkers(correlations);
+            pids = correlations.Count == 0 ? [] : DarwinProcess.Table()
+                .Where(e => !e.IsZombie && ReadDarwinMark(e.Pid, markers) == DarwinMark.Marked).Select(e => e.Pid);
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            pids = correlations.SelectMany(LinuxRunGroup.MembersOf).Concat(MarkedPids(correlations)).Where(IsRunning);
+        }
+        else { pids = []; }
+        return [.. pids.Distinct().Where(pid => pid != Environment.ProcessId).Select(pid => $"{Name(pid)} (PID {pid})")];
+    }
+
+    /// <summary>
+    /// Ends every process of these runs, for at most 5 seconds. Returns whether that is proven: a platform or a run without
+    /// ownership proof gives false. Throws <see cref="AgentProcessSurvivedException"/> when a process stays.
+    /// </summary>
+    public static bool End(IReadOnlyCollection<string> correlations, IReadOnlyCollection<int>? knownPids = null)
+    {
+        var deadline = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 5;
+        while (true)
+        {
+            TerminateMarked(correlations);
+            var survivors = Survivors(correlations);
+            if (survivors.Count == 0) { break; }
+            if (Stopwatch.GetTimestamp() >= deadline) { throw new AgentProcessSurvivedException(survivors); }
+            Thread.Sleep(50);
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            foreach (var correlation in correlations) { LinuxRunGroup.Remove(correlation); }
+        }
+        return !HasMarkedProcess(correlations, knownPids);
+    }
+
+    static string Name(int pid)
+    {
+        try
+        {
+            if (OperatingSystem.IsLinux()) { return File.ReadAllText($"/proc/{pid}/comm").Trim(); }
+            using var process = Process.GetProcessById(pid);
+            return process.ProcessName;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        {
+            return "unknown";
+        }
+    }
+
+    /// <summary>A zombie has ended; only its parent has not read the status.</summary>
+    static bool IsRunning(int pid)
+    {
+        try
+        {
+            var stat = File.ReadAllText($"/proc/{pid}/stat");
+            return stat[(stat.LastIndexOf(')') + 2)..][0] is not ('Z' or 'X');
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Directory.Exists($"/proc/{pid}"); }
+    }
+
+    static List<int> MarkedPids(IReadOnlyCollection<string> correlations)
+    {
+        var markers = correlations.Select(c => Encoding.UTF8.GetBytes($"{Marker}={c}\0")).ToList();
+        List<int> pids = [];
+        foreach (var directory in Directory.EnumerateDirectories("/proc"))
+        {
+            if (!int.TryParse(Path.GetFileName(directory), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) || pid <= 0) { continue; }
+            try
+            {
+                var environment = File.ReadAllBytes($"/proc/{pid}/environ");
+                if (markers.Any(marker => HasEntry(environment, marker))) { pids.Add(pid); }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+        return pids;
+    }
 
     /// <summary>
     /// A Codex <c>-c</c> override that puts the marker into its tool shells. Codex builds their environment from
@@ -28,9 +166,17 @@ public static class OrphanedBackendProcess
         {
             return HasMarkedDarwinProcess(correlations, knownPids ?? []);
         }
+        if (OperatingSystem.IsWindows() && correlations.Count > 0)
+        {
+            return !correlations.All(WindowsRunJobs.IsEnded);
+        }
         if (!OperatingSystem.IsLinux() || correlations.Count == 0)
         {
             return true; // No proof that an uncertain run is idle on this platform.
+        }
+        if (correlations.Any(c => LinuxRunGroup.MembersOf(c).Count > 0))
+        {
+            return true;
         }
 
         var markers = correlations.Select(c => Encoding.UTF8.GetBytes($"{Marker}={c}\0")).ToList();
@@ -118,10 +264,16 @@ public static class OrphanedBackendProcess
             // The live tree first; then recorded members whose marked ancestors are already gone.
             return TerminateMarkedDarwinTree(correlations) + RunProcessSnapshots.Kill(correlations);
         }
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var correlation in correlations) { WindowsRunJobs.Terminate(correlation); }
+            return 0;
+        }
         if (!OperatingSystem.IsLinux() || correlations.Count == 0)
         {
             return 0;
         }
+        foreach (var correlation in correlations) { LinuxRunGroup.Kill(correlation); }
 
         var markers = correlations.Select(c => Encoding.UTF8.GetBytes($"{Marker}={c}\0")).ToList();
         var self = Environment.ProcessId;
@@ -134,6 +286,7 @@ public static class OrphanedBackendProcess
                 killed++;
             }
         }
+        foreach (var correlation in correlations) { LinuxRunGroup.Remove(correlation); }
 
         return killed;
     }

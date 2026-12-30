@@ -446,12 +446,35 @@ public sealed class WtInteractiveBackendTests
         Assert.Matches(@"\$source = @'\r?\n", wrapper);
         Assert.Matches(@"\n'@\r?\n", wrapper);
         // A $null argument would reach a .NET string parameter as "" rather than NULL.
-        Assert.Contains("CreateJobObject([IntPtr]::Zero, [IntPtr]::Zero)", wrapper);
+        Assert.Contains("CreateJobObject([IntPtr]::Zero, 'Local\\atf-atftest')", wrapper);
         // The agent identity lets stop end the agent first so the wrapper exits 0 and its tab closes.
         Assert.Contains("Out-File -FilePath 'C:\\state\\tab.agent' -Encoding ascii", wrapper);
         Assert.DoesNotContain("__AGENT_SIDECAR__", wrapper);
         Assert.DoesNotContain("__START_ERROR__", wrapper);
         Assert.EndsWith("exit 0\r\n", wrapper);
+    }
+
+    [Fact]
+    public void Stop_keeps_ownership_when_the_job_object_cannot_be_read()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Job Objects are Windows only");
+        using var state = new TempStateDir();
+        var wrapper = Path.Combine(state.Path, "atfnojob.launch.ps1");
+        var launch = new InteractiveLaunch(InteractiveAgentKind.Claude, "atfnojob" + Guid.NewGuid().ToString("N"), state.Path, null, null, wrapper);
+        using var live = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("ping", ["-n", "60", "127.0.0.1"])
+        { CreateNoWindow = true, UseShellExecute = false, RedirectStandardOutput = true })!;
+        try
+        {
+            var sidecar = Path.ChangeExtension(wrapper, ".pid");
+            File.WriteAllText(sidecar, $"{live.Id}|{live.StartTime.ToUniversalTime().Ticks}");
+            File.WriteAllText(Path.ChangeExtension(wrapper, ".agent"), $"{int.MaxValue}|{DateTime.UtcNow.Ticks}");
+
+            Assert.Throws<InvalidOperationException>(() => new WtTabControl().StopOwned(launch));
+
+            Assert.False(live.HasExited);
+            Assert.True(File.Exists(sidecar));
+        }
+        finally { if (!live.HasExited) { live.Kill(); } }
     }
 
     [Fact]
@@ -694,6 +717,7 @@ public sealed class WtInteractiveBackendTests
         var launch = new InteractiveLaunch(InteractiveAgentKind.Claude, "atftest", "C:\\work", null, null, "C:\\state\\tab.ps1");
         var wrapper = Encoding.UTF8.GetString(WtTabControl.WrapperBytes(launch, "task", "C:\\state\\tab.pid"));
         Assert.Contains("finally { [void]$native::CloseHandle($job) }", wrapper);
+        Assert.Contains("CreateJobObject([IntPtr]::Zero, 'Local\\atf-atftest')", wrapper);
         Assert.Contains("Out-File -FilePath 'C:\\state\\tab.agent' -Encoding ascii", wrapper);
     }
 

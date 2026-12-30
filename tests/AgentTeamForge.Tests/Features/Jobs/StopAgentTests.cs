@@ -113,6 +113,33 @@ public sealed class StopAgentTests
         Assert.False(string.IsNullOrEmpty(refused.Detail));
     }
 
+    [Fact]
+    public void Survivor_of_a_completed_agent_keeps_the_result_and_the_retry_clears_the_fence()
+    {
+        var (f, run, jobId) = RunningJob("completed-survivor");
+        using var fixture = f;
+        Assert.True(f.Store.Complete(run, "done"));
+        var survives = true;
+        var stop = new StopAgent(f.Store, JobFixture.Operator,
+            new AgentTeamForge.Business.Features.Agents.Backends.BackendCatalog().Register("fake", () => new ScriptedBackend(_ => [])),
+            endProcesses: (_, _) => survives ? throw new AgentTeamForge.Business.Features.Agents.Backends.AgentProcessSurvivedException(["node (PID 4711)"]) : true,
+            survivors: _ => survives ? ["node (PID 4711)"] : []);
+
+        var first = stop.Execute(jobId);
+
+        Assert.Equal(JobErrors.OwnershipNotProven, first.Error);
+        Assert.Contains("node (PID 4711)", first.Detail);
+        var read = f.Get().Execute(jobId).Job!;
+        Assert.Equal((JobStatus.Completed, "done", "node (PID 4711)"), (read.Status, read.Result, read.StopIncomplete));
+        Assert.True(f.Store.IsSessionFenced(jobId));
+
+        survives = false;
+        Assert.Equal("agent_stopped", stop.Execute(jobId).Outcome);
+        read = f.Get().Execute(jobId).Job!;
+        Assert.Equal((JobStatus.Completed, "done", (string?)null), (read.Status, read.Result, read.StopIncomplete));
+        Assert.False(f.Store.IsSessionFenced(jobId));
+    }
+
     static (JobFixture Fixture, RunRef Run, string JobId) RunningJob(string key)
     {
         var f = new JobFixture();

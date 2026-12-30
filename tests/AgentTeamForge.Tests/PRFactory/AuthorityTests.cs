@@ -238,6 +238,45 @@ public sealed class AuthorityTests
             new StopAgent(f.Store, JobFixture.Operator, new BackendCatalog().Register(BackendCatalog.Fake, () => new RetainedBackend()),
                 executionStopped: _ => true).CancelAndClose, (_, _) => true, _ => true);
 
+    [Fact]
+    public async Task Cancel_with_a_surviving_process_stays_pending_and_completes_after_it_ends()
+    {
+        using var f = new JobFixture();
+        var (teams, rows, id) = Setup(f);
+        var (_, _, other) = Setup(f);
+        string Running(Guid item, string key)
+        {
+            var job = f.Submit(key);
+            teams.RecordMember(Server, item, "lead", 0, job.JobId);
+            var claim = f.Store.BeginNextAttempt()!;
+            f.Store.RecordSession(new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation), "session-" + key);
+            return job.JobId;
+        }
+        var cancelled = Running(id, "cancelled");
+        var kept = Running(other, "kept");
+        var survives = true;
+        using var authority = new PRFactoryAuthority(Server, rows, teams,
+            new StopAgent(f.Store, JobFixture.Operator, new BackendCatalog().Register(BackendCatalog.Fake, () => new ScriptedBackend(_ => [])),
+                executionStopped: job => f.Store.GetJob(job)!.Status is not (JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation),
+                endProcesses: (_, _) => survives ? throw new AgentProcessSurvivedException(["node (PID 4711)"]) : true).CancelAndClose,
+            (_, _) => true, job => f.Store.GetJob(job)!.Status is not (JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation));
+
+        await authority.ObserveAsync(id, "cancelled", ct: TestContext.Current.CancellationToken);
+        await authority.RetryStopsAsync(TestContext.Current.CancellationToken);
+
+        Assert.True(rows.Read(Server).Single(r => r.Stopping).Stopping);
+        Assert.Equal("node (PID 4711)", f.Get().Execute(cancelled).Job!.StopIncomplete);
+
+        survives = false;
+        await authority.RetryStopsAsync(TestContext.Current.CancellationToken);
+
+        Assert.DoesNotContain(rows.Read(Server), r => r.Stopping);
+        var read = f.Get().Execute(cancelled).Job!;
+        Assert.Equal((JobStatus.Cancelled, (string?)null), (read.Status, read.StopIncomplete));
+        Assert.Equal(JobStatus.Running, f.Store.GetJob(kept)!.Status);
+        Assert.False(f.Store.IsSessionFenced(kept));
+    }
+
     static (PRFactoryTeamStore, PRFactoryAuthorityStore, Guid) Setup(JobFixture f)
     {
         var teams = new PRFactoryTeamStore(f.Database);

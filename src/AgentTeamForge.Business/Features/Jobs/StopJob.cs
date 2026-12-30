@@ -70,9 +70,19 @@ public sealed class StopJob(JobStore store, BoundPrincipal principal, Action<str
             if (LeaveUncertain(current)) { return JobResult.Ok(GetJob.ToView(current), "unchanged"); }
             if (current.Status == JobStatus.NeedsReconciliation)
             {
-                var observed = stopReconciled?.Invoke(current) ?? ReconcileStop.Refused;
+                ReconcileStop observed;
+                try { observed = stopReconciled?.Invoke(current) ?? ReconcileStop.Refused; }
+                catch (Exception ex) when (ex is HerdrLaunchException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)
+                {
+                    return Incomplete(jobId, IncompleteStop.Record(store, current, ex));
+                }
                 if (observed == ReconcileStop.Refused)
                 {
+                    var survivors = Agents.Backends.OrphanedBackendProcess.Survivors([.. store.GetRuns(jobId).Select(r => r.Correlation)]);
+                    if (survivors.Count > 0)
+                    {
+                        return Incomplete(jobId, IncompleteStop.Record(store, current, new Agents.Backends.AgentProcessSurvivedException(survivors)));
+                    }
                     return JobResult.Fail(JobErrors.OwnershipNotProven,
                         "Job needs reconciliation and ATF could not prove it still owns the agent (no owned Herdr pane / marked process); nothing was stopped. Inspect get_job and the pane.");
                 }
@@ -98,6 +108,7 @@ public sealed class StopJob(JobStore store, BoundPrincipal principal, Action<str
             if (outcome.WasRunning)
             {
                 if (interrupt) { interruptRunning!(jobId); } else { cancelRunning(jobId); }
+                if (store.GetJob(jobId) is { ReasonCode: JobReasons.StopIncomplete }) { return Incomplete(jobId, store.StopSurvivors(jobId) ?? ""); }
             }
             else if (outcome.Changed)
             {
@@ -115,6 +126,10 @@ public sealed class StopJob(JobStore store, BoundPrincipal principal, Action<str
             return JobResult.Fail(JobErrors.FromStorage(ex), JobErrors.StorageDetail(ex));
         }
     }
+
+    JobResult Incomplete(string jobId, string names) =>
+        JobResult.Ok(GetJob.ToView(store.GetJob(jobId)!) with { StopIncomplete = names }, IncompleteStop.Outcome) with
+        { Detail = IncompleteStop.Detail(names) };
 
     JobResult NativeFinished(JobRecord job, bool cancelledQueued = false)
     {

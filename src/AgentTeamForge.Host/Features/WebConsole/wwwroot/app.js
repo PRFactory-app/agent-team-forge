@@ -1003,7 +1003,7 @@
   }
 
   function showDetail(job, meta, output) {
-    meta.textContent = [job.status, job.reason_code, job.status === 'needs_reconciliation' ? AtfLib.reconciliationExplanation(job) : null, job.backend, safetyLabel(job), job.session_id,
+    meta.textContent = [job.status, job.reason_code, job.status === 'needs_reconciliation' ? AtfLib.reconciliationExplanation(job) : null, job.stop_incomplete, job.backend, safetyLabel(job), job.session_id,
       job.parent_job_id ? 'parent ' + job.parent_job_id : null,
       job.cwd, 'attempts ' + job.attempts].filter(Boolean).join(' · ');
     // Render once per result: polls with an unchanged result keep the DOM (and the Raw toggle).
@@ -1838,7 +1838,7 @@
     return {
       job_id: id, status: s.status ?? d.status, reason_code: s.reason_code ?? d.reason_code,
       accepted_at: s.accepted_at, instruction: d.instruction, result: d.result, delivery: d.delivery,
-      haveDetail: jobDetails.has(id), release_available: s.release_available ?? d.release_available,
+      haveDetail: jobDetails.has(id), release_available: s.release_available ?? d.release_available, stop_incomplete: d.stop_incomplete,
     };
   }
 
@@ -1868,12 +1868,13 @@
 
   function updateBlock(b, t, index) {
     const sig = (name, value) => b.sigs[name] === value ? false : (b.sigs[name] = value, true);
-    if (sig('head', [t.status, t.reason_code, t.release_available, index].join('|'))) {
+    if (sig('head', [t.status, t.reason_code, t.release_available, t.stop_incomplete, index].join('|'))) {
       const tone = { running: 'ok', completed: '', cancelled: '', failed: 'bad', needs_reconciliation: 'bad' }[t.status] ?? 'warn';
       b.head.replaceChildren(element('span', '', 'job ' + t.job_id.slice(-8)), pill(statusText(t), tone));
       if (t.reason_code) b.head.append(element('span', '', t.reason_code));
       if (t.status === 'needs_reconciliation') {
         b.head.append(element('span', '', AtfLib.reconciliationExplanation(t)));
+        if (t.stop_incomplete) b.head.append(element('span', '', t.stop_incomplete));
         if (AtfLib.canRelease(t)) b.head.append(releaseButton(t));
       }
       if (t.accepted_at) b.head.append(element('span', '', new Date(t.accepted_at).toLocaleString()));

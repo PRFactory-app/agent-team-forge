@@ -50,6 +50,11 @@ public sealed record HerdrTerminalOptions
     public Func<IReadOnlyDictionary<string, string>>? SessionEnvironment { get; init; }
 
     internal Func<string>? NewSessionName { get; init; }
+
+    internal Func<string, int, Backends.IRunGroup> CreateRunGroup { get; init; } = static (id, pid) => Backends.LinuxRunGroup.Create(id, pid);
+
+    /// <summary>Ends what the agent left behind; throws when a process stays.</summary>
+    internal Action<IReadOnlyCollection<string>> EndProcesses { get; init; } = static ids => Backends.OrphanedBackendProcess.End(ids);
 }
 
 /// <summary>Retained handle of a daemon-created Herdr session: the facts teardown and rebinding must prove.</summary>
@@ -87,6 +92,8 @@ public sealed class HerdrTerminal
 
     internal TimeProvider PollTimeProvider => _timeProvider;
     internal Task PollDelayAsync(TimeSpan delay, CancellationToken cancellationToken) => _pollDelay(delay, cancellationToken);
+
+    internal HerdrTerminalOptions Options => _options;
 
     public HerdrTerminal(HerdrTerminalOptions options)
         : this(options, new HerdrProcessRunner())

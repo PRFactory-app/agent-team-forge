@@ -38,7 +38,7 @@ public static class NonInteractiveProcess
         startInfo.FileName = setsid;
     }
 
-    static string? Resolve(string file, ProcessStartInfo startInfo)
+    internal static string? Resolve(string file, ProcessStartInfo startInfo)
     {
         if (file.Length == 0 || startInfo.Arguments.Length > 0)
         {

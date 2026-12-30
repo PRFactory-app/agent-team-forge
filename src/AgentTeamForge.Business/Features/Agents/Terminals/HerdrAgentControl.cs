@@ -68,6 +68,9 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
             var timeoutValue = args.IndexOf("--timeout") + 1;
             // Outside the try below: with no time left nothing is typed, and the cleanup closes the new tab.
             if (Remaining(launch) is { } none && none <= TimeSpan.Zero) { throw new HerdrLaunchException("no startup time remains to start the agent"); }
+            // The shell is in the run's group while it starts the agent, so the agent is in it before it can start a child.
+            var group = OperatingSystem.IsLinux() ? terminal.Options.CreateRunGroup(launch.AgentName, binding.ShellPid) : null;
+            group?.Join();
             try
             {
                 // Herdr samples a pane's foreground lazily: right after the macOS shell proof ran in it, `agent start`
@@ -100,7 +103,10 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
             catch (HerdrLaunchException) when (launch.ResumeSessionId is not null && !terminal.OwnedPaneIsGone(session))
             {
                 // A slow resume can miss the start wait while the agent still comes up; PromptAsync proves readiness.
+                // An agent that starts after the shell left the group would be outside it.
+                if (group?.HasOtherMember() == false) { throw new HerdrLaunchException("the resumed agent did not start in time"); }
             }
+            finally { group?.Leave(); }
         }
         catch (Exception ex)
         {
@@ -381,10 +387,10 @@ internal sealed class HerdrAgentControl(HerdrTerminal terminal, TimeSpan? readin
             ? RunProcessSnapshots.Tree(pid, token) : new Dictionary<int, ulong>();
 
     /// <summary>Codex tool shells carry the launch marker (InteractiveAgentCommand) and outlive the closed pane.</summary>
-    static void TerminateLeftovers(string agentName, IReadOnlyDictionary<int, ulong> tree)
+    void TerminateLeftovers(string agentName, IReadOnlyDictionary<int, ulong> tree)
     {
-        OrphanedBackendProcess.TerminateMarked([agentName]);
         RunProcessSnapshots.Signal(tree);
+        terminal.Options.EndProcesses([agentName]);
     }
 
     internal static bool IsUnsettledPrompt(HerdrLaunchException e) =>

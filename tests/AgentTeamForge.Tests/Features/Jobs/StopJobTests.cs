@@ -1,5 +1,6 @@
 using AgentTeamForge.Business.Features.Agents.Backends;
 using System.Diagnostics;
+using AgentTeamForge.Business;
 using AgentTeamForge.Business.Features.Jobs;
 using AgentTeamForge.DAL.Features.Jobs;
 using AgentTeamForge.DAL.Sqlite;
@@ -9,6 +10,129 @@ namespace AgentTeamForge.Tests.Features.Jobs;
 
 public sealed class StopJobTests
 {
+    /// <summary>A real headless child, started the way every backend starts one.</summary>
+    sealed class ShellBackend(string script) : IJobBackend
+    {
+        public IBackendRun Start(BackendRequest request)
+        {
+            var info = new ProcessStartInfo("/bin/sh", ["-c", script]) { RedirectStandardOutput = true };
+            OrphanedBackendProcess.Mark(info, request.Correlation);
+            return new Run(OrphanedBackendProcess.Start(info, request.Correlation)!);
+        }
+
+        sealed class Run(Process process) : IBackendRun
+        {
+            public int? ProcessId => process.Id;
+            public Task DeliverAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+            public async IAsyncEnumerable<BackendEvidence> ReadEvidenceAsync(
+                [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+            {
+                await process.WaitForExitAsync(cancellationToken);
+                yield break;
+            }
+            public void TerminateOwnedChild() => process.Kill(entireProcessTree: true);
+            public ValueTask DisposeAsync()
+            {
+                process.Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Stop_with_a_surviving_process_names_it_and_is_not_complete()
+    {
+        using var f = new JobFixture();
+        var job = f.Submit("survivor");
+        var calls = 0;
+        using var dispatcher = new DispatchJob(f.Store, new ScriptedBackend(_ => []) { Hangs = true }, f.Limits, DurabilityCheckpoints.None,
+            f.Admission, _ => { })
+        {
+            EndProcesses = (_, _) => ++calls == 1 ? throw new AgentProcessSurvivedException(["node (PID 4711)"]) : true
+        };
+        var claim = f.Store.BeginNextAttempt()!;
+        var attempt = dispatcher.RunAttemptAsync(claim, CancellationToken.None);
+        await Bounded.Until(() => f.Store.GetRuns(job.JobId).Count == 1 && !dispatcher.ExecutionStopped(job.JobId), "running attempt");
+        await Task.Delay(200, TestContext.Current.CancellationToken);
+        StopJob Stop(BoundPrincipal principal) => new(f.Store, principal, dispatcher.CancelRunning, stopReconciled: dispatcher.StopReconciled);
+
+        var first = Stop(JobFixture.Operator).Execute(job.JobId);
+        await attempt.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+
+        Assert.Equal("stop_incomplete", first.Outcome);
+        var read = f.Get().Execute(job.JobId).Job!;
+        Assert.Equal((JobStatus.NeedsReconciliation, "stop_incomplete", "node (PID 4711)"), (read.Status, read.ReasonCode, read.StopIncomplete));
+        Assert.True(f.Store.IsSessionFenced(job.JobId));
+        Assert.Equal(JobErrors.NotFound, Stop(new BoundPrincipal("someone-else", "spike-team", "x")).Execute(job.JobId).Error);
+        Assert.Equal(JobStatus.NeedsReconciliation, f.Store.GetJob(job.JobId)!.Status);
+
+        Assert.Equal("stopped", Stop(JobFixture.Operator).Execute(job.JobId).Outcome);
+        read = f.Get().Execute(job.JobId).Job!;
+        Assert.Equal((JobStatus.Cancelled, (string?)null), (read.Status, read.StopIncomplete));
+        Assert.False(f.Store.IsSessionFenced(job.JobId));
+        var kinds = f.Store.GetEvents(job.JobId).Select(e => e.Kind).ToList();
+        Assert.Single(kinds, k => k.StartsWith("stop_incomplete:", StringComparison.Ordinal));
+        Assert.Single(kinds, "stop_verified");
+    }
+
+    [Fact]
+    public void Failed_stop_of_a_job_in_reconciliation_names_the_process_until_a_verified_retry()
+    {
+        using var f = new JobFixture();
+        var job = f.Submit("reconcile");
+        var claim = f.Store.BeginNextAttempt()!;
+        Assert.True(f.Store.EndUnsuccessfully(new RunRef(job.JobId, claim.RunId, claim.Generation, claim.Correlation),
+            JobStatus.NeedsReconciliation, "interactive_delivery_not_confirmed"));
+        var survives = true;
+        using var dispatcher = new DispatchJob(f.Store, new ScriptedBackend(_ => []), f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { })
+        {
+            EndProcesses = (_, _) => survives ? throw new AgentProcessSurvivedException(["node (PID 4711)"]) : true
+        };
+        var stop = new StopJob(f.Store, JobFixture.Operator, dispatcher.CancelRunning, stopReconciled: dispatcher.StopReconciled);
+
+        Assert.Equal("stop_incomplete", stop.Execute(job.JobId).Outcome);
+        var read = f.Get().Execute(job.JobId).Job!;
+        Assert.Equal(("stop_incomplete", "node (PID 4711)"), (read.ReasonCode, read.StopIncomplete));
+        Assert.Equal("stop_incomplete", stop.Execute(job.JobId).Outcome);
+        Assert.Single(f.Store.GetEvents(job.JobId), e => e.Kind.StartsWith("stop_incomplete:", StringComparison.Ordinal));
+
+        survives = false;
+        Assert.Equal("stopped", stop.Execute(job.JobId).Outcome);
+        read = f.Get().Execute(job.JobId).Job!;
+        Assert.Equal((JobStatus.Cancelled, (string?)null), (read.Status, read.StopIncomplete));
+        Assert.False(f.Store.IsSessionFenced(job.JobId));
+    }
+
+    [Fact]
+    public async Task Stop_ends_a_detached_test_process_before_it_reports_stopped()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "cgroup ownership is Linux only");
+        using var f = new JobFixture();
+        using var state = new TempStateDir();
+        var pidFile = state.File("helper.pid");
+        var job = f.Submit("detached");
+        using var dispatcher = new DispatchJob(f.Store, new ShellBackend($"setsid env -i /bin/sh -c 'echo $$ > \"{pidFile}\"; exec sleep 300' >/dev/null 2>&1 &\nexec sleep 300"),
+            f.Limits, DurabilityCheckpoints.None, f.Admission, _ => { });
+        var attempt = dispatcher.RunAttemptAsync(f.Store.BeginNextAttempt()!, CancellationToken.None);
+        await Bounded.Until(() => File.Exists(pidFile) && File.ReadAllText(pidFile).EndsWith('\n'), "helper pid");
+        var pid = int.Parse(File.ReadAllText(pidFile), System.Globalization.CultureInfo.InvariantCulture);
+        try
+        {
+            var result = new StopJob(f.Store, JobFixture.Operator, dispatcher.CancelRunning).Execute(job.JobId);
+
+            var stat = File.Exists($"/proc/{pid}/stat") ? File.ReadAllText($"/proc/{pid}/stat") : ") Z";
+            Assert.Contains(") Z", stat);
+            Assert.Equal("stopped", result.Outcome);
+            Assert.Equal(JobStatus.Cancelled, f.Store.GetJob(job.JobId)!.Status);
+            await attempt.WaitAsync(Bounded.ScenarioDeadline, TestContext.Current.CancellationToken);
+        }
+        finally
+        {
+            try { Process.GetProcessById(pid).Kill(); }
+            catch (ArgumentException) { } // Already gone.
+        }
+    }
+
     [Fact]
     public void Queued_job_is_cancelled_without_an_attempt()
     {
