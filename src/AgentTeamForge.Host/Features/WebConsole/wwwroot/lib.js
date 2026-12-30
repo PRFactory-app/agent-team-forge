@@ -386,6 +386,7 @@
     if (['native_submission_unresolved', 'native_delivery_unresolved', 'native_claude_delivery_unresolved', 'interactive_delivery_not_confirmed'].includes(job.reason_code)) return canRelease(job) ? 'Delivery could not be confirmed; this session is blocked until you release the job.' : 'Delivery could not be confirmed; this session needs recovery.';
     if (job.reason_code === 'daemon_restart_uncertain') return 'The daemon restarted before it could confirm the turn ended; this session needs recovery.';
     if (job.reason_code === 'interactive_completion_unobserved') return 'The agent’s completion could not be confirmed; this session needs recovery.';
+    if (job.reason_code === 'stop_incomplete') return job.stop_incomplete || 'The stop is not complete.';
     return 'ATF could not confirm the turn ended safely; this session needs recovery.';
   }
 

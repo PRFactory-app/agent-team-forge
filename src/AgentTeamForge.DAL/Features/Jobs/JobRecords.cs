@@ -18,6 +18,9 @@ public static class JobReasons
 
     /// <summary>A queued follow-up waits behind a job that needs reconciliation.</summary>
     public const string ParentNeedsReconciliation = "parent_needs_reconciliation";
+
+    /// <summary>A stop left a process of the agent running, or could not prove that none is left.</summary>
+    public const string StopIncomplete = "stop_incomplete";
 }
 
 public sealed record NewJob(

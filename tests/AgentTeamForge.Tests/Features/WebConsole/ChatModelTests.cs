@@ -24,6 +24,16 @@ public sealed class ChatModelTests
     }
 
     [Fact]
+    public void Incomplete_stop_is_explained_with_its_processes()
+    {
+        const string text = "The stop is not complete. These processes still run: node (PID 1234), PID 42. Stop the agent again.";
+
+        Assert.Equal(text, (string)Eval("AtfLib.reconciliationExplanation(input)",
+            new JsonObject { ["reason_code"] = "stop_incomplete", ["stop_incomplete"] = text }.ToJsonString())!);
+        Assert.Equal("The stop is not complete.", (string)Eval("AtfLib.reconciliationExplanation({reason_code: 'stop_incomplete'})")!);
+    }
+
+    [Fact]
     public void Unconfirmed_delivery_is_explained_as_uncertain()
     {
         static string Explain(string code) => (string)Eval($"AtfLib.reconciliationExplanation({{reason_code: '{code}'}})")!;

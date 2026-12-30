@@ -103,19 +103,21 @@
   how often.
 - The last number goes up for each release, also when it has a new feature.
 - The middle number goes up only when the goal of that number is reached. The
-  next number is 0.3.0.
-- Goal of 0.3.0: ATF runs on a machine with no person at it. The goal is
-  reached when all of these conditions are true:
-  1. A machine can be stopped without loss of work (`atf drain`, in 0.2.23).
-  2. A machine keeps its identity when its host name changes (in 0.2.23).
-  3. `docs/cloud-machines.md` is published, and its script ran from the start
-     to the end on a new Linux machine.
-  4. One command shows with its exit code if the machine is connected to
-     PRFactory.
-  5. A released version did a real ticket on Linux, on Windows and on a Mac.
+  next middle number is 0.4.0.
+- 0.3.0 reached its goal: ATF runs on a machine with no person at it.
+- Goal of 0.4.0: ATF is safe on a computer where a person also works. The goal
+  is reached when all of these conditions are true:
+  1. A job that must run in the sandbox runs in it, or it does not start. This
+     is true on Linux, on Windows and on a Mac.
+  2. A stop of an agent ends all programs that the agent started, on all three
+     systems.
+  3. One command upgrades ATF, makes a backup first and can go back to the
+     previous version.
+  4. A released version did a real ticket in the sandbox on each of the three
+     systems.
 - If one or more conditions are not true, the goal is not reached. The release
-  stays in 0.2.x.
-- When all five conditions are true, the next release is 0.3.0. The same change
-  writes the goal of 0.4.0 in this section.
+  stays in 0.3.x.
+- When all four conditions are true, the next release is 0.4.0. The same change
+  writes the goal of 0.5.0 in this section.
 - 1.0.0: the commands, the settings and the upgrade path become a promise to
   users. The product owner decides.

@@ -168,6 +168,13 @@ Rules that hold everywhere ([ADR 0008](adr/0008-never-replay-uncertain-prompts.m
 - Database fencing stops stale status writes, not an old process writing
   files. A fenced session gets no new machine work until it is stopped or
   its exit is verified.
+- On Windows the proof is one Job Object without limits for each run (a tab
+  wrapper joins a named one of its own), whose handle the daemon keeps in
+  memory: an empty process list proves the end, and an explicit stop ends it.
+  Windows starts the programs of a packaged application (PowerShell 7 from the
+  Store) outside the Job Object, so the proof also counts and ends each process
+  whose environment carries the random run marker.
+  Without a handle there is no proof.
 
 ## Backends
 

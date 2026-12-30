@@ -104,6 +104,10 @@ public sealed class StopJob(JobStore store, BoundPrincipal principal, Action<str
                 closeUnclaimedFollowUp?.Invoke(jobId);
             }
 
+            if (outcome.WasRunning && !interrupt && store.GetJob(jobId) is { ReasonCode: JobReasons.StopIncomplete })
+            {
+                return JobResult.Fail(JobErrors.OwnershipNotProven, store.IncompleteStop(jobId));
+            }
             return JobResult.Ok(GetJob.ToView(outcome.Job), outcome.Changed ? "stopped" : "unchanged");
         }
         catch (Exception ex) when (ex is HerdrLaunchException or IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or InvalidOperationException)

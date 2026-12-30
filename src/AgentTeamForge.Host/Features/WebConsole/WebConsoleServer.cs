@@ -280,9 +280,20 @@ public sealed class WebConsoleServer : IAsyncDisposable
     }
 
     // The daemon's detail names job ids and MCP tools for agents; the operator gets the console action instead.
-    static string FollowUpNotReady(string? detail) => detail?.StartsWith("Session fenced", StringComparison.Ordinal) == true
+    static string FollowUpNotReady(string? detail) => LiveProcesses(detail) is { } processes
+        ? $"Processes of this agent still run: {processes}. Use Stop agent, then send again."
+        : detail?.StartsWith("Session fenced", StringComparison.Ordinal) == true
         ? "ATF could not confirm this agent is idle (for example after a daemon restart). Use Stop agent, then send again."
         : "This agent cannot take a message yet. Wait for its current turn to finish, then send again.";
+
+    static string? LiveProcesses(string? detail)
+    {
+        const string before = " still run: ";
+        if (detail?.StartsWith("Processes of job ", StringComparison.Ordinal) != true) { return null; }
+        var start = detail.IndexOf(before, StringComparison.Ordinal);
+        var end = detail.LastIndexOf(". stop_agent(", StringComparison.Ordinal);
+        return start >= 0 && end > start + before.Length ? detail[(start + before.Length)..end] : null;
+    }
 
     // Daemon validation details read "Invalid <field>: reason".
     static string? FieldOf(string? detail)
