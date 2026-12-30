@@ -999,9 +999,16 @@ public sealed partial class PRFactoryWorkItems(
         var killedTurns = teams.ManagedMembers(server, item.Id).Where(m => teams.IsManagedKilled(server, item.Id, m.Member))
             .Select(m => m.JobId).ToHashSet(StringComparer.Ordinal);
         bool RestartRetryable(JobRecord j) => j is { Status: JobStatus.Failed, ReasonCode: DaemonRestartAgentGone } && !killedTurns.Contains(j.JobId);
-        var unfinished = allJobs.Where(j => j.Status != JobStatus.Completed).ToList();
+        // A failed member does not decide the step; the lead does. A member whose agent is gone still does: it did not
+        // report an end, so its checkout can hold unfinished work that nobody described.
+        var failedNames = FailedMemberNames(item.Id, item);
+        var failedJobs = teams.ManagedMembers(server, item.Id).GroupBy(m => m.Member).Where(g => failedNames.Contains(g.Key))
+            .Select(g => g.OrderBy(m => m.Turn).Last().JobId).ToHashSet(StringComparer.Ordinal);
+        var unfinished = allJobs.Where(j => j.Status != JobStatus.Completed && !failedJobs.Contains(j.JobId))
+            .OrderByDescending(j => j.JobId == lead.JobId).ToList();
         var failed = unfinished.FirstOrDefault(j => !RestartRetryable(j)) ?? unfinished.FirstOrDefault();
-        var retryable = unfinished.Count > 0 && unfinished.All(RestartRetryable);
+        var allUnfinished = allJobs.Where(j => j.Status != JobStatus.Completed).ToList();
+        var retryable = allUnfinished.Count > 0 && allUnfinished.All(RestartRetryable);
         // Before the merge and again before the publication; a completion that is only repeated is never held.
         var holdable = failed is null && teams.ArtefactDelivery(server, item.Id) is null;
         if (holdable && await UncommittedMembersAsync(item) is { Length: > 0 } held)
@@ -1019,6 +1026,12 @@ public sealed partial class PRFactoryWorkItems(
         {
             return;
         }
+        if (failed is null && failedNames.Count > 0 && conflict is null && lead.Status == JobStatus.Completed
+            && !PRFactoryArtefacts.RequiresDocument(item) && string.IsNullOrWhiteSpace(lead.ResultText))
+        {
+            await FinishAsync(team, item, false, "lead_no_result: the lead completed without a final message", repo?.Directory, ct);
+            return;
+        }
         var revivedAway = failed is { Status: JobStatus.Cancelled, IdempotencyKey: { } key } && key.StartsWith("prf-revive:", StringComparison.Ordinal);
         string error;
         var agentFailure = false;
@@ -1032,11 +1045,7 @@ public sealed partial class PRFactoryWorkItems(
         }
         else
         {
-            // Only a failed job: the text of a cancelled one can be ordinary output. Clean before Mask, which joins all lines.
-            var message = failed is { Status: JobStatus.Failed, ResultText: { Length: > 0 } raw }
-                ? client.Mask(FailureText.Clean(raw)) : "";
-            var code = failed?.ReasonCode ?? "job failed";
-            error = message.Length > 0 ? code + ": " + message : code;
+            error = FailureReason(failed);
             agentFailure = true;
         }
         await FinishAsync(team, item, failed is null || !waitForManaged && lead.Status is JobStatus.Queued or JobStatus.Running or JobStatus.NeedsReconciliation,
@@ -1390,8 +1399,9 @@ public sealed partial class PRFactoryWorkItems(
     // True only when the work is complete and origin is gone or names another remote, so publication must fail.
     async Task<bool> FinishedButRedirectedAsync(PRFactoryWorkItem item, int managedMembers)
     {
-        var jobs = teams.ManagedMembers(server, item.Id).GroupBy(m => m.Member).Select(g => getJob(g.Last().JobId)).ToArray();
-        if (jobs.Length != managedMembers + 1 || jobs.Any(j => j?.Status != JobStatus.Completed)
+        var jobs = teams.ManagedMembers(server, item.Id).GroupBy(m => m.Member).Select(g => (g.Key, Job: getJob(g.Last().JobId))).ToArray();
+        if (jobs.Length != managedMembers + 1
+            || jobs.Any(j => j.Job is null || j.Job.Status != JobStatus.Completed && !IsFailedMember(item.Id, j.Key, j.Job))
             || managedMembers > 0 && teams.MemberJob(server, item.Id, "lead", FinalizeTurn) is null
             || workspaces?.Get(WorkspaceKey(item.Id)) is not { RepositoryPath: { } repository, Remote: { } remote, ReadOnly: false })
         {
@@ -1673,18 +1683,20 @@ public sealed partial class PRFactoryWorkItems(
     async Task IntegrateAndFinalizeAsync(PRFactoryTeamRecord team, PRFactoryWorkItem item, WorkspaceSnapshot workspace,
         JobRecord lead, string findings, CancellationToken ct)
     {
+        var failed = FailedMembers(item.Id, item);
+        var skip = failed.Select(m => m.Name).ToHashSet(StringComparer.Ordinal);
         try
         {
-            await Guard(item.Id, () => workspaces!.IntegrateChildrenAsync(workspace, item.TicketArtefactFolder), ct);
+            await Guard(item.Id, () => workspaces!.IntegrateChildrenAsync(workspace, item.TicketArtefactFolder, skip), ct);
             if (repositorySets?.Get(workspace.Key) is { } set)
             {
                 foreach (var entry in set.Members.Skip(1).Where(e => !e.ReadOnly))
                 {
                     await Guard(item.Id, () => workspaces!.IntegrateChildrenAsync(workspaces.Get(entry.WorkspaceKey)!,
-                        item.TicketArtefactFolder), ct);
+                        item.TicketArtefactFolder, skip), ct);
                 }
             }
-            foreach (var member in workspace.Members)
+            foreach (var member in workspace.Members.Where(m => !skip.Contains(m.Name)))
             {
                 var folder = string.IsNullOrWhiteSpace(item.TicketArtefactFolder) ? null : Path.Combine(member.Path, item.TicketArtefactFolder);
                 if (folder is null || !Directory.Exists(folder)) { continue; }
@@ -1704,8 +1716,18 @@ public sealed partial class PRFactoryWorkItems(
             await FinishAsync(team, item, false, $"child integration failed: {ex.Message}", workspace.LeadPath, ct);
             return;
         }
-        var instruction = "All team members finished and their commits are now integrated into your branch. "
-            + $"Their documents are staged (read-only copies) under {workspace.StagingPath}. Review and test the integrated code, "
+        var integrated = failed.Count == 0 ? [] : WritableRepositories(item)
+            .SelectMany(r => r.Members.Where(m => workspaces!.Integration(r.Key, m.Order) is { Applied: true } row
+                && row.ChildHead != r.StartingSha).Select(m => m.Name))
+            .Distinct().ToArray();
+        var opening = failed.Count == 0
+            ? "All team members finished and their commits are now integrated into your branch. Their documents are staged"
+            : "Not all team members completed. Failed: "
+                + string.Join("; ", failed.Select(m => $"{m.Name} (role {m.Role}): {GitReason.Bound(m.Reason, MaxReasonChars)}")) + ". "
+                + (integrated.Length == 0 ? "No commits of team members were integrated into your branch. "
+                    : $"The commits of these members are now integrated into your branch: {string.Join(", ", integrated)}. ")
+                + "Do not merge the retained work of a failed member. The documents of the completed members are staged";
+        var instruction = opening + $" (read-only copies) under {workspace.StagingPath}. Review and test the integrated code, "
             + "choose the canonical phase documents in the ticket folder, and commit every intended change before ending your turn."
             // The final message of this turn replaces the document that the lead returned in its first turn.
             + (item.Type == "Discovery" ? " Then return the complete, revised document of this step as your final message, in the format "
@@ -1737,7 +1759,8 @@ public sealed partial class PRFactoryWorkItems(
     {
         var text = new System.Text.StringBuilder();
         var recorded = teams.ManagedMembers(server, item.Id);
-        foreach (var member in members)
+        var failed = FailedMemberNames(item.Id, item);
+        foreach (var member in members.Where(m => !failed.Contains(m.Name)))
         {
             // Latest recorded turn: a revived or followed-up member's findings come from its current job.
             var latest = recorded.Where(m => m.Member == member.Name).MaxBy(m => m.Turn);
@@ -1872,6 +1895,10 @@ public sealed partial class PRFactoryWorkItems(
         List<PRFactoryRepositoryFreshnessRequest>? repositoryResults = null;
         var failureKind = "";
         string? retainedLead = null;
+        // Also for a frozen delivery: the final message is built again after a restart.
+        var notice = success && !IsConflictWork(item) && teams.ArtefactDelivery(server, item.Id)?.Failure is null
+            ? await FailedMembersNoticeAsync(item, retry ? item.PublishFromWorkItemId!.Value : item.Id) : null;
+        var appends = notice is not null && !PRFactoryArtefacts.RequiresDocument(item);
         if (success && teams.ArtefactDelivery(server, item.Id)?.Failure is null)
         {
             // Push the frozen lead head and verify the remote before any artefact upload or completion;
@@ -1917,7 +1944,9 @@ public sealed partial class PRFactoryWorkItems(
                 if (unverified && !retry && item.Type == "Implementation" && repositorySets?.Get(WorkspaceKey(item.Id)) is null)
                 {
                     failureKind = PublicationFailure;
-                    await KeepOutputAsync(item, row!.Intent.PublicationId, cwd, job?.ResultText, ct);
+                    var final = job?.ResultText;
+                    await KeepOutputAsync(item, row!.Intent.PublicationId, cwd,
+                        appends && final is not null ? FailedMembersBlock.Append(final, notice!) : final, ct);
                 }
             }
         }
@@ -1953,6 +1982,7 @@ public sealed partial class PRFactoryWorkItems(
                     var artefacts = IsConflictWork(item) ? [] : kept?.Artefacts ?? await PRFactoryArtefacts.CollectAsync(item,
                         cwd ?? throw new InvalidDataException("Missing lead worktree"), job?.ResultText, ct, planRepositories,
                         workspace?.BaseSha, workspace?.BaseBranch);
+                    if (notice is not null) { artefacts = PRFactoryArtefacts.WithNotice(item, artefacts, cwd, notice); }
                     payload = JsonSerializer.Serialize(new PRFactoryArtefactRequest(artefacts, item.LeaseToken), PRFactoryWorkItemJson.Default.PRFactoryArtefactRequest);
                 }
                 catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException)
@@ -1961,6 +1991,8 @@ public sealed partial class PRFactoryWorkItems(
                     error = $"Cannot collect {item.Type ?? "work item"} artefacts: {ex.Message}. Lead job: {leadId ?? "none"}; worktree: {cwd ?? "none"}";
                 }
             }
+            // Before the freeze, so a frozen payload proves that the server has the line.
+            if (success && notice is not null) { await SendFailedMembersAsync(item, notice, ct); }
             // The retry decision is frozen with the failure, so a replay after a lost response reports the same one.
             teams.FreezeArtefacts(server, item.Id, payload, success ? null : (retryable ? RetryableFailure : failureKind) + error);
             delivery = teams.ArtefactDelivery(server, item.Id)!;
@@ -2036,6 +2068,7 @@ public sealed partial class PRFactoryWorkItems(
             {
                 result = null;
             }
+            if (appends && result is not null) { result = FailedMembersBlock.Append(result, notice!); }
             // Owned workspaces report only the verified public branch; the internal atf/team branch never leaves.
             var (branch, commit) = receipt is not null ? (receipt.Intent.PublishBranch, receipt.Intent.HeadSha)
                 : item.RepositoryId is null || workspace is not null || item.ReadOnly || cwd is null ? (null, null) : (JobWorktree.Branch(cwd), JobWorktree.Head(cwd));

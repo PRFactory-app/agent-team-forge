@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Text;
 using AgentTeamForge.Host.Features.PRFactory;
@@ -259,9 +260,18 @@ public sealed class ConnectorTests
         using var dir = new TempStateDir();
         var state = Connected(dir);
         var tokenPath = dir.File("prfactory.token");
-        Assert.Equal(StateDirectory.PrivateFile, File.GetUnixFileMode(tokenPath));
+        if (!OperatingSystem.IsWindows()) { Assert.Equal(StateDirectory.PrivateFile, File.GetUnixFileMode(tokenPath)); }
         Assert.Equal("test-worker-token", PRFactoryConnection.ReadToken(state));
-        File.SetUnixFileMode(tokenPath, StateDirectory.PrivateFile | UnixFileMode.GroupRead);
+        if (OperatingSystem.IsWindows())
+        {
+            // S-1-1-0 is Everyone. Windows protects the file with its ACL instead of a mode.
+            using var icacls = Process.Start(new ProcessStartInfo("icacls", [tokenPath, "/grant", "*S-1-1-0:R"])
+            { RedirectStandardOutput = true })!;
+            icacls.StandardOutput.ReadToEnd();
+            icacls.WaitForExit();
+            Assert.Equal(0, icacls.ExitCode);
+        }
+        else { File.SetUnixFileMode(tokenPath, StateDirectory.PrivateFile | UnixFileMode.GroupRead); }
         Assert.Equal("private_file_unsafe", Assert.Throws<StateDirectoryException>(() => PRFactoryConnection.ReadToken(state)).Code);
     }
 

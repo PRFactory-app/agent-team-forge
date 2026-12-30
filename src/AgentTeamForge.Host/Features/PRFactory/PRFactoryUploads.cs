@@ -26,7 +26,11 @@ internal static class PRFactoryUploads
             {
                 foreach (var file in request.Artefacts)
                 {
-                    documents.Add((file.FileName, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(file.Content)))));
+                    // Also without the block about failed members, which ATF added: the file on disk does not have it.
+                    foreach (var content in (string[])[file.Content, FailedMembersBlock.Remove(file.Content)])
+                    {
+                        documents.Add((file.FileName, Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)))));
+                    }
                 }
             }
         }
