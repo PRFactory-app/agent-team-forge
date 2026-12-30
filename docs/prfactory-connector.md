@@ -492,6 +492,14 @@ checkout, the fetch and each remote query of the preparation.
 - The reason has a maximum of 2000 characters. A longer reason keeps its start
   and the final error line, and shows where text was removed.
 
+ATF checks the branch of each checkout before a turn starts and before it takes
+over the result of a turn. While an agent works, its checkout can be on a
+detached HEAD or on a different branch; ATF then checks only that the branch of
+the step still holds its starting commit. A step whose turn ends off its branch
+fails. The reason names the checkout, the expected branch, the actual branch or
+the detached HEAD, the commit of `HEAD` and, when it differs, the tip of the
+expected branch. The checkout and its commits are kept.
+
 ### Long paths on Windows
 
 ATF sets `core.longpaths=true` for its own git commands, and for the git commands
@@ -644,6 +652,8 @@ recorded and current base SHAs and refresh action.
 
 The daemon pushes the committed lead tip to `wip/<machine-slug>/<ticket-key>`
 when it changes and at phase end, then records a server-verified receipt.
+The push waits while the lead is off its branch, so no commit from a detached
+HEAD or a different branch reaches the ticket.
 Dirty buffers are never represented by that receipt. A release requires clean
 lead and child workspaces, a matching WIP receipt and an explicit server
 acknowledgement bound to the acceptance identity. An adopting host verifies
