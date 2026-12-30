@@ -521,7 +521,7 @@ internal sealed partial class InteractiveTranscriptReader(Func<string, string?> 
         if (!match.Success) { return null; }
         try
         {
-            var zone = TimeZoneInfo.FindSystemTimeZoneById(match.Groups["zone"].Value);
+            var zone = WindowsTimeZone.Find(match.Groups["zone"].Value);
             var local = TimeZoneInfo.ConvertTime(observed, zone);
             var hour = int.Parse(match.Groups["hour"].Value) % 12
                 + (match.Groups["meridiem"].Value.Equals("pm", StringComparison.OrdinalIgnoreCase) ? 12 : 0);

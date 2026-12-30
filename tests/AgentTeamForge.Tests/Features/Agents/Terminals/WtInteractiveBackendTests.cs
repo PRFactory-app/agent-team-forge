@@ -524,7 +524,7 @@ public sealed class WtInteractiveBackendTests
         var prompt = "first line; it's fine\nsecond — line";
         var wrapper = Encoding.UTF8.GetString(WtTabControl.WrapperBytes(launch, prompt, "C:\\state\\tab.pid", @"C:\daemon\codex"));
         Assert.StartsWith("\uFEFF", wrapper);
-        Assert.Contains("$start.FileName = 'codex'", wrapper);
+        Assert.Contains("$start.FileName = '" + WtTabControl.WindowsAgentBinary("codex").Replace("'", "''") + "'", wrapper);
         Assert.Contains("$start.Arguments = '--dangerously-bypass-approvals-and-sandbox -C", wrapper);
         Assert.Contains("resume native-1", wrapper);
         Assert.Contains("first line; it''s fine\nsecond — line", wrapper);
@@ -642,11 +642,14 @@ public sealed class WtInteractiveBackendTests
             var args = WtTabControl.AgentArguments(launch, "task");
             var expected = ManagedChildContext.Arguments(kind.ToString().ToLowerInvariant(),
                 ManagedChildContext.ConfigPath(root, launch.JobId!));
-            Assert.Equal(expected, args.Skip(1).Take(expected.Count));
+            // An npm install of Pi starts node with its script: two arguments before the options.
+            var program = kind == InteractiveAgentKind.Pi ? WtTabControl.WindowsPiLauncher().Count : 1;
+            Assert.Equal(expected, args.Skip(program).Take(expected.Count));
             if (kind == InteractiveAgentKind.Codex)
             {
                 var serverArgs = Assert.Single(args, arg => arg.StartsWith("mcp_servers.agentteamforge.args=", StringComparison.Ordinal));
-                Assert.Contains(Path.Combine(root, "parent context.json"), serverArgs);
+                // The TOML value escapes the backslashes of a Windows path.
+                Assert.Contains(JsonValue.Create(Path.Combine(root, "parent context.json")).ToJsonString(), serverArgs);
                 Assert.Contains("\\\"mcp\\\"", WtTabControl.CommandLine([serverArgs]));
                 Assert.Contains("\\\"mcp\\\"", WindowsCliLaunch.ShimArgument(serverArgs));
             }
@@ -968,10 +971,7 @@ public sealed class WtInteractiveBackendTests
     [Fact]
     public void RealControlRejectsNonWindowsBeforeAnyTabStarts()
     {
-        if (OperatingSystem.IsWindows())
-        {
-            return;
-        }
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The test checks the refusal on other systems than Windows.");
 
         var backend = new WtInteractiveBackend(InteractiveAgentKind.Claude, Path.GetTempPath());
         Assert.Throws<BackendNotStartedException>(() => backend.Start(

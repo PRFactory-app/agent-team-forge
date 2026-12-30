@@ -56,6 +56,7 @@ public sealed class FailureTextTests : IDisposable
 
     string Script(string body)
     {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "The fake agent is a POSIX shell script.");
         var path = _state.File("cli-" + Guid.NewGuid().ToString("N"));
         FakeExecutable.Write(path, "#!/bin/sh\n" + body.ReplaceLineEndings("\n") + "\n");
         return path;
@@ -158,7 +159,6 @@ public sealed class FailureTextTests : IDisposable
     [Fact]
     public async Task Signed_out_codex_review_shows_the_code_and_the_login_step()
     {
-        if (OperatingSystem.IsWindows()) { return; }
         using var h = await Run(new CodexExecBackend(Codex(CodexFailed("unexpected status 401 Unauthorized: token expired"))));
 
         Assert.StartsWith("agent_login_required: ", ErrorMessage(h), StringComparison.Ordinal);
@@ -173,7 +173,6 @@ public sealed class FailureTextTests : IDisposable
     [InlineData(false)] // Claude exits directly after the error event.
     public async Task Claude_provider_error_shows_its_message_on_the_step(bool finalResult)
     {
-        if (OperatingSystem.IsWindows()) { return; }
         var error = ClaudeError("server_error", "Provider overloaded, request req_1");
         var claude = Prints(finalResult ? [error, ClaudeResultError()] : [error]);
 
@@ -201,7 +200,6 @@ public sealed class FailureTextTests : IDisposable
     [InlineData("codex-policy-interactive", "provider_policy_block")]
     public async Task Failed_run_reports_code_and_message_for_each_backend(string row, string code)
     {
-        if (OperatingSystem.IsWindows()) { return; }
         var message = "model unavailable " + row;
         var result = $$"""{"type":"result","subtype":"success","is_error":true,"result":"{{message}}","session_id":"s"}""";
         var (agent, type) = row switch
@@ -303,7 +301,6 @@ public sealed class FailureTextTests : IDisposable
     [Fact]
     public async Task Codex_failed_turn_ends_failed_and_shows_its_message()
     {
-        if (OperatingSystem.IsWindows()) { return; }
         using var h = await Run(new CodexExecBackend(Codex(CodexError("first problem"), CodexFailed("stream disconnected"))));
 
         Assert.Equal((JobStatus.Failed, "codex_turn_failed"), (Job(h).Status, Job(h).ReasonCode));
@@ -314,7 +311,6 @@ public sealed class FailureTextTests : IDisposable
     [Fact]
     public async Task Codex_error_without_a_completed_turn_ends_failed_and_shows_the_last_message()
     {
-        if (OperatingSystem.IsWindows()) { return; }
         using var h = await Run(new CodexExecBackend(Codex(CodexError("first problem"), CodexError("second problem"))));
 
         Assert.Equal((JobStatus.Failed, "codex_error"), (Job(h).Status, Job(h).ReasonCode));
@@ -330,7 +326,6 @@ public sealed class FailureTextTests : IDisposable
     [InlineData("""{"type":"turn.failed","error":{}}""", true)]
     public async Task Codex_failed_turn_without_a_message_shows_only_the_code(string failed, bool earlierError)
     {
-        if (OperatingSystem.IsWindows()) { return; }
         using var h = await Run(new CodexExecBackend(Codex(earlierError ? [CodexError("earlier retry"), failed] : [failed])));
 
         Assert.Equal(JobStatus.Failed, Job(h).Status);
@@ -343,7 +338,6 @@ public sealed class FailureTextTests : IDisposable
     [Fact]
     public async Task Codex_error_before_a_completed_turn_is_not_a_failure()
     {
-        if (OperatingSystem.IsWindows()) { return; }
         var lines = new[]
         {
             $$"""{"type":"thread.started","thread_id":"{{ThreadId}}"}""",
@@ -377,7 +371,6 @@ public sealed class FailureTextTests : IDisposable
     [InlineData("Missing bearer or basic authentication", "Missing bearer or basic authentication")]
     public async Task Credentials_are_removed_and_the_other_text_stays(string message, string expected)
     {
-        if (OperatingSystem.IsWindows()) { return; }
         var key = "sk-" + "test1234567890abcdef";
 
         using var h = await Run(Fails("agent_api_error", message.Replace("{sk}", key, StringComparison.Ordinal)));
@@ -394,7 +387,6 @@ public sealed class FailureTextTests : IDisposable
     [InlineData("long-path")]
     public async Task Long_message_is_cut_to_2000_characters_after_credentials_are_removed(string row)
     {
-        if (OperatingSystem.IsWindows()) { return; }
         var type = row switch
         {
             "cursor" => PRFactoryAgentType.CursorCli,
@@ -440,7 +432,6 @@ public sealed class FailureTextTests : IDisposable
     [InlineData(true)]
     public async Task Ordinary_output_is_not_in_the_failure_text(bool cancelled)
     {
-        if (OperatingSystem.IsWindows()) { return; }
         using var h = new ChainHarness(Item(cancelled ? PRFactoryAgentType.Codex : PRFactoryAgentType.ClaudeCode));
         var backend = cancelled ? "codex" : "claude";
         var adapter = await Accept(h, backend);
@@ -487,7 +478,6 @@ public sealed class FailureTextTests : IDisposable
     [InlineData("droid")]
     public async Task Failure_without_a_message_sends_the_same_data_as_before(string row)
     {
-        if (OperatingSystem.IsWindows()) { return; }
         var type = row switch
         {
             "claude" => PRFactoryAgentType.ClaudeCode,
@@ -589,6 +579,21 @@ public sealed class FailureTextTests : IDisposable
         Assert.Equal(retryAt, details.GetProperty("retryNotBeforeUtc").GetString());
     }
 
+    [Fact]
+    public async Task Usage_limit_with_an_unknown_zone_reports_an_unknown_reset_time()
+    {
+        using var native = new ClaudeApiErrorTranscript();
+        native.Write("limit", "rate_limit", "session limit reached · resets 3pm (Mars/Olympus)",
+            timestamp: "2026-09-27T12:00:00Z");
+        var launch = new InteractiveLaunch(InteractiveAgentKind.Claude, "atftest", Environment.CurrentDirectory, null, null, _state.File("bootstrap"));
+        var error = native.Reader.Read(launch, "atf-corr:limit", DateTimeOffset.UtcNow)!.ApiError!;
+
+        using var h = await Run(Fails(error.Code, error.Message), PRFactoryAgentType.ClaudeCode);
+
+        Assert.Equal("agent_rate_limited: usage limit reached; reset time unknown", Text(ErrorMessage(h)));
+        Assert.DoesNotContain("retryNotBeforeUtc", Failure(h).GetRawText(), StringComparison.Ordinal);
+    }
+
     // T15
     [Fact]
     public async Task Failure_with_a_message_is_not_retried()
@@ -611,7 +616,6 @@ public sealed class FailureTextTests : IDisposable
     [InlineData("silent", "codex_turn_failed", null)]
     public async Task Failed_codex_job_shows_status_code_and_message_in_get_job(string row, string code, string? message)
     {
-        if (OperatingSystem.IsWindows()) { return; }
         var codex = row switch
         {
             "turn" => Codex(CodexError("first problem"), CodexFailed("stream disconnected")),
@@ -630,7 +634,6 @@ public sealed class FailureTextTests : IDisposable
     [Fact]
     public async Task Claude_message_that_mentions_a_limit_does_not_park_the_job()
     {
-        if (OperatingSystem.IsWindows()) { return; }
         var claude = Prints([ClaudeError("server_error", "usage limit reached"), ClaudeResultError()]);
         using var h = new ChainHarness(Item(PRFactoryAgentType.ClaudeCode));
         h.Accounts = new AccountAdmission(new AgentTeamForge.DAL.Features.Jobs.AccountWindowStore(h.Database));
