@@ -14,11 +14,13 @@ public sealed class PRFactoryWorkspace(TeamWorkspace workspaces)
 
     public PhaseBaseFreshness Freshness(PRFactoryHandoverStore store) => new(store, workspaces);
 
-    public async Task IntegrateChildrenAsync(WorkspaceSnapshot workspace, string? artefactFolder = null)
+    /// <param name="skip">Names of members that are not merged; their checkouts stay as they are.</param>
+    public async Task IntegrateChildrenAsync(WorkspaceSnapshot workspace, string? artefactFolder = null, IReadOnlySet<string>? skip = null)
     {
-        foreach (var member in workspace.Members.OrderBy(m => m.Order))
+        var skipped = workspace.Members.Where(m => skip?.Contains(m.Name) == true).Select(m => m.Order).ToHashSet();
+        foreach (var member in workspace.Members.Where(m => !skipped.Contains(m.Order)).OrderBy(m => m.Order))
         {
-            await workspaces.IntegrateAsync(workspace.Key, member.Order, artefactFolder);
+            await workspaces.IntegrateAsync(workspace.Key, member.Order, artefactFolder, skipped);
         }
     }
 

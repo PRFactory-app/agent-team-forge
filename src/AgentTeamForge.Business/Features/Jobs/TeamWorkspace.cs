@@ -287,7 +287,8 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
 
     public WorkspaceIntegration? Integration(string key, int memberOrder) => store.Integration(key, memberOrder);
 
-    public async Task<WorkspaceIntegration> IntegrateAsync(string key, int memberOrder, string? artefactFolder = null)
+    public async Task<WorkspaceIntegration> IntegrateAsync(string key, int memberOrder, string? artefactFolder = null,
+        IReadOnlySet<int>? skippedOrders = null)
     {
         await gate.WaitAsync();
         try
@@ -295,7 +296,7 @@ public sealed class TeamWorkspace(PRFactoryWorkspaceStore store) : IDisposable
             var workspace = store.Get(key) ?? throw new InvalidOperationException("Workspace missing.");
             if (workspace.RepositoryPath is null || workspace.ReadOnly) { throw new InvalidOperationException("Workspace is not writable Git output."); }
             var member = workspace.Members.Single(m => m.Order == memberOrder);
-            foreach (var previous in workspace.Members.Where(m => m.Order < memberOrder))
+            foreach (var previous in workspace.Members.Where(m => m.Order < memberOrder && skippedOrders?.Contains(m.Order) != true))
             {
                 if (store.Integration(key, previous.Order)?.Applied != true) { throw new InvalidOperationException("Children must integrate in declared order."); }
             }

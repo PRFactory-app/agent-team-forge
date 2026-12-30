@@ -94,7 +94,7 @@ public sealed partial class PRFactoryWorkItems
         run.Step("finishing the integration");
         if (workspace.Members.Any(m => workspaces!.Integration(workspace.Key, m.Order) is { Applied: false }))
         {
-            await workspaces!.IntegrateChildrenAsync(workspace, item.TicketArtefactFolder);
+            await workspaces!.IntegrateChildrenAsync(workspace, item.TicketArtefactFolder, FailedMemberNames(item.Id, item));
         }
         run.Step("collecting the unfinished work");
         await workspaces!.CollectForHandoverAsync(workspace.Key);
