@@ -68,6 +68,18 @@ public sealed class WtTabFallbackTests
         Assert.Single(File.ReadAllLines(runs));
     }
 
+    [Fact]
+    public async Task Tab_launch_below_local_app_data_is_refused()
+    {
+        using var state = new LaunchDir(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Temp"));
+        var tabsStarted = 0;
+        var tabs = new WtTabControl(() => "wt.exe", (_, _) => { tabsStarted++; return Exits(0); }, _ => Exits(0));
+
+        await Assert.ThrowsAsync<IOException>(() => tabs.StartAsync(state.Launch, "task", TestContext.Current.CancellationToken));
+
+        Assert.Equal(0, tabsStarted);
+    }
+
     static WindowsConsoleProcess Exits(int code) => WindowsConsoleProcess.Start("cmd.exe", ["/c", "exit", code.ToString()], newConsole: false);
 
     static async Task<int> RunScript(string script)
@@ -82,11 +94,12 @@ public sealed class WtTabFallbackTests
     /// <summary>A launch directory outside AppData\Local, which the tab path rejects.</summary>
     sealed class LaunchDir : IDisposable
     {
-        readonly string _path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            ".atf-test-" + Guid.NewGuid().ToString("N"));
+        readonly string _path;
 
-        public LaunchDir()
+        public LaunchDir(string? root = null)
         {
+            _path = Path.Combine(root ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                ".atf-test-" + Guid.NewGuid().ToString("N"));
             Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows wrapper");
             try { new WtTabControl().Preflight(InteractiveAgentKind.Claude); }
             catch (BackendNotStartedException ex) { Assert.Skip(ex.Message); }

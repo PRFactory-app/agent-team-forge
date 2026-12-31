@@ -171,6 +171,7 @@ public static class SetupCommand
             {
                 Console.Error.WriteLine($"error: {stateProblem}");
             }
+            WarnIfTabsCannotStart(mode, dir);
             return ClientSetup.Reconcile(binary, dir, home, settingsPath, extensionPath, commandRunner, apply: false)
                 && pathProblem is null && stateProblem is null ? 0 : 1;
         }
@@ -348,6 +349,14 @@ public static class SetupCommand
         return null;
     }
 
+    static void WarnIfTabsCannotStart(string? mode, string stateDir)
+    {
+        if (mode == "wt" && WindowsTerminalPaths.CannotRead(stateDir))
+        {
+            Console.Error.WriteLine($"warning: the state directory {stateDir} is below AppData\\Local; jobs in Windows Terminal tabs do not start from it. Use --state-dir to select a folder outside AppData.");
+        }
+    }
+
     public static async Task<int> StartAsync(IReadOnlyDictionary<string, string> options, string? executablePath = null, bool quiet = false, IReadOnlyList<string>? setsidSearch = null)
     {
         var state = StateDirectory.Open(ResolveStateDir(options));
@@ -357,6 +366,10 @@ public static class SetupCommand
         {
             Console.Error.WriteLine($"error: launch mode {mode} is unavailable on this platform");
             return 64;
+        }
+        if (!quiet)
+        {
+            WarnIfTabsCannotStart(mode, state.Path);
         }
         // Concurrent starters (several MCP bridges) queue here so only one probes and
         // launches; a probe must never overlap a starting daemon's own lock attempt.

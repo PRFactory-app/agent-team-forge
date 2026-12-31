@@ -6,9 +6,9 @@ namespace AgentTeamForge.Tests.Support;
 /// </summary>
 public sealed class TempStateDir : IDisposable
 {
-    public TempStateDir()
+    public TempStateDir(string? root = null)
     {
-        var root = Environment.GetEnvironmentVariable("ATF_TEST_TMP_ROOT")
+        root ??= Environment.GetEnvironmentVariable("ATF_TEST_TMP_ROOT")
             ?? (!OperatingSystem.IsWindows() && Directory.Exists("/tmp") ? "/tmp" : System.IO.Path.GetTempPath());
         if (!Directory.Exists(root))
         {
