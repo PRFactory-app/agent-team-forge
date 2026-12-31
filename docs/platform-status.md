@@ -184,6 +184,18 @@ Failed, with fixes merged since and awaiting re-validation:
 Minor: orphaned `codex.exe` processes after a daemon crash kept their folders
 locked; `atf stop` printed raw `taskkill` output.
 
+## Windows Terminal tabs and AppData\Local (PRFACTORY-129, 2026-12-31)
+
+One short Claude job per case, launch mode `wt`, unchanged build of `b5b6a823`:
+
+| Case | State directory | Work folder | Result |
+| --- | --- | --- | --- |
+| A | outside `AppData` | outside `AppData` | tab opened, job completed |
+| B | outside `AppData` | below `AppData\Local\Temp` | tab opened, job completed |
+| C | below `AppData\Local\Temp` | outside `AppData` | no tab, job did not start |
+
+The state directory causes the fault; the work folder does not.
+
 ## Open items
 
 - Windows: re-check the not-logged-in Claude case, run the headless Claude and Pi parts of the matrix (Pi is not installed on the test machine).

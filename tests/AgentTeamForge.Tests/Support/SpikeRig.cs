@@ -15,9 +15,11 @@ namespace AgentTeamForge.Tests.Support;
 /// </summary>
 public sealed class SpikeRig : IDisposable
 {
-    readonly TempStateDir _dir = new();
+    readonly TempStateDir _dir;
     readonly OwnedProcesses _processes = new();
     readonly List<string> _daemonLog = [];
+
+    public SpikeRig(string? root = null) => _dir = new TempStateDir(root);
 
     public static string Binary =>
         Environment.GetEnvironmentVariable("ATF_HOST_BINARY") is { Length: > 0 } published
