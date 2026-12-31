@@ -8,10 +8,12 @@ namespace AgentTeamForge.Host.Features.Setup;
 
 // CreateProcess with inheritHandles=false keeps an MCP bridge's pipes out of
 // the long-lived child. The child opens daemon.log itself after startup.
+// The child has a hidden console that its helper processes (git) share. Do not add
+// DETACHED_PROCESS: Windows then ignores CREATE_NO_WINDOW, and each console program
+// that the daemon starts opens its own terminal window.
 [SupportedOSPlatform("windows")]
 internal static class WindowsDaemonLauncher
 {
-    const uint DetachedProcess = 0x00000008;
     const uint CreateNewProcessGroup = 0x00000200;
     const uint CreateUnicodeEnvironment = 0x00000400;
     const uint CreateNoWindow = 0x08000000;
@@ -30,7 +32,7 @@ internal static class WindowsDaemonLauncher
             try
             {
                 if (!CreateProcess(binary, commandLine, 0, 0, false,
-                    DetachedProcess | CreateNewProcessGroup | CreateNoWindow | CreateUnicodeEnvironment,
+                    CreateNewProcessGroup | CreateNoWindow | CreateUnicodeEnvironment,
                     blockPointer, null, ref startup, out var child))
                 {
                     throw new Win32Exception(Marshal.GetLastPInvokeError());

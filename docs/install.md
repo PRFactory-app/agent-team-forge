@@ -102,9 +102,11 @@ on Windows); it is deliberately not under `%LOCALAPPDATA%`, which Windows Termin
 tabs see through MSIX virtualization and cannot read. On Linux and macOS the daemon
 socket `STATE/daemon.sock` may be at most 107 and 103 bytes respectively, so
 `atf setup` and `atf init` refuse a longer state path before creating anything;
-use a shorter `--state-dir`, HOME or `XDG_STATE_HOME`. A lazy Windows start detaches
-without inheriting the bridge's handles and writes to `daemon.log`. macOS and
-Windows startup still need validation on those machines. `atf start` and `atf stop`
+use a shorter `--state-dir`, HOME or `XDG_STATE_HOME`. A lazy Windows start does not
+inherit the bridge's handles and writes to `daemon.log`. On Windows the daemon has
+a hidden console that its helper processes (such as git) share, after a lazy start
+and after autostart, so they open no terminal window. macOS startup still needs
+validation on that machine, and so does a real sign-in on Windows. `atf start` and `atf stop`
 are available for manual control.
 
 ## Upgrade and uninstall
@@ -136,6 +138,14 @@ a `backups/jobs-*.db` file to `jobs.db`, `chmod 600` it, then `atf start`. The
 daemon runs SQLite's `quick_check` on every start and refuses a damaged database
 before reporting ready; `atf start` then prints the SQLite error, the available
 backups and these steps.
+
+### Upgrade from 0.3.1 or older on Windows
+
+A daemon that already runs keeps the old behaviour, a terminal window for each
+helper process, until it restarts. The installer stops the daemon of its state
+directory. For a daemon with a different state directory, run
+`atf stop --state-dir DIR` and then `atf start --state-dir DIR`. A new setup for
+autostart is not necessary.
 
 ### Upgrade to schema 43
 
