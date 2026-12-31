@@ -28,7 +28,7 @@ those machines).
 | Native wake: Pi lead | Tested | Untested | Untested |
 | External members (Codex Desktop) | Tested | Untested | Untested |
 | Web console | Tested | Tested (v0.0.3) | Tested (follow-up, stop, new agent, settings, token rotation) |
-| Login autostart | systemd user unit | Run key + hidden launcher; untested | LaunchAgent: load, unload, `launchctl kickstart` lazy start; tested in an isolated HOME |
+| Login autostart | systemd user unit | Run key + hidden launcher; the launcher script, started by hand, opened no window for git; a real sign-in is untested | LaunchAgent: load, unload, `launchctl kickstart` lazy start; tested in an isolated HOME |
 | Long paths in PRFactory workspaces and job worktrees | Not applicable: no setting is added | Untested: `WindowsLongPathTests` and a real work item must run on a Windows machine where `core.longpaths` is off | Not applicable: no setting is added |
 | Native AOT release build | CI + local | CI (`windows-latest`) | CI (`osx-arm64`, `osx-x64`) + local; Intel bundle confirmed on real hardware for v0.1.7 |
 
