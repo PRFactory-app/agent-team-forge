@@ -99,7 +99,8 @@ not your shell's; put provider keys or config variables agents need in
 `wscript.exe` launcher in the state directory. The default state directory is
 `~/.local/state/agentteamforge` on every OS (`%USERPROFILE%\.local\state\agentteamforge`
 on Windows); it is deliberately not under `%LOCALAPPDATA%`, which Windows Terminal
-tabs see through MSIX virtualization and cannot read. On Linux and macOS the daemon
+tabs see through MSIX virtualization and cannot read. In mode `wt`, `atf start`
+and `atf doctor` warn when the state directory is below `AppData\Local`. On Linux and macOS the daemon
 socket `STATE/daemon.sock` may be at most 107 and 103 bytes respectively, so
 `atf setup` and `atf init` refuse a longer state path before creating anything;
 use a shorter `--state-dir`, HOME or `XDG_STATE_HOME`. A lazy Windows start does not

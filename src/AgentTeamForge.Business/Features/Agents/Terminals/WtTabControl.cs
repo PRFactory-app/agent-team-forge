@@ -87,11 +87,10 @@ internal sealed class WtTabControl : IWtTabControl
             await StartConsoleAsync(launch, wrapper, sidecar, cancellationToken);
             return;
         }
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        if (localAppData.Length > 0 && Path.GetFullPath(wrapper).StartsWith(
-            Path.TrimEndingDirectorySeparator(localAppData) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        if (WindowsTerminalPaths.CannotRead(wrapper))
         {
-            // Windows Terminal is MSIX-packaged; its tabs see a virtualized AppData\Local and cannot find the wrapper.
+            // The tab cannot find the wrapper there.
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             throw new IOException($"state directory is under {localAppData}, which Windows Terminal tabs cannot read; use a --state-dir outside it");
         }
         WindowsConsoleProcess? launcher = null;
